@@ -16,7 +16,17 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 #fate-birth .birth-header { flex:none; width:100%; max-width:900px; height:58px; margin:0 auto; padding:0 21px;
   display:flex; align-items:center; justify-content:space-between; background:#110b1ff2; }
 #birth-content { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
-#birth-language { max-width:55%; border:0; color:#eac788; background:#110b1f; font:inherit; }
+#birth-language-picker { position:relative; z-index:3; max-width:55%; }
+#birth-language,#birth-languages button { border:0; color:#eac788; background:transparent; font:inherit; cursor:pointer; }
+#birth-language { display:flex; align-items:center; gap:10px; min-height:44px; padding:5px; }
+#birth-language::after { content:""; width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0;
+  transform:rotate(45deg); margin:0 2px 3px; }
+#birth-language:disabled { opacity:.55; cursor:default; }
+#birth-languages { position:absolute; top:100%; right:0; display:grid; width:210px; max-width:calc(100vw - 42px);
+  max-height:min(54vh,390px); overflow:auto; overscroll-behavior:contain; padding:5px;
+  border:1px solid #66516f; border-radius:10px; background:#211730; box-shadow:0 10px 26px #0b061a90; }
+#birth-languages button { min-height:40px; padding:5px 10px; text-align:start; border-radius:5px; }
+#birth-languages button:hover,#birth-languages button[aria-current=true] { background:#392745; color:#fff1d8; }
 .birth-portrait { position:relative; overflow:hidden; margin:auto; width:min(100%,560px);
   height:clamp(276px,78vw,420px); text-align:center; }
 .birth-portrait>img { position:absolute; top:-11px; left:0; width:100%; height:auto; }
@@ -34,11 +44,11 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 .birth-hint,.birth-consent { text-align:center; margin:6px 0 14px; }
 #birth-form label { display:flex; align-items:center; justify-content:space-between; margin:12px 0 5px; font-size:13px; }
 #birth-form label small,.birth-check { color:#d0bdd7; }
-#birth-form input:not([type=checkbox]),#birth-question,.birth-picker-trigger {
+#birth-form input:not([type=checkbox]),.birth-picker-trigger {
   display:block; width:100%; min-width:0; height:46px; padding:8px 10px; border:1px solid #746179;
   border-radius:9px; background:#171023; color:#fff6e8; font:inherit; }
 #birth-form :disabled { opacity:.55; }
-#birth-form :focus-visible,#fate-birth select:focus-visible { outline:2px solid #efc886; outline-offset:1px; }
+#birth-form :focus-visible,#birth-language-picker :focus-visible { outline:2px solid #efc886; outline-offset:1px; }
 .birth-row { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
 .birth-check { gap:5px; }
 .birth-check input { accent-color:#edc178; }
@@ -97,7 +107,6 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 }
 #birth-options button:focus,#birth-options button:hover { background:#3a2a47; }
 #birth-options small { display:block; color:#ccb9d0; }
-#birth-custom { margin-top:8px; }
 #birth-message { color:#ffd7b3; text-align:center; }
 #birth-message:empty { display:none; }
 #birth-submit,#birth-retry { width:100%; min-height:46px; padding:8px; border:0; border-radius:12px;

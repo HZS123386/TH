@@ -73,14 +73,16 @@ test('the native landing form creates a report without loading or waiting for Fl
     page.on('pageerror',error => errors.push(error.message));
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
-      if (address.origin === 'https://www.facebook.com' && address.pathname === '/tr/') {
-        conversions.push(address.searchParams);
-        return route.fulfill({status:204});
-      }
       if (address.origin !== new URL(url).origin) return route.abort();
       requests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/pixel/add-to-cart') {
+        conversions.push({owner:request.headers()['x-report-key'],event:request.postDataJSON()});
+        if (conversions.length === 1) return route.abort('failed');
+        if (conversions.length === 2) return route.fulfill({status:502,json:{code:'astro_meta_retry'}});
+        return route.fulfill({status:204});
+      }
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});
@@ -114,10 +116,13 @@ test('the native landing form creates a report without loading or waiting for Fl
     ]);
 
     await page.locator('#birth-submit').click();
-    await expect.poll(() => conversions.length).toBe(1);
-    assert.equal(conversions[0].get('ev'),'AddToCart');
-    assert.equal(conversions[0].get('id'),pixelId);
-    assert.equal(conversions[0].get('dl'),url);
+    await expect.poll(() => conversions.length,{timeout:6000}).toBe(2);
+    assert.match(conversions[0].owner,/^[A-Za-z0-9_-]{32,128}$/);
+    assert.equal(conversions[0].event.source_path,'/thai-landing/');
+    assert.ok(Number.isInteger(conversions[0].event.event_time));
+    await page.reload({waitUntil:'domcontentloaded'});
+    await expect.poll(() => conversions.length).toBe(3);
+    assert.deepEqual(conversions,[conversions[0],conversions[0],conversions[0]]);
     assert.equal(posts.length,0);
 
     await page.locator('#birth-date-trigger').click();
@@ -150,7 +155,7 @@ test('the native landing form creates a report without loading or waiting for Fl
     await page.evaluate(() => window.fateBoot.ready());
     await expect(page.locator('#accepted-report')).toBeVisible();
     await expect(page.locator('#fate-startup')).toBeHidden();
-    assert.equal(conversions.length,1);
+    assert.equal(conversions.length,3);
     assert.equal(posts.length,2);
     assert.equal(posts[0].search,'?wait=false');
     assert.match(posts[0].headers['idempotency-key'],/^[0-9a-f-]{36}$/);
@@ -260,8 +265,9 @@ test('Instagram on Android keeps the header above the form while scrolling and c
     await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
     const header = page.locator('.birth-header');
     const language = header.locator('#birth-language');
+    const choices = header.locator('#birth-languages');
     const content = page.locator('#birth-content');
-    await expect(language).toHaveValue('zh');
+    await expect(language).toHaveText('简体中文');
     assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'instagram');
     assert.equal(await page.evaluate(() => window.fateH5.metaPlatform),'android');
     await page.addStyleTag({content:':root{--fate-safe-area-top:70px}'});
@@ -285,8 +291,16 @@ test('Instagram on Android keeps the header above the form while scrolling and c
     });
     await page.setViewportSize({width:412,height:742});
     await checkPosition();
-    await language.selectOption('en');
+    await language.press('Enter');
+    await expect(choices).toBeVisible();
+    await language.press('Escape');
+    await expect(choices).toBeHidden();
+    await expect(language).toBeFocused();
+    await language.tap();
+    await choices.getByRole('button',{name:'English',exact:true}).tap();
     await expect(page.locator('html')).toHaveAttribute('lang','en');
+    await expect(language).toHaveText('English');
+    await expect(choices).toBeHidden();
     await checkPosition();
   } finally {
     await context.close();

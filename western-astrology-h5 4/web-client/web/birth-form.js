@@ -4,7 +4,6 @@
   const host = document.getElementById('fate-flutter');
   const byId = id => document.getElementById(id);
   const countries = {th:'TH', en:'SG', zh:'CN', vi:'VN', my:'MM', km:'KH', lo:'LA', ms:'MY', id:'ID'};
-  const stages = ['unspecified','considering','searching','offer'];
   const retryKey = 'fate-birth-reload';
   const submissionKey = 'fate-birth-submission';
   const noticeVersion = 'h5-data-use-3';
@@ -56,6 +55,7 @@
 
   function show(visible) {
     if (!visible && byId('birth-picker')?.open) byId('birth-picker').close();
+    if (!visible && byId('birth-language')) showLanguages(false);
     main.hidden = !visible;
     host.inert = visible;
     document.documentElement.toggleAttribute('data-birth-visible',visible);
@@ -464,23 +464,21 @@
       formTitle: marriage ? copy.marriage.title : j.formTitle,
       formCaption: marriage ? copy.marriage.form_hint : j.formCaption};
     for (const node of main.querySelectorAll('[data-copy]')) node.textContent = words[node.dataset.copy];
-    byId('birth-language').value = language;
-    byId('birth-language').setAttribute('aria-label',j.language);
+    const languageButton = byId('birth-language');
+    for (const option of byId('birth-languages').querySelectorAll('button')) {
+      const selected = option.dataset.language === language;
+      option.setAttribute('aria-current',String(selected));
+      if (selected) languageButton.textContent = option.textContent;
+    }
+    languageButton.setAttribute('aria-label',`${j.language}: ${languageButton.textContent}`);
     byId('birth-city').placeholder = j.citySearch;
     byId('birth-date').max = latestBirthDate();
     byId('birth-picker-confirm').textContent = copy.ui.confirm;
     byId('birth-picker-close').textContent = copy.ui.close;
     updatePickerField('date');
     updatePickerField('time');
-    byId('birth-career').hidden = !career;
-    const question = byId('birth-question'), selected = question.value;
-    question.replaceChildren(new Option(j.questionTitle,''),
-      ...j.questions.map((item,i) => new Option(item.join('  '),stages[i])), new Option(j.writeQuestion,'custom'));
-    question.value = selected || '';
-    byId('birth-custom').hidden = question.value !== 'custom';
-    byId('birth-custom').placeholder = j.questionTitle;
-    byId('birth-custom').setAttribute('aria-label',j.writeQuestion);
-    byId('birth-submit').textContent = outdated ? j.openLatest : j.topics[topic].action;
+    const actionTopic = topic === 'career' ? 'life' : topic;
+    byId('birth-submit').textContent = outdated ? j.openLatest : j.topics[actionTopic].action;
     byId('birth-retry').textContent = copy.generation.retry;
     const boards = copy.themes.map(group => {
       const board = document.createElement('div');
@@ -513,10 +511,8 @@
   }
 
   function values() {
-    const question = byId('birth-question').value;
     return {language,date:byId('birth-date').value,time:byId('birth-time').value,
-      unknown:byId('birth-unknown').checked,place,question:career ? question : '',
-      customQuestion:career && question === 'custom' ? byId('birth-custom').value : ''};
+      unknown:byId('birth-unknown').checked,place};
   }
 
   function restore(data) {
@@ -528,9 +524,6 @@
     byId('birth-date').max = latestBirthDate();
     updatePickerField('date');
     updatePickerField('time');
-    byId('birth-question').value = data.customQuestion ? 'custom' : data.question || '';
-    byId('birth-custom').hidden = byId('birth-question').value !== 'custom';
-    byId('birth-custom').value = data.customQuestion || '';
     if (place?.id && !place.placeType) {
       const initial = place;
       const args = new URLSearchParams({country:initial.countryCode,level:'detail',query:initial.id});
@@ -546,6 +539,11 @@
   }
 
   function say(message) { byId('birth-message').textContent = message || ''; }
+
+  function showLanguages(open) {
+    byId('birth-languages').hidden = !open;
+    byId('birth-language').setAttribute('aria-expanded',String(open));
+  }
 
   function markEdited() {
     edited = true;
@@ -615,9 +613,6 @@
   function reportInput() {
     const form = values();
     const samePlace = originalPlace && place.id === originalPlace.id && place.timeZone === originalPlace.timeZone;
-    const start = window.fateH5.today('Asia/Bangkok');
-    const question = form.customQuestion.trim();
-    const preset = career && stages.includes(form.question) && !question;
     return {
       report_kind: career ? 'fortune' : 'marriage',
       profile: {
@@ -627,9 +622,7 @@
         latitude:samePlace ? originalProfile?.latitude ?? null : null,
         longitude:samePlace ? originalProfile?.longitude ?? null : null
       },
-      year:preset ? Number(start.slice(0,4)) : new Date().getFullYear(),
-      ...(preset ? {career_question:{stage:form.question,start}} : {}),
-      ...(question ? {user_question:question} : {})
+      year:new Date().getFullYear()
     };
   }
 
@@ -674,6 +667,7 @@
       if (child.id !== 'birth-message' && child.id !== 'birth-retry') child.inert = busy;
     }
     byId('birth-submit').disabled = byId('birth-language').disabled = busy;
+    if (busy) showLanguages(false);
   }
 
   function returnToForm(message) {
@@ -754,8 +748,7 @@
     career = saved.input.report_kind === 'fortune';
     originalProfile = profile;
     originalPlace = saved.place;
-    restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:saved.place,
-      question:saved.input.career_question?.stage,customQuestion:saved.input.user_question});
+    restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:saved.place});
     edited = true;
     startReport(saved);
     return true;
@@ -926,10 +919,6 @@
       track('form_progress_' + progress());
       maybeWarmReportExperience();
     });
-    byId('birth-question').addEventListener('change',event => {
-      byId('birth-custom').hidden = event.target.value !== 'custom';
-      byId('birth-custom').value = '';
-    });
     city.addEventListener('click',() => { if (byId('birth-options').hidden) { track('select_birthplace'); searchPlaces(); } });
     city.addEventListener('focus',() => {
       setTimeout(keepLocationVisible,50);
@@ -962,12 +951,30 @@
         if (!locationTouchActive && !document.activeElement?.closest('.birth-location')) closeOptions();
       },120);
     });
-    byId('birth-language').addEventListener('change',async event => {
-      const lang = event.target.value, previous = language;
+    const languagePicker = byId('birth-language-picker');
+    const languageButton = byId('birth-language');
+    const languages = byId('birth-languages');
+    languageButton.addEventListener('click',() => showLanguages(languages.hidden));
+    languagePicker.addEventListener('keydown',event => {
+      if (event.key !== 'Escape' || languages.hidden) return;
+      event.preventDefault();
+      showLanguages(false);
+      languageButton.focus({preventScroll:true});
+    });
+    languagePicker.addEventListener('focusout',event => {
+      if (event.relatedTarget && !languagePicker.contains(event.relatedTarget)) showLanguages(false);
+    });
+    languages.addEventListener('click',async event => {
+      const option = event.target.closest('button[data-language]');
+      if (!option || languageButton.disabled) return;
+      const lang = option.dataset.language, previous = language;
+      showLanguages(false);
+      languageButton.focus({preventScroll:true});
+      if (lang === previous) return;
       closeOptions();
       try {
         await localize(lang);
-        if (language !== lang) return;
+        if (!form.isConnected || language !== lang) return;
         edited = true;
         if (place?.countryCode !== countries[lang]) { place = null; city.value = ''; }
         const url = new URL(location.href);
@@ -976,7 +983,11 @@
         byId('birth-date').max = latestBirthDate();
         say('');
         track('form_progress_' + progress());
-      } catch { await localize(previous); say(copy.ui.network); }
+      } catch {
+        if (!form.isConnected || language !== lang) return;
+        await localize(previous);
+        say(copy.ui.network);
+      }
     });
     byId('birth-retry').addEventListener('click',retry);
     localize(language).then(async () => {
@@ -1026,8 +1037,7 @@
       originalPlace = initial.place;
       if (initial.input && !edited && !creating) {
         const input = initial.input, profile = input.profile || {};
-        restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:initial.place,
-          question:input.career_question?.stage,customQuestion:input.user_question});
+        restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:initial.place});
         if (!main.hidden) track('form_progress_' + progress());
       }
       submitToFlutter = send;
@@ -1046,7 +1056,9 @@
     }
   };
   main.addEventListener('pointerdown',event => {
-    if (main.firstElementChild && !event.target.closest('.birth-location')) closeOptions();
+    if (!main.firstElementChild) return;
+    if (!event.target.closest('#birth-language-picker') && !byId('birth-languages').hidden) showLanguages(false);
+    if (!event.target.closest('.birth-location')) closeOptions();
   });
   let resuming = false;
   try { resuming = /^[A-Za-z0-9_-]{8,128}$/.test(sessionStorage.getItem('active-preview') || ''); } catch {}

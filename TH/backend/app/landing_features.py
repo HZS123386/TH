@@ -2,15 +2,19 @@
 import hashlib
 import time
 from typing import Annotated, Literal
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field, StrictBool, model_validator
 
+from .meta_conversions import meta_user_data, send_meta_event
 from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
+ASTRO_META_PIXEL_ID = "1822597069008513"
+ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
+ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 
 
@@ -95,6 +99,11 @@ class VisitEvent(Input):
 class ConsentInput(Input):
     notice_version: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     granted: StrictBool
+
+
+class AstroMetaClick(Input):
+    event_time: int = Field(strict=True, gt=0)
+    source_path: Literal["/", "/index.html", "/thai-landing/", "/thai-landing/index.html"]
 
 
 def record_visit(db, body, owner, *, device_type=None):
@@ -203,6 +212,55 @@ class LandingFeatures:
             db.execute("INSERT INTO landing_consents(owner,notice_version,agreed_at) VALUES(%s,%s,%s) "
                        "ON CONFLICT(owner,notice_version) DO NOTHING", (owner, body.notice_version, time.time()))
 
+    def meta_add_to_cart(self, body: AstroMetaClick, owner: str, request: Request):
+        origin = f"{request.url.scheme}://{request.url.netloc}"
+        if ((self.settings.app_env == "production" and request.url.scheme != "https")
+                or request.headers.get("origin") != origin
+                or request.headers.get("sec-fetch-site") not in (None, "same-origin")):
+            raise HTTPException(403, "astro_meta_origin_rejected")
+        if request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1":
+            raise HTTPException(403, "astro_meta_opted_out")
+        token = self.settings.astro_meta_capi_access_token
+        if not token:
+            raise HTTPException(503, "astro_meta_unavailable")
+        user_data = meta_user_data(request)
+        if not user_data["client_user_agent"]:
+            raise HTTPException(422, "astro_meta_user_agent_required")
+
+        pixel_id = ASTRO_META_PIXEL_ID
+        event_id = uuid5(NAMESPACE_URL, f"fate:{pixel_id}:AddToCart:{owner}")
+        key = (pixel_id, event_id)
+        now = int(time.time())
+        with self.store.connect() as db:
+            db.execute("""
+                INSERT INTO astro_meta_clicks (pixel_id,event_id,event_time,source_path)
+                VALUES (%s,%s,%s,%s) ON CONFLICT (pixel_id,event_id) DO NOTHING
+            """, (*key, min(body.event_time, now), body.source_path))
+            db.commit()
+            # Keep the first click and allow only one in-flight send for this visitor.
+            row = db.execute("""
+                SELECT event_time,source_path,confirmed_at FROM astro_meta_clicks
+                WHERE pixel_id=%s AND event_id=%s FOR UPDATE SKIP LOCKED
+            """, key).fetchone()
+            if row is None:
+                raise HTTPException(503, "astro_meta_pending")
+            if row["confirmed_at"] is not None:
+                return
+            if row["event_time"] <= now - ASTRO_META_RETRY_SECONDS:
+                raise HTTPException(410, "astro_meta_expired")
+            if not send_meta_event(pixel_id, token, {
+                "event_name": "AddToCart",
+                "event_id": event_id.hex,
+                "event_time": row["event_time"],
+                "event_source_url": origin + row["source_path"],
+                "action_source": "website",
+                "user_data": user_data,
+            }):
+                raise HTTPException(502, "astro_meta_retry")
+            db.execute("""
+                UPDATE astro_meta_clicks SET confirmed_at=CURRENT_TIMESTAMP WHERE pixel_id=%s AND event_id=%s
+            """, key)
+
 
 def landing_router(service):
     router = APIRouter(prefix="/api/landing")
@@ -225,5 +283,9 @@ def landing_router(service):
     @router.post("/visits/{visit_id}/events")
     async def event(visit_id: UUID, body: VisitEvent, key: Key):
         return {"ok": True, "recorded": service.event(visit_id, body, owner_for(key))}
+
+    @router.post(ASTRO_META_CLICK_PATH, status_code=204, response_class=Response)
+    def add_to_cart(body: AstroMetaClick, key: Key, request: Request):
+        service.meta_add_to_cart(body, owner_for(key), request)
 
     return router

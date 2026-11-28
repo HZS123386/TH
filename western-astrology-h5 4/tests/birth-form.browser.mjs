@@ -49,6 +49,12 @@ async function selectBirthValue(page, field, value) {
   await expect(page.locator('#birth-' + field)).toHaveValue(value);
 }
 
+async function selectLanguage(page, language) {
+  await page.locator('#birth-language').click();
+  await page.locator(`#birth-languages [data-language="${language}"]`).click();
+  await expect(page.locator('html')).toHaveAttribute('lang',language);
+}
+
 test('date and time wheels highlight the selection and commit only valid values', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
   try {
@@ -283,11 +289,10 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     const date = page.locator('#birth-date-trigger'), city = page.locator('#birth-city'), time = page.locator('#birth-time-trigger');
     await expect(date).toBeVisible();
     await expect(page.locator('#fate-flutter')).toBeHidden();
-    const language = page.locator('#birth-language');
-    assert.equal(await language.locator('option').count(),9);
+    assert.equal(await page.locator('#birth-languages button').count(),9);
     for (const lang of ['zh','vi','my','km','lo','ms','id','en','th']) {
-      await language.selectOption(lang);
-      await expect(page.locator('#birth-form h2')).toHaveText(/\S/);
+      await selectLanguage(page,lang);
+      await expect(page.locator('#birth-submit')).toHaveText(/\S/);
       assert.equal(new URL(page.url()).searchParams.get('utm_source'),'example');
     }
     await page.locator('#birth-submit').click();
@@ -297,7 +302,8 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect(time).toBeDisabled();
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await language.selectOption('zh');
+    await selectLanguage(page,'zh');
+    await expect(page.locator('#birth-submit')).toHaveText('查看解析');
     await expect(date).toContainText('1995年8月17日');
     await expect(city).toHaveValue('');
     await city.fill('cancel-me');
@@ -312,13 +318,13 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.ok(directory.some(item => item.country === 'CN' && item.level === 'locality' && item.query === '北京'));
     await expect(page.locator('.birth-board')).toHaveCount(2);
     await expect(page.locator('.birth-board li')).toHaveCount(6);
-    await language.selectOption('th');
+    await selectLanguage(page,'th');
+    await expect(page.locator('#birth-submit')).toHaveText('ดูดวงเลย');
     await page.locator('#birth-unknown').uncheck();
     await selectBirthValue(page,'time','09:30');
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.locator('#birth-question').selectOption('custom');
-    await page.locator('#birth-custom').fill('My career question');
+    await expect(page.locator('#birth-question, #birth-custom')).toHaveCount(0);
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-message')).toHaveText(/\S/);
     assert.equal(generated,undefined);
@@ -338,7 +344,8 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(reads.length,0);
     release();
     await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
-    assert.equal(generated.input.user_question,'My career question');
+    assert.equal(generated.input.user_question,undefined);
+    assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
     assert.equal(generated.input.profile.location_id,bangkok.id);
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
@@ -366,7 +373,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(actions.filter(e => e.action === 'generate').length,1);
     assert.equal(actions.filter(e => e.action === 'report_ready').length,1);
     assert.ok(actions.every(e => e.id === submittedVisit.id));
-    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|My career question|北京|09:30/);
+    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|北京|09:30/);
     assert.deepEqual(errors,[]);
   } finally { release(); releasePost(); releasePreview(); await context.close(); }
 });

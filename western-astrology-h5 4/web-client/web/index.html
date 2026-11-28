@@ -60,11 +60,20 @@
   <template id="fate-birth-template">
     <header class="birth-header">
       <img src="assets/assets/images/fate-brand-gold.png" alt="FATE" width="91" height="23">
-      <select id="birth-language" aria-label="Language">
-        <option value="th">ภาษาไทย</option><option value="en">English</option><option value="zh">简体中文</option>
-        <option value="vi">Tiếng Việt</option><option value="my">မြန်မာဘာသာ</option><option value="km">ខ្មែរ</option>
-        <option value="lo">ລາວ</option><option value="ms">Bahasa Melayu</option><option value="id">Bahasa Indonesia</option>
-      </select>
+      <div id="birth-language-picker">
+        <button type="button" id="birth-language" aria-expanded="false" aria-controls="birth-languages">Language</button>
+        <div id="birth-languages" hidden>
+          <button type="button" data-language="th" lang="th">ภาษาไทย</button>
+          <button type="button" data-language="en" lang="en">English</button>
+          <button type="button" data-language="zh" lang="zh">简体中文</button>
+          <button type="button" data-language="vi" lang="vi">Tiếng Việt</button>
+          <button type="button" data-language="my" lang="my">မြန်မာဘာသာ</button>
+          <button type="button" data-language="km" lang="km">ខ្មែរ</button>
+          <button type="button" data-language="lo" lang="lo">ລາວ</button>
+          <button type="button" data-language="ms" lang="ms">Bahasa Melayu</button>
+          <button type="button" data-language="id" lang="id">Bahasa Indonesia</button>
+        </div>
+      </div>
     </header>
     <div id="birth-content">
       <section class="birth-portrait">
@@ -92,10 +101,6 @@
           <input id="birth-city" type="search" role="combobox" aria-autocomplete="list" aria-controls="birth-options"
                  aria-expanded="false" maxlength="80" autocomplete="off" required>
           <div id="birth-options" role="listbox" hidden></div>
-        </div>
-        <div id="birth-career" hidden>
-          <label for="birth-question" data-copy="questionTitle"></label><select id="birth-question"></select>
-          <input id="birth-custom" type="text" maxlength="120" hidden>
         </div>
         <p id="birth-message" role="status" aria-live="polite"></p>
         <p class="birth-consent" data-copy="submitConsent"></p>

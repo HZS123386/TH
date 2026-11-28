@@ -284,81 +284,92 @@ function trackFatePageView() {
     // A tracking failure must never block report generation.
   }
 }
-function sendFateViewReadingPixel() {
-  if (!fateTrackingAllowed()) return;
-  const pixel = new URL('https://www.facebook.com/tr/');
-  const landingPage = new URL(location.pathname, location.href);
-  pixel.searchParams.set('id', fateMetaPixelId);
-  pixel.searchParams.set('ev', 'AddToCart');
-  pixel.searchParams.set('dl', landingPage.href);
-  pixel.searchParams.set('ts', String(Date.now()));
-  for (const name of ['fbp', 'fbc']) {
-    const prefix = '_' + name + '=';
-    const value = document.cookie.split(';').map(cookie => cookie.trim())
-      .find(cookie => cookie.startsWith(prefix))?.slice(prefix.length);
-    if (value && /^fb\.\d+\.\d+\.[A-Za-z0-9_-]+$/.test(value)) {
-      pixel.searchParams.set(name, value);
-    }
-  }
-  // Keep the request alive across report navigation and omit query parameters.
-  void fetch(pixel.href, {
-    mode: 'no-cors', keepalive: true, credentials: 'include', referrerPolicy: 'no-referrer',
-  }).catch(() => {});
+let fateMetaClickWork = Promise.resolve(), fateMetaRetryTimer, fateMetaRetries = 0;
+
+function openFateClickStore() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('fate-meta-pixel-' + fateMetaPixelId, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('add-to-cart');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
 }
+
+function rememberFateClick(db, marker, initial) {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('add-to-cart', 'readwrite');
+    const store = transaction.objectStore('add-to-cart');
+    const read = store.get(marker);
+    let pending;
+    read.onsuccess = () => {
+      const previous = read.result;
+      // Preserve legacy markers so visitors previously counted are not sent again.
+      if (previous === true || previous === false) return;
+      pending = previous ?? initial;
+      if (previous === undefined && initial) store.add(initial, marker);
+    };
+    transaction.oncomplete = () => resolve(pending);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+async function flushFateReadingClick(initial, recorded) {
+  if (!fateTrackingAllowed()) return false;
+  const owner = fateOwnerKey();
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
+  const marker = fateHex(new Uint8Array(digest));
+  const db = await openFateClickStore();
+  try {
+    const event = await rememberFateClick(db, marker, initial);
+    recorded();
+    if (!event || !fateTrackingAllowed() || navigator.onLine === false) return false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    let response;
+    try {
+      response = await fetch('/api/landing/pixel/add-to-cart', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Report-Key': owner },
+        body: JSON.stringify(event), keepalive: true, signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status !== 204 && response.status !== 410) return response.status === 429 || response.status >= 500;
+    await new Promise((resolve, reject) => {
+      const transaction = db.transaction('add-to-cart', 'readwrite');
+      transaction.objectStore('add-to-cart').put(response.status === 204, marker);
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error);
+    });
+    return false;
+  } finally {
+    db.close();
+  }
+}
+
+function retryFateReadingClick(initial, recorded = () => {}) {
+  clearTimeout(fateMetaRetryTimer);
+  fateMetaRetryTimer = undefined;
+  fateMetaClickWork = fateMetaClickWork.then(() => flushFateReadingClick(initial, recorded)).catch(() => true).then(retry => {
+    recorded();
+    if (!retry) fateMetaRetries = 0;
+    if (retry && fateTrackingAllowed() && navigator.onLine !== false && document.visibilityState === 'visible' &&
+        fateMetaRetryTimer === undefined && fateMetaRetries < 3) {
+      fateMetaRetryTimer = setTimeout(() => retryFateReadingClick(), 3000 * 2 ** fateMetaRetries++);
+    }
+  });
+}
+
 function trackFateViewReadingClick() {
   if (!fateTrackingAllowed()) return Promise.resolve();
+  const event = { event_time: Math.floor(Date.now() / 1000), source_path: location.pathname };
   return new Promise(resolve => {
-    let finished = false;
-    let transaction;
-    const timer = setTimeout(() => {
-      try { transaction?.abort(); } catch {}
-      finish();
-    }, 300);
-    function finish() {
-      finished = true;
+    // Give the local record time to survive navigation without waiting for Meta.
+    const timer = setTimeout(resolve, 300);
+    retryFateReadingClick(event, () => {
       clearTimeout(timer);
       resolve();
-    }
-    async function track() {
-      const owner = fateOwnerKey();
-      if (!owner) return finish();
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
-      if (finished) return;
-      // Reuse the marker from the original reading-button event.
-      const marker = fateHex(new Uint8Array(digest));
-      const request = indexedDB.open('fate-meta-pixel-' + fateMetaPixelId, 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('add-to-cart');
-      request.onerror = finish;
-      request.onblocked = finish;
-      request.onsuccess = () => {
-        const database = request.result;
-        if (finished || !fateTrackingAllowed()) {
-          database.close();
-          finish();
-          return;
-        }
-        try {
-          transaction = database.transaction('add-to-cart', 'readwrite');
-          transaction.onabort = () => {
-            database.close();
-            finish();
-          };
-          transaction.oncomplete = () => {
-            database.close();
-            if (finished) return;
-            try {
-              sendFateViewReadingPixel();
-            } catch {}
-            finish();
-          };
-          transaction.objectStore('add-to-cart').add(true, marker);
-        } catch {
-          database.close();
-          finish();
-        }
-      };
-    }
-    void track().catch(finish);
+    });
   });
 }
 const fateState = () => document.visibilityState === 'hidden' ? 'hidden' : 'visible';
@@ -565,8 +576,13 @@ window.addEventListener('pageshow', event => {
     rememberFateVisit();
     fateVisibility(fateState());
   }
+  if (fateTrackingAllowed()) retryFateReadingClick();
 });
-window.addEventListener('online', () => { scheduleFateActivity(0); });
+window.addEventListener('online', () => {
+  scheduleFateActivity(0);
+  fateMetaRetries = 0;
+  if (fateTrackingAllowed()) retryFateReadingClick();
+});
 // Capture the entry's state before Flutter manages browser history.
 try { fateVisitContext(); } catch {}
 let fateReportWarm, fateReportAppStarting = false;

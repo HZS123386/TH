@@ -1,17 +1,14 @@
 """Collect Tarot H5 activity and deliver flip events to Meta."""
 
-import json
-import re
 import time
-from ipaddress import ip_address
 from typing import Literal, get_args
 from uuid import UUID
 
-import httpx
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field
 
 from .landing_features import device_from_headers
+from .meta_conversions import meta_user_data, send_meta_event
 from .schemas import Input
 from .storage import Storage
 
@@ -67,20 +64,6 @@ def tarot_origin(request: Request, *, require_https: bool) -> str:
     return origin
 
 
-def send_reveal_to_meta(pixel_id: str, access_token: str, event: dict) -> bool:
-    try:
-        with httpx.Client(timeout=httpx.Timeout(5, connect=2), follow_redirects=False) as client:
-            response = client.post(
-                f"https://graph.facebook.com/v25.0/{pixel_id}/events",
-                data={"data": json.dumps([event]), "access_token": access_token},
-            )
-            response.raise_for_status()
-            receipt = response.json()
-    except (httpx.HTTPError, ValueError):
-        return False
-    return isinstance(receipt, dict) and receipt.get("events_received") == 1 and "error" not in receipt
-
-
 def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str, meta_access_token: str):
     router = APIRouter(tags=["Tarot"])
 
@@ -118,20 +101,9 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
             raise HTTPException(403, "tarot_meta_opted_out")
         if body.pixel_id != pixel_id or not meta_access_token:
             raise HTTPException(503, "tarot_meta_unavailable")
-        user_agent = request.headers.get("user-agent", "")[:1024]
-        if not user_agent:
+        user_data = meta_user_data(request)
+        if not user_data["client_user_agent"]:
             raise HTTPException(422, "tarot_meta_user_agent_required")
-
-        user_data = {"client_user_agent": user_agent}
-        if request.client:
-            try:
-                user_data["client_ip_address"] = str(ip_address(request.client.host))
-            except ValueError:
-                pass
-        for cookie, value_pattern in (("fbp", r"[0-9]{1,20}"), ("fbc", r"[A-Za-z0-9_.-]{1,256}")):
-            value = request.cookies.get("_" + cookie, "")
-            if re.fullmatch(r"fb\.[0-9]{1,3}\.[0-9]{13}\." + value_pattern, value):
-                user_data[cookie] = value
 
         now = int(time.time())
         key = (pixel_id, body.event_id)
@@ -152,7 +124,7 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
                 return
             if row["event_time"] <= now - META_MAX_EVENT_AGE:
                 raise HTTPException(410, "tarot_meta_expired")
-            if not send_reveal_to_meta(pixel_id, meta_access_token, {
+            if not send_meta_event(pixel_id, meta_access_token, {
                 "event_name": "TarotReveal",
                 "event_id": body.event_id.hex,
                 "event_time": row["event_time"],
