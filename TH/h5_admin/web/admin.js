@@ -736,15 +736,11 @@ function renderPageDiagnostics(data) {
 }
 function renderVisitFunnel(metrics) {
   const measure = state.funnelMeasure;
-  const flow = metrics.report_flow;
   const steps = [
     ['进入资料填写页', { people: metrics.birth_form_people, visits: metrics.birth_form_visits, events: metrics.birth_form_views }, '次打开'],
     ['点击生成报告', { people: metrics.generate_click_people, visits: metrics.generate_click_visits, events: metrics.generate_clicks }, '次点击'],
-    ['进入报告生成页', flow.generation_page, '次打开'],
-    ['免费报告就绪', flow.free_report, '次展示'],
     ['点击 LINE 按钮', { people: metrics.line_click_people, visits: metrics.line_click_visits, events: metrics.line_clicks }, '次点击'],
   ];
-  const conversion = metrics.generate_click_visits ? (100 * flow.line_after_generate_visits / metrics.generate_click_visits).toFixed(1) + '%' : '—';
   const devices = [['mobile', '手机 / 平板'], ['desktop', '电脑'], ['unknown', '未识别']];
   $('#content').innerHTML = `
     <section class="panel" aria-label="H5 访问步骤"><div class="panel-body">
@@ -753,7 +749,6 @@ function renderVisitFunnel(metrics) {
           <dt>${name}</dt>
           <dd><strong>${number(counts[measure])}</strong> ${{ people: '人', visits: '人次', events: eventUnit }[measure]}</dd>
         </div>`).join('')}</dl>
-      <p class="data-note">同一次访问中先点击生成报告、再点击 LINE 的有 ${number(flow.line_after_generate_visits)} 人次，转化率 ${conversion}。</p>
     </div></section>
     <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="#sources">统计口径 ↗</a></p>
     <section class="panel table-panel" aria-labelledby="visit-device-title">
