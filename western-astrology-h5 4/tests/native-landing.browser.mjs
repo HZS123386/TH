@@ -424,6 +424,15 @@ test('Facebook embedded browser can scroll and select the city list', async () =
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:8,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(city).toHaveValue('北京市');
 
+    // Some Meta WebViews expose PointerEvent but omit pointerType. The gesture
+    // must still select directly instead of waiting for a compatibility click
+    // that the embedded browser may never dispatch.
+    await city.fill('北京');
+    await expect(option).toBeVisible();
+    await option.dispatchEvent('pointerdown',{pointerType:'',pointerId:9,isPrimary:true,buttons:1,clientX:100,clientY:100});
+    await option.dispatchEvent('pointerup',{pointerType:'',pointerId:9,isPrimary:true,buttons:0,clientX:100,clientY:100});
+    await expect(city).toHaveValue('北京市');
+
     await page.locator('#birth-submit').tap();
     await expect(page.locator('#birth-date-trigger')).toBeFocused();
     assert.equal(await page.locator('#fate-birth').evaluate(element => getComputedStyle(element).top),'32px');

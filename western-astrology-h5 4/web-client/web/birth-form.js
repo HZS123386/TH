@@ -22,6 +22,7 @@
   const labels = window.fateBirthCopies || {};
   const firstPages = new Map();
   const flutterAttachWaiters = new Set();
+  const locationOptionActions = new WeakMap();
 
   async function fetchPlaces(country, query, offset, signal) {
     const args = new URLSearchParams({country,level:['CN','TH'].includes(country) ? 'locality' : 'city',query,offset:String(offset)});
@@ -271,16 +272,17 @@
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
+    locationOptionActions.set(button,action);
     button.addEventListener('click',event => {
       event.preventDefault();
       event.stopPropagation();
-      action();
+      locationOptionActions.get(button)?.();
     });
     return button;
   }
 
   function installLocationScroller(menu) {
-    let gesture, syntheticClickAt = 0;
+    let gesture;
     const point = event => event.touches?.[0] || event.changedTouches?.[0] || event;
     const release = () => setTimeout(() => { locationTouchActive = false; },100);
     const start = event => {
@@ -288,7 +290,9 @@
       const target = event.target.closest('button');
       if (!target) return;
       locationTouchActive = true;
-      const touch = event.pointerType ? event.pointerType !== 'mouse' : !!event.touches;
+      // Some Meta WebViews expose PointerEvent but leave pointerType empty.
+      // Every pointer that is not explicitly a mouse must use the touch path.
+      const touch = event.type.startsWith('touch') || event.pointerType !== 'mouse';
       gesture = {target,y:current.clientY,scrollTop:menu.scrollTop,moved:false,touch};
       if (touch && event.pointerId !== undefined) {
         try { menu.setPointerCapture(event.pointerId); } catch {}
@@ -314,12 +318,11 @@
       if (!touch) return;
       event.preventDefault();
       event.stopPropagation();
-      if (!moved) {
-        suppressLocationClickUntil = 0;
-        target?.click();
-        syntheticClickAt = Date.now();
-      }
       suppressLocationClickUntil = Date.now() + 900;
+      // Select directly while the original option still exists. Depending on a
+      // compatibility click here fails in Facebook/Instagram WebViews and can
+      // also retarget the delayed click to the form after the menu closes.
+      if (!moved && target?.isConnected) locationOptionActions.get(target)?.();
     };
     const cancel = () => { gesture = null; release(); };
     if (window.PointerEvent) {
@@ -339,12 +342,6 @@
       event.preventDefault();
       release();
     });
-    menu.addEventListener('click',event => {
-      if (event.isTrusted && Date.now() - syntheticClickAt < 1000) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    },true);
   }
 
   function installLocationShield(shield) {
