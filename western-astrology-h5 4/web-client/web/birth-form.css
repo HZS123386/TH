@@ -1,14 +1,21 @@
+:root { --fate-safe-area-top:env(safe-area-inset-top); }
 #fate-flutter { position:fixed; inset:0; }
 html[data-birth-visible] #fate-flutter { visibility:hidden; pointer-events:none; }
 html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden] { display:none !important; }
 #fate-birth {
-  position:fixed; inset:0; overflow:auto; overscroll-behavior:contain; box-sizing:border-box;
+  position:fixed; inset:var(--fate-viewport-top,0px) 0 auto; height:var(--fate-viewport-height,100vh);
+  display:flex; flex-direction:column; box-sizing:border-box;
   font:15px/1.5 system-ui,sans-serif; color:#f6ecdf; background:#100b1b; color-scheme:dark;
-  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  padding:var(--fate-safe-area-top) 0 env(safe-area-inset-bottom);
 }
+/* Android Meta WebViews already place the page below their browser chrome but
+   can report that same inset again through safe-area-inset-top. */
+html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { padding-top:0; }
 #fate-birth * { box-sizing:border-box; }
-#fate-birth .birth-header { max-width:900px; height:58px; margin:auto; padding:0 21px;
-  display:flex; align-items:center; justify-content:space-between; background:#110b1f; }
+/* Keep the header in its own row so viewport changes cannot shift it over the portrait. */
+#fate-birth .birth-header { flex:none; width:100%; max-width:900px; height:58px; margin:0 auto; padding:0 21px;
+  display:flex; align-items:center; justify-content:space-between; background:#110b1ff2; }
+#birth-content { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 #birth-language { max-width:55%; border:0; color:#eac788; background:#110b1f; font:inherit; }
 .birth-portrait { position:relative; overflow:hidden; margin:auto; width:min(100%,560px);
   height:clamp(276px,78vw,420px); text-align:center; }
@@ -27,7 +34,7 @@ html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden
 .birth-hint,.birth-consent { text-align:center; margin:6px 0 14px; }
 #birth-form label { display:flex; align-items:center; justify-content:space-between; margin:12px 0 5px; font-size:13px; }
 #birth-form label small,.birth-check { color:#d0bdd7; }
-#birth-form input:not([type=checkbox]),.birth-picker-trigger {
+#birth-form input:not([type=checkbox]),#birth-question,.birth-picker-trigger {
   display:block; width:100%; min-width:0; height:46px; padding:8px 10px; border:1px solid #746179;
   border-radius:9px; background:#171023; color:#fff6e8; font:inherit; }
 #birth-form :disabled { opacity:.55; }
@@ -44,8 +51,9 @@ html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden
 .birth-picker-clock::before { content:""; position:absolute; left:5px; top:2px; width:4px; height:5px;
   border-left:1.5px solid currentColor; border-bottom:1.5px solid currentColor; }
 #birth-picker {
+  --birth-wheel-row:clamp(36px,8vh,50px);
   --birth-wheel-row:clamp(36px,8dvh,50px);
-  width:min(440px,calc(100% - 16px)); max-width:none; max-height:calc(100dvh - 16px);
+  width:min(440px,calc(100% - 16px)); max-width:none; max-height:calc(var(--fate-viewport-height,100dvh) - 16px);
   padding:20px 23px 9px; border:1px solid #66516f; border-radius:18px; color:#fff1d8;
   background:#211730; box-shadow:0 12px 40px #0b061a70; overflow:auto; overscroll-behavior:contain;
 }
@@ -72,27 +80,45 @@ html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden
 #birth-picker-confirm { width:100%; min-height:54px; margin-top:12px; border-radius:13px; background:#e2bb79; color:#2d1d33; }
 #birth-picker-close { min-height:42px; margin:2px auto 0; padding:0 16px; color:#c6b6d0; background:transparent; }
 @media (max-width:540px) {
-  #birth-picker { margin:auto auto 0; max-height:calc(100dvh - 8px); padding-bottom:max(9px,env(safe-area-inset-bottom)); }
+  #birth-picker { margin:auto auto 0; max-height:calc(var(--fate-viewport-height,100dvh) - 8px); padding-bottom:max(9px,env(safe-area-inset-bottom)); }
 }
 .birth-location { position:relative; }
-#birth-form #birth-city { padding-inline-end:46px; }
-#birth-city-toggle { position:absolute; inset-block-start:1px; inset-inline-end:1px; width:44px; height:44px;
-  display:grid; place-items:center; border:0; border-radius:8px; background:transparent; color:inherit; cursor:pointer; }
-#birth-city-toggle::before { content:""; width:8px; height:8px; border-right:2px solid; border-bottom:2px solid;
-  transform:translateY(-2px) rotate(45deg); }
-#birth-city-toggle[aria-expanded="true"]::before { transform:translateY(2px) rotate(225deg); }
-#birth-options { position:absolute; z-index:2; top:100%; margin-top:3px; width:100%; overflow:auto;
-  max-height:min(185px,30dvh); border:1px solid #816a82; border-radius:9px; background:#20162d; }
+.birth-location.options-open { z-index:20; isolation:isolate; }
+#birth-options-shield { position:fixed; z-index:1; inset:0; background:transparent; touch-action:none; }
+#birth-city { position:relative; z-index:2; }
+#birth-options { position:absolute; z-index:3; top:100%; margin-top:3px; width:100%; overflow:auto;
+  max-height:min(185px,calc(var(--fate-viewport-height,100dvh) * .3)); border:1px solid #816a82; border-radius:9px; background:#20162d;
+  overscroll-behavior:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; isolation:isolate; pointer-events:auto; }
 #birth-options.open-above { top:auto; bottom:100%; margin:0 0 3px; }
 #birth-options button,#birth-options p { display:block; width:100%; margin:0; padding:9px 12px; border:0;
-  color:inherit; background:transparent; font:inherit; text-align:start; }
+  color:inherit; background:transparent; font:inherit; text-align:start; touch-action:pan-y; }
+@media (hover:none),(pointer:coarse) {
+  #birth-options,#birth-options button { touch-action:none; }
+}
 #birth-options button:focus,#birth-options button:hover { background:#3a2a47; }
 #birth-options small { display:block; color:#ccb9d0; }
+#birth-custom { margin-top:8px; }
 #birth-message { color:#ffd7b3; text-align:center; }
 #birth-message:empty { display:none; }
 #birth-submit,#birth-retry { width:100%; min-height:46px; padding:8px; border:0; border-radius:12px;
   background:linear-gradient(100deg,#d9a45d,#ffe2a4,#dea65d); color:#28172c; font:600 16px/1.4 system-ui,sans-serif; cursor:pointer; }
+#birth-submit { position:relative; isolation:isolate; background:transparent; }
+#birth-submit::before { content:""; position:absolute; z-index:-1; inset:0; border-radius:inherit; pointer-events:none;
+  background:linear-gradient(100deg,#d9a45d,#ffe2a4,#dea65d); background-size:220% 100%;
+  box-shadow:0 6px 18px #e9ac3a3d; transform-origin:center;
+  animation:birth-submit-breathe 2.2s ease-in-out infinite; will-change:transform,background-position,box-shadow; }
+#birth-submit:active:not(:disabled)::before { animation:none; transform:scale(.97); }
 #birth-submit:disabled { opacity:.7; }
+#birth-submit:disabled::before { animation:none; transform:none; box-shadow:none; }
+@keyframes birth-submit-breathe {
+  0%,100% { transform:scale(.985); background-position:0 50%; box-shadow:0 5px 15px #e9ac3a32e; }
+  50% { transform:scale(1.025); background-position:100% 50%; box-shadow:0 9px 30px #f5c35a80; }
+}
+@media (prefers-reduced-motion:reduce) { #birth-submit::before { animation:none; transform:none; will-change:auto; } }
+.fate-generation-lite { transform-origin:center; will-change:transform,opacity;
+  animation:fate-generation-lite 2.4s ease-in-out infinite alternate; }
+@keyframes fate-generation-lite { from { transform:scale(.992); opacity:.94; } to { transform:scale(1.012); opacity:1; } }
+@media (prefers-reduced-motion:reduce) { .fate-generation-lite { animation:none; transform:none; opacity:1; will-change:auto; } }
 .birth-consent { margin:18px 0 7px; }
 .birth-themes { margin:22px auto 0; max-width:580px; padding:12px; border:1px solid #ad8958; border-radius:12px; }
 #birth-boards { display:grid; gap:8px; margin-top:8px; }
@@ -108,66 +134,3 @@ html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden
   color:#ffe0a1; font-size:clamp(12px,3.5vw,16px); font-weight:700; line-height:1.2; text-align:center; overflow-wrap:anywhere; }
 #birth-boards .birth-board:nth-child(2) li { border-color:#9876ab; background:linear-gradient(#523860,#362347); }
 #fate-birth footer { text-align:center; padding:10px 17px 28px; }
-#fate-birth[data-generating] > :not(#birth-generation) { display:none; }
-#birth-generation { min-height:100%; padding:44px max(14px,5vw) 24px;
-  background:radial-gradient(ellipse 130% 82% at 50% 0%,#392353,#160d29 68%,#0c0816); }
-.birth-generation-content { width:min(100%,540px); margin:0 auto; }
-.birth-generation-brand { display:block; width:auto; height:18px; max-width:100%; object-fit:contain; }
-#birth-generation h1 { margin:10px 0 15px; color:#ffedcc; text-align:center; font-size:clamp(20px,6vw,28px); line-height:1.3; }
-.birth-generation-card { position:relative; padding:15px 16px; margin:0 0 16px; border:1px solid #725746;
-  border-radius:16px; background:linear-gradient(145deg,#2c203b,#21172d); }
-.birth-generation-card h2 { margin:0 0 8px; font-size:15px; color:#f4d399; }
-.birth-generation-card>dl,#birth-generation-placements,#birth-generation-reading { animation:birth-stage-enter .32s ease-out; }
-@keyframes birth-stage-enter { from { opacity:0; transform:translateY(5px); } }
-.birth-generation-card p { margin:0; }
-.birth-generation-note { color:#c8bad9; font-size:12px; }
-.birth-generation-details,.birth-generation-planets,.birth-generation-factors { margin:0; }
-.birth-generation-details { display:grid; align-content:center; gap:6px; min-height:96px; }
-.birth-generation-details>div { display:grid; grid-template-columns:minmax(76px,max-content) minmax(0,1fr); gap:12px; }
-.birth-generation-details dt { color:#f4d399; font-size:13px; }
-.birth-generation-content dd { margin:0; overflow-wrap:anywhere; color:#fff1d9; }
-.birth-generation-planets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
-.birth-generation-planets>div,.birth-generation-factors>div { padding:8px 10px; border-radius:9px; background:#170e28aa; }
-.birth-generation-planets dt { color:#c8bad9; font-size:12px; }
-.birth-generation-planets dd { font-size:14px; font-weight:700; }
-#birth-generation-metrics { margin:0 0 8px; font-size:12px; color:#f4d399; }
-#birth-generation-estimated { margin-top:8px; }
-.birth-generation-factors { display:grid; gap:8px; }
-.birth-generation-factors>div { border:1px solid #dcbd8c35; }
-.birth-generation-factors dt { color:#f5d69c; font-size:13px; font-weight:700; }
-.birth-generation-factors>div:nth-child(2) dt { color:#ffc0bd; }
-.birth-generation-factors dd { margin-top:4px; font-size:12px; }
-#birth-generation-basis { margin:8px 0 0; }
-.birth-generation-stages { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; list-style:none;
-  padding:0 0 10px; margin:0 0 12px; border-bottom:1px solid #e4bc7833; }
-.birth-generation-stages li { display:flex; align-items:flex-start; gap:5px; color:#c1b2d4; font-size:11.5px;
-  line-height:1.4; overflow-wrap:anywhere; }
-.birth-generation-stages li[aria-current],.birth-generation-stages li[data-done] { color:#f4d399; }
-.birth-generation-stages .birth-stage-index { display:grid; place-content:center; flex:0 0 19px; height:19px;
-  color:#e4bc78; background:#150d25; border-radius:50%; font-size:10px; font-weight:700; }
-.birth-generation-stages li[aria-current] .birth-stage-index { color:#281733; background:#f4d399; }
-#birth-generation-status { color:#fff1d9; font-size:13px; }
-#birth-generation-progress { --report-progress:0%; display:flex; align-items:center; gap:13px; min-height:26px; margin-top:9px; }
-.birth-generation-track { flex:1; position:relative; height:4px; margin-inline:6px; border-radius:4px; background:#55435c; }
-.birth-generation-track::before { content:""; position:absolute; inset:0 auto 0 0; width:var(--report-progress);
-  border-radius:inherit; background:linear-gradient(90deg,#976234,#ffda91); box-shadow:0 0 12px #ffd17e9c;
-  transition:width .6s ease-out; }
-.birth-generation-track>span { position:absolute; top:50%; left:var(--report-progress); transform:translate(-50%,-53%);
-  color:#fff2cb; font-size:26px; line-height:1; text-shadow:0 0 6px #ffd17e,0 0 15px #ffb96f; transition:left .6s ease-out; }
-#birth-generation-percent { min-width:4ch; color:#f5d69c; font-size:13px; font-weight:700; text-align:right; }
-#birth-generation-next { margin-top:6px; }
-#birth-generation .birth-generation-art { width:min(100%,380px); aspect-ratio:3/2; margin:0 auto;
-  background:url(assets/assets/images/report-loading-poster.webp) center/contain no-repeat;
-  mask-image:radial-gradient(ellipse,#000 40%,transparent 72%); }
-#birth-generation-video { display:block; width:100%; height:100%; object-fit:contain; opacity:0; }
-#birth-generation-video[data-playing] { opacity:1; }
-#birth-generation-retry { min-height:44px; margin-top:10px; padding:8px 24px; border:1px solid #ac8758; border-radius:10px;
-  background:transparent; color:#f4d399; font:inherit; cursor:pointer; }
-@media(max-height:740px) {
-  #birth-generation { padding-top:26px; }
-  .birth-generation-card { margin-bottom:12px; padding-block:12px; }
-}
-@media(prefers-reduced-motion:reduce) {
-  .birth-generation-card>dl,#birth-generation-placements,#birth-generation-reading { animation:none; }
-  .birth-generation-track::before,.birth-generation-track>span { transition:none; }
-}

@@ -112,7 +112,9 @@ void main() {
           'action': 'cancel_generation',
         });
         expect(
-          browser.activities.where((event) => event['action'] == 'report_ready'),
+          browser.activities.where(
+            (event) => event['action'] == 'report_ready',
+          ),
           isEmpty,
         );
         expect(queuedLabel, isNotEmpty);
@@ -161,8 +163,9 @@ void main() {
           browser,
           baseUrl: 'https://example.test',
           client: MockClient((request) async {
-            if (request.url.path.startsWith('/api/life-reports'))
+            if (request.url.path.startsWith('/api/life-reports')) {
               methods.add(request.method);
+            }
             return response(current);
           }),
         );
@@ -199,13 +202,7 @@ void main() {
             find.widgetWithText(TextButton, h5.copy.t('generation', 'cancel')),
           );
           expect(find.byType(GenerationDialog), findsNothing);
-          await click(
-            tester,
-            find.descendant(
-              of: find.byType(SiteHeader),
-              matching: find.byType(FateBrand),
-            ),
-          );
+          await click(tester, find.byType(HomeArrow));
           expect(browser.formVisible, isTrue);
           expect(browser.readSetting('active-preview', session: true), isEmpty);
           expect(methods.every((method) => method == 'GET'), isTrue);
@@ -222,10 +219,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.textContaining(label), findsNothing);
         expect(find.text(h5.copy.t('life', 'viewProgress')), findsNothing);
-        expect(find.byIcon(Icons.arrow_back), findsNothing);
+        expect(find.byIcon(Icons.arrow_back), findsOneWidget);
         expect(
-          browser.activities.where((event) =>
-              event['page'] == 'full_report' && event['action'] == 'report_ready'),
+          browser.activities.where(
+            (event) =>
+                event['page'] == 'full_report' &&
+                event['action'] == 'report_ready',
+          ),
           hasLength(1),
         );
         expect(methods.length, greaterThan(1));
@@ -309,13 +309,13 @@ void main() {
             widget is Image &&
             widget.image is AssetImage &&
             (widget.image as AssetImage).assetName ==
-                'assets/images/line-contact-qr-956ed148.jpg',
+                'assets/images/line-contact-qr-515aa969.jpg',
       );
       expect(qr, findsOneWidget);
       expect(find.text(h5.copy.t('jy', 'lineContact.scan')), findsOneWidget);
       await tester.runAsync(() async {
         await precacheImage(
-          const AssetImage('assets/images/line-contact-qr-956ed148.jpg'),
+          const AssetImage('assets/images/line-contact-qr-515aa969.jpg'),
           tester.element(qr),
         );
       });
@@ -344,8 +344,7 @@ void main() {
       expect(browser.openedPages, isEmpty);
       expect(find.text(h5.copy.t('jy', 'lineContact.open')), findsOneWidget);
       await click(tester, contact);
-      expect(browser.sameTabPages, ['https://line.me/ti/p/SmujXXCH9v']);
-      expect(browser.lineClaimClicks, 0);
+      expect(browser.sameTabPages, ['https://line.me/ti/p/TrGGcMWmuV']);
       expect(find.byType(AlertDialog), findsNothing);
       expect(
         browser.activities.where(
@@ -372,14 +371,18 @@ void main() {
         ),
         isEmpty,
       );
-      expect(find.byIcon(Icons.arrow_back), findsNothing);
-      await click(
-        tester,
-        find.descendant(
-          of: find.byType(SiteHeader),
-          matching: find.byType(FateBrand),
-        ),
+      final header = find.byType(SiteHeader);
+      final brand = find.descendant(
+        of: header,
+        matching: find.byType(FateBrand),
       );
+      final back = find.descendant(
+        of: header,
+        matching: find.byType(HomeArrow),
+      );
+      expect(back, findsOneWidget);
+      expect(tester.getCenter(back).dx, lessThan(tester.getCenter(brand).dx));
+      await click(tester, back);
       expect(find.byType(ReportPreview), findsNothing);
       expect(browser.formVisible, isTrue);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -1127,7 +1130,7 @@ void main() {
   );
 
   testWidgets(
-    'paid generation keeps the same visible wheel across stages until the report is ready',
+    'paid generation keeps progress visible across stages until the report is ready',
     (tester) async {
       phone(tester);
       tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
@@ -1154,10 +1157,9 @@ void main() {
           ),
         ),
       );
-      final wheel = find.byType(GenerationVideo);
-      final wheelElement = tester.element(wheel);
-      expect(tester.widget<GenerationVideo>(wheel).active, isTrue);
-      expect(tester.getTopLeft(wheel).dy, greaterThanOrEqualTo(320));
+      final animation = find.byType(GenerationVideo);
+      final animationElement = tester.element(animation);
+      expect(tester.widget<GenerationVideo>(animation).active, isTrue);
       expect(find.text('准备中'), findsOneWidget);
       expect(find.text('0%'), findsNothing);
       state.update(report, 19, 'preview');
@@ -1168,18 +1170,18 @@ void main() {
       await tester.pump(const Duration(milliseconds: 2600));
       state.update(report, 99, 'preview');
       await tester.pump(const Duration(seconds: 12));
-      expect(tester.element(wheel), same(wheelElement));
-      expect(tester.widget<GenerationVideo>(wheel).active, isTrue);
+      expect(tester.element(animation), same(animationElement));
+      expect(tester.widget<GenerationVideo>(animation).active, isTrue);
       expect(completed, 0);
       expect(find.text('正在校验并保存解读内容'), findsOneWidget);
       expect(find.text(h5.copy.t('jy', 'appLogin.title')), findsNothing);
       state.fail('连接中断');
       await tester.pump();
       expect(find.text('本次生成暂未完成，请重试'), findsOneWidget);
-      expect(tester.widget<GenerationVideo>(wheel).active, isFalse);
+      expect(tester.widget<GenerationVideo>(animation).active, isFalse);
       state.retry();
       await tester.pump();
-      expect(tester.widget<GenerationVideo>(wheel).active, isTrue);
+      expect(tester.widget<GenerationVideo>(animation).active, isTrue);
       await tester.tap(find.widgetWithText(TextButton, '取消等待'));
       expect(cancelled, 1);
       state.ready(report);
@@ -1225,12 +1227,13 @@ void main() {
         ),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 319));
+    await tester.pump();
     expect(displayed, isEmpty);
-    state.ready(report);
+    expect(find.byType(GenerationVideo), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1499));
+    expect(displayed, isEmpty);
     await tester.pump(const Duration(milliseconds: 1));
-    expect(displayed, [report]);
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
     expect(displayed, [report]);
     await tester.pumpWidget(const SizedBox.shrink());
     state.dispose();
@@ -1238,86 +1241,162 @@ void main() {
   });
 
   for (final wait in [Duration.zero, const Duration(seconds: 20)]) {
-    testWidgets(
-      'free report opens on readiness without waiting for the wheel: $wait',
-      (tester) async {
-        phone(tester);
-        tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
-            const FakeAccessibilityFeatures(disableAnimations: false);
-        final browser = TestBrowser();
-        final h5 = H5Controller(
-          translations(),
-          ReportRepository(browser),
-          browser,
-          language: 'zh',
-        );
-        final report = LifeReport.parse(fixture());
-        final state = GenerationState()..update(report, 99, 'preview');
-        var completed = 0;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: GenerationDialog(
-              h5: h5,
-              state: state,
-              full: false,
-              onCancel: () {},
-              onRetry: () {},
-              onComplete: (_) => completed++,
-            ),
+    testWidgets('free report opens immediately on readiness: $wait', (
+      tester,
+    ) async {
+      phone(tester);
+      tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: false);
+      final browser = TestBrowser();
+      final h5 = H5Controller(
+        translations(),
+        ReportRepository(browser),
+        browser,
+        language: 'zh',
+      );
+      final report = LifeReport.parse(fixture());
+      final state = GenerationState()..update(report, 99, 'preview');
+      var completed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GenerationDialog(
+            h5: h5,
+            state: state,
+            full: false,
+            onCancel: () {},
+            onRetry: () {},
+            onComplete: (_) => completed++,
           ),
-        );
-        await tester.pump(wait);
+        ),
+      );
+      await tester.pump(wait);
+      expect(completed, 0);
+      state.ready(report);
+      await tester.pump(const Duration(milliseconds: 16));
+      if (wait == Duration.zero) {
         expect(completed, 0);
-        state.ready(report);
-        await tester.pump(const Duration(milliseconds: 16));
-        expect(completed, 1);
-        expect(
-          tester.widget<GenerationVideo>(find.byType(GenerationVideo)).active,
-          isFalse,
-        );
-        await tester.pump(const Duration(seconds: 10));
-        expect(completed, 1);
-        expect(tester.takeException(), isNull);
-        await tester.pumpWidget(const SizedBox.shrink());
-        state.dispose();
-        h5.dispose();
-      },
-    );
+        await tester.pump(const Duration(milliseconds: 1484));
+        await tester.pump();
+      }
+      expect(completed, 1);
+      await tester.pump(const Duration(seconds: 10));
+      expect(completed, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+      h5.dispose();
+    });
   }
 
-  for (final language in ['zh', 'th']) {
-    testWidgets('an accepted native report opens without a second submission ($language)', (tester) async {
+  testWidgets(
+    'an immediately ready report opened from the form still shows the sole generation view',
+    (tester) async {
       phone(tester);
-      final browser = TestBrowser()..birthFormSubmitting = true;
-      final data = fixture(language: language);
-      final input = {...object(data['input']), 'report_kind': 'marriage'};
-      final ready = marriageFixture(input: input);
-      browser.writeSetting('active-preview', text(ready['id']), session: true);
-      final calls = <String>[];
+      final data = fixture(language: 'zh');
+      final id = text(data['id']);
+      final browser = TestBrowser();
       final repo = ReportRepository(
         browser,
         baseUrl: 'https://example.test',
-        client: MockClient((request) async {
-          calls.add('${request.method} ${request.url.path}');
-          return response(ready);
-        }),
+        client: MockClient((_) async => response(data)),
       );
-      final h5 = H5Controller(translations(), repo, browser, language: language);
-      await tester.pumpWidget(H5App(controller: h5, initialLocation: '/?lang=$language'));
+      final h5 = H5Controller(translations(), repo, browser, language: 'zh');
+      await tester.pumpWidget(
+        H5App(
+          controller: h5,
+          initialLocation: '/report.html?id=$id&lang=zh',
+          openingReportId: id,
+        ),
+      );
+      for (
+        var attempt = 0;
+        attempt < 20 && find.byType(GenerationDialog).evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(find.byType(GenerationDialog), findsOneWidget);
+      expect(find.byType(GenerationVideo), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(ReportPreview), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1499));
+      expect(find.byType(GenerationDialog), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1));
       await tester.pumpAndSettle();
-      expect(browser.formVisible, isTrue);
-      final open = browser.submitBirthForm!;
-      expect(await open({'page': 'report', 'language': language, 'report': ready, 'input': {...input, 'year': 1901}}), 'badResult');
-      final accepted = open({'page': 'report', 'language': language, 'report': ready, 'input': input});
-      await waitForDeferredView(tester, find.byType(ReportPreview));
-      expect(await accepted, '');
-      expect(calls, isEmpty);
-      expect(browser.readSetting('active-preview', session: true), isEmpty);
-      expect(browser.formVisible, isFalse);
+      expect(find.byType(GenerationDialog), findsNothing);
+      expect(find.byType(ReportPreview), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
       h5.dispose();
-    });
+    },
+  );
+
+  for (final language in ['zh', 'th']) {
+    testWidgets(
+      'an accepted native report opens without a second submission ($language)',
+      (tester) async {
+        phone(tester);
+        final browser = TestBrowser()..birthFormSubmitting = true;
+        final data = fixture(language: language);
+        final input = {...object(data['input']), 'report_kind': 'marriage'};
+        final ready = marriageFixture(input: input);
+        browser.writeSetting(
+          'active-preview',
+          text(ready['id']),
+          session: true,
+        );
+        final calls = <String>[];
+        final repo = ReportRepository(
+          browser,
+          baseUrl: 'https://example.test',
+          client: MockClient((request) async {
+            calls.add('${request.method} ${request.url.path}');
+            return response(ready);
+          }),
+        );
+        final h5 = H5Controller(
+          translations(),
+          repo,
+          browser,
+          language: language,
+        );
+        await tester.pumpWidget(
+          H5App(controller: h5, initialLocation: '/?lang=$language'),
+        );
+        await tester.pumpAndSettle();
+        expect(browser.formVisible, isTrue);
+        final open = browser.submitBirthForm!;
+        expect(
+          await open({
+            'page': 'report',
+            'language': language,
+            'report': ready,
+            'input': {...input, 'year': 1901},
+          }),
+          'badResult',
+        );
+        final accepted = open({
+          'page': 'report',
+          'language': language,
+          'report': ready,
+          'input': input,
+        });
+        await waitForDeferredView(tester, find.byType(GenerationDialog));
+        expect(await accepted, '');
+        expect(calls, isEmpty);
+        expect(browser.readSetting('active-preview', session: true), isEmpty);
+        expect(browser.formVisible, isFalse);
+        expect(find.byType(GenerationVideo), findsOneWidget);
+        expect(find.byType(ReportPreview), findsNothing);
+        await tester.pump(const Duration(milliseconds: 1500));
+        await tester.pumpAndSettle();
+        expect(find.byType(GenerationDialog), findsNothing);
+        expect(find.byType(ReportPreview), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        h5.dispose();
+      },
+    );
   }
   testWidgets(
     'saved complete reports use JY sections and retain all original chapters, plan and PDF export',
@@ -1399,6 +1478,36 @@ void main() {
       h5.dispose();
     },
   );
+
+  test('an initial transient report read retries automatically', () async {
+    var requests = 0;
+    final browser = TestBrowser();
+    final repo = ReportRepository(
+      browser,
+      baseUrl: 'https://example.test',
+      client: MockClient((_) async {
+        requests++;
+        if (requests == 1) {
+          return http.Response(
+            jsonEncode({'detail': 'temporarily_unavailable'}),
+            503,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        return response(fixture());
+      }),
+    );
+    final h5 = H5Controller(translations(), repo, browser, language: 'zh');
+    final model = ReportViewModel(h5, fixture()['id']);
+    expect(await model.load(), isNull);
+    expect(requests, 1);
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(requests, 2);
+    expect(model.report, isNotNull);
+    expect(model.error, isEmpty);
+    model.dispose();
+    h5.dispose();
+  });
 
   test(
     'latest language request wins and the downloaded copy is reused',

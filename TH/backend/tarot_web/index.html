@@ -19,33 +19,71 @@
 <script>
 (() => {
   if (navigator.globalPrivacyControl === true || navigator.doNotTrack === '1') return;
-  // Track landing visits without loading Meta on private report links.
-  if (location.hash && location.hash !== '#home') return;
+  const pixelId = '1130430653088165';
+  let initialized = false;
+  let scriptLoad;
 
-  if (!window.fbq) {
-    const fbq = function () {
-      if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);
-      else fbq.queue.push(arguments);
-    };
-    window.fbq = fbq;
-    if (!window._fbq) window._fbq = fbq;
-    fbq.push = fbq;
-    fbq.loaded = true;
-    fbq.version = '2.0';
-    fbq.queue = [];
-
-    const script = document.createElement('script');
-    script.async = true;
-    script.src = 'https://connect.facebook.net/en_US/fbevents.js';
-    const firstScript = document.getElementsByTagName('script')[0];
-    firstScript.parentNode.insertBefore(script, firstScript);
+  function initPixel() {
+    if (initialized) return;
+    if (!window.fbq) {
+      const fbq = function () {
+        if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);
+        else fbq.queue.push(arguments);
+      };
+      window.fbq = fbq;
+      if (!window._fbq) window._fbq = fbq;
+      fbq.push = fbq;
+      fbq.loaded = true;
+      fbq.version = '2.0';
+      fbq.queue = [];
+    }
+    window.fbq.disablePushState = true;
+    window.fbq('set', 'autoConfig', false, pixelId);
+    window.fbq('init', pixelId);
+    initialized = true;
   }
 
-  const pixelId = '1130430653088165';
-  window.fbq.disablePushState = true;
-  window.fbq('set', 'autoConfig', false, pixelId);
-  window.fbq('init', pixelId);
-  window.fbq('track', 'PageView');
+  function loadPixel() {
+    initPixel();
+    if (typeof window.fbq.callMethod === 'function') return Promise.resolve(true);
+    if (scriptLoad) return scriptLoad;
+    scriptLoad = new Promise(resolve => {
+      const script = document.createElement('script');
+      const timer = setTimeout(() => finish(false), 8000);
+      function finish(ready) {
+        clearTimeout(timer);
+        script.onload = script.onerror = null;
+        if (!ready) script.remove();
+        scriptLoad = undefined;
+        resolve(ready);
+      }
+      script.async = true;
+      script.src = 'https://connect.facebook.net/en_US/fbevents.js';
+      script.onload = () => finish(typeof window.fbq.callMethod === 'function');
+      script.onerror = () => finish(false);
+      document.head.append(script);
+    });
+    return scriptLoad;
+  }
+
+  window.TarotPixel = {
+    ready: loadPixel,
+    submitReveal(eventId) {
+      if (navigator.onLine === false || typeof window.fbq.callMethod !== 'function') return false;
+      try {
+        window.fbq('trackSingleCustom', pixelId, 'TarotReveal', {}, { eventID: eventId });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+
+  // Track landing visits without loading Meta on private report links.
+  if (!location.hash || location.hash === '#home') {
+    void loadPixel();
+    window.fbq('track', 'PageView');
+  }
 })();
 </script>
 <!-- End Meta Pixel Code -->
@@ -57,6 +95,6 @@
 <header class="site-header" id="site-header"></header>
 <main id="app" tabindex="-1"></main>
 <div id="modal-root"></div><div id="toast" role="status" aria-live="polite"></div>
-<script src="content.js"></script><script src="card-images.js?v=23.1"></script><script src="core.js"></script><script src="motion.js?v=23.7"></script><script src="line-handoff.js?v=3"></script><script src="ambience.js?v=23.17"></script><script src="analytics.js?v=1"></script><script src="app.js?v=23.18"></script>
+<script src="content.js"></script><script src="card-images.js?v=23.1"></script><script src="core.js"></script><script src="motion.js?v=23.7"></script><script src="line-handoff.js?v=3"></script><script src="ambience.js?v=23.17"></script><script src="analytics.js?v=3"></script><script src="app.js?v=23.20"></script>
 </body>
 </html>

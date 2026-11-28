@@ -4,7 +4,7 @@
   const host = document.getElementById('fate-flutter');
   const byId = id => document.getElementById(id);
   const countries = {th:'TH', en:'SG', zh:'CN', vi:'VN', my:'MM', km:'KH', lo:'LA', ms:'MY', id:'ID'};
-  const generationStages = ['basics','placements','reading'];
+  const stages = ['unspecified','considering','searching','offer'];
   const retryKey = 'fate-birth-reload';
   const submissionKey = 'fate-birth-submission';
   const noticeVersion = 'h5-data-use-3';
@@ -17,10 +17,12 @@
   let edited = false, searchTimer, locationRequest, offset = 0, total = 0;
   let originalProfile, originalPlace, creating = false, acceptedReport;
   let submission, retrySubmission = false;
-  let checkedSubmission = false, activePicker;
-  let generationStep = 0;
+  let checkedSubmission = false, activePicker, locationTouchActive = false;
+  let suppressLocationClickUntil = 0;
   const labels = window.fateBirthCopies || {};
   const firstPages = new Map();
+  const flutterAttachWaiters = new Set();
+  const locationOptionActions = new WeakMap();
 
   async function fetchPlaces(country, query, offset, signal) {
     const args = new URLSearchParams({country,level:['CN','TH'].includes(country) ? 'locality' : 'city',query,offset:String(offset)});
@@ -226,43 +228,179 @@
     return place?.countryCode === countries[language] && place.timeZone ? 'complete' : 'place';
   }
 
+  function maybeWarmReportExperience() {
+    const step = progress();
+    if (step === 'place' || step === 'complete') window.fateH5.warmReportExperience?.();
+  }
+
+  function waitForFlutterAttach(timeout = 2500) {
+    if (submitToFlutter) return Promise.resolve(true);
+    return new Promise(resolve => {
+      let timer;
+      const done = attached => {
+        clearTimeout(timer);
+        flutterAttachWaiters.delete(done);
+        resolve(attached);
+      };
+      flutterAttachWaiters.add(done);
+      timer = setTimeout(() => done(false),timeout);
+    });
+  }
+
   function closeOptions() {
     clearTimeout(searchTimer);
     locationRequest?.abort();
-    showOptions(false);
-  }
-
-  function showOptions(visible) {
-    const expanded = String(visible);
-    byId('birth-options').hidden = !visible;
-    byId('birth-city').setAttribute('aria-expanded',expanded);
-    byId('birth-city-toggle').setAttribute('aria-expanded',expanded);
-  }
-
-  function openCityOptions() {
-    track('select_birthplace');
-    searchPlaces();
+    const menu = byId('birth-options'), shield = byId('birth-options-shield'), city = byId('birth-city');
+    if (!menu || !shield || !city) return;
+    menu.hidden = true;
+    shield.hidden = true;
+    city.setAttribute('aria-expanded','false');
+    city.closest('.birth-location')?.classList.remove('options-open');
   }
 
   function choosePlace(item) {
-    const city = byId('birth-city');
-    const optionHadFocus = byId('birth-options').contains(document.activeElement);
     markEdited();
     place = item;
-    city.value = placeName(item);
+    byId('birth-city').value = placeName(item);
     byId('birth-date').max = latestBirthDate();
     closeOptions();
     track('form_progress_' + progress());
-    if (optionHadFocus) city.focus();
-    else if (document.activeElement === city) city.blur();
+    byId('birth-city').focus();
   }
 
   function optionButton(label, action) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
-    button.addEventListener('click',action);
+    locationOptionActions.set(button,action);
+    button.addEventListener('click',event => {
+      event.preventDefault();
+      event.stopPropagation();
+      locationOptionActions.get(button)?.();
+    });
     return button;
+  }
+
+  function installLocationScroller(menu) {
+    let gesture;
+    const point = event => event.touches?.[0] || event.changedTouches?.[0] || event;
+    const release = () => setTimeout(() => { locationTouchActive = false; },100);
+    const start = event => {
+      const current = point(event);
+      const target = event.target.closest('button');
+      if (!target) return;
+      locationTouchActive = true;
+      // Some Meta WebViews expose PointerEvent but leave pointerType empty.
+      // Every pointer that is not explicitly a mouse must use the touch path.
+      const touch = event.type.startsWith('touch') || event.pointerType !== 'mouse';
+      gesture = {target,y:current.clientY,scrollTop:menu.scrollTop,moved:false,touch};
+      if (touch && event.pointerId !== undefined) {
+        try { menu.setPointerCapture(event.pointerId); } catch {}
+      }
+      // Desktop Safari can blur the search input before dispatching the option
+      // click. Keeping focus here prevents the menu from being removed first.
+      if (!touch) event.preventDefault();
+    };
+    const move = event => {
+      if (!gesture) return;
+      const delta = gesture.y - point(event).clientY;
+      if (Math.abs(delta) > 5) gesture.moved = true;
+      if (!gesture.moved || !gesture.touch) return;
+      event.preventDefault();
+      event.stopPropagation();
+      menu.scrollTop = gesture.scrollTop + delta;
+    };
+    const end = event => {
+      if (!gesture) return;
+      const {target,moved,touch} = gesture;
+      gesture = null;
+      release();
+      if (!touch) return;
+      event.preventDefault();
+      event.stopPropagation();
+      suppressLocationClickUntil = Date.now() + 900;
+      // Select directly while the original option still exists. Depending on a
+      // compatibility click here fails in Facebook/Instagram WebViews and can
+      // also retarget the delayed click to the form after the menu closes.
+      if (!moved && target?.isConnected) locationOptionActions.get(target)?.();
+    };
+    const cancel = () => { gesture = null; release(); };
+    if (window.PointerEvent) {
+      menu.addEventListener('pointerdown',start);
+      menu.addEventListener('pointermove',move,{passive:false});
+      menu.addEventListener('pointerup',end,{passive:false});
+      menu.addEventListener('pointercancel',cancel);
+    } else {
+      menu.addEventListener('touchstart',start,{passive:true});
+      menu.addEventListener('touchmove',move,{passive:false});
+      menu.addEventListener('touchend',end,{passive:false});
+      menu.addEventListener('touchcancel',cancel);
+    }
+    menu.addEventListener('mousedown',event => {
+      if (window.PointerEvent || !event.target.closest('button')) return;
+      locationTouchActive = true;
+      event.preventDefault();
+      release();
+    });
+  }
+
+  function installLocationShield(shield) {
+    const stop = event => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const close = event => {
+      stop(event);
+      suppressLocationClickUntil = Date.now() + 900;
+      closeOptions();
+    };
+    if (window.PointerEvent) {
+      shield.addEventListener('pointerdown',stop,{passive:false});
+      shield.addEventListener('pointerup',close,{passive:false});
+      shield.addEventListener('pointercancel',close,{passive:false});
+    } else {
+      shield.addEventListener('touchstart',stop,{passive:false});
+      shield.addEventListener('touchend',close,{passive:false});
+      shield.addEventListener('touchcancel',close,{passive:false});
+    }
+    shield.addEventListener('click',stop);
+    document.addEventListener('click',event => {
+      if (Date.now() >= suppressLocationClickUntil) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },true);
+    const clearForIntentionalPress = event => {
+      if (!event.target.closest('#birth-options')) suppressLocationClickUntil = 0;
+    };
+    if (window.PointerEvent) document.addEventListener('pointerdown',clearForIntentionalPress,true);
+    else document.addEventListener('touchstart',clearForIntentionalPress,true);
+  }
+
+  function locationViewport(content) {
+    const frame = content.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const viewportTop = viewport?.offsetTop || 0;
+    const viewportBottom = viewportTop + (viewport?.height || innerHeight);
+    return {top:Math.max(frame.top,viewportTop),bottom:Math.min(frame.bottom,viewportBottom)};
+  }
+
+  function keepLocationVisible() {
+    if (document.activeElement !== byId('birth-city')) return;
+    const content = byId('birth-content');
+    const viewport = locationViewport(content);
+    const location = byId('birth-city').getBoundingClientRect();
+    const top = viewport.top + 8, bottom = viewport.bottom - 8;
+    if (location.bottom > bottom) content.scrollTop += location.bottom - bottom;
+    else if (location.top < top) content.scrollTop += location.top - top;
+    positionLocationOptions();
+  }
+
+  function positionLocationOptions() {
+    const menu = byId('birth-options'), city = byId('birth-city');
+    if (menu.hidden) return;
+    const rect = city.getBoundingClientRect();
+    const {top,bottom} = locationViewport(byId('birth-content'));
+    menu.classList.toggle('open-above',bottom - rect.bottom < 155 && rect.top - top > 155);
   }
 
   async function searchPlaces(more = false) {
@@ -276,10 +414,11 @@
     const status = document.createElement('p');
     status.textContent = copy.jy.regionPending;
     menu.append(status);
-    showOptions(true);
-    const viewport = window.visualViewport;
-    const rect = city.getBoundingClientRect();
-    menu.classList.toggle('open-above',(viewport ? viewport.height + viewport.offsetTop : innerHeight) - rect.bottom < 155 && rect.top > 155);
+    menu.hidden = false;
+    byId('birth-options-shield').hidden = false;
+    city.closest('.birth-location')?.classList.add('options-open');
+    city.setAttribute('aria-expanded','true');
+    positionLocationOptions();
     let result;
     try {
       result = !more && !query ? await firstPage(country) : await fetchPlaces(country,query,more ? offset : 0,request.signal);
@@ -333,8 +472,16 @@
     byId('birth-picker-close').textContent = copy.ui.close;
     updatePickerField('date');
     updatePickerField('time');
+    byId('birth-career').hidden = !career;
+    const question = byId('birth-question'), selected = question.value;
+    question.replaceChildren(new Option(j.questionTitle,''),
+      ...j.questions.map((item,i) => new Option(item.join('  '),stages[i])), new Option(j.writeQuestion,'custom'));
+    question.value = selected || '';
+    byId('birth-custom').hidden = question.value !== 'custom';
+    byId('birth-custom').placeholder = j.questionTitle;
+    byId('birth-custom').setAttribute('aria-label',j.writeQuestion);
     byId('birth-submit').textContent = outdated ? j.openLatest : j.topics[topic].action;
-    byId('birth-retry').textContent = byId('birth-generation-retry').textContent = copy.generation.retry;
+    byId('birth-retry').textContent = copy.generation.retry;
     const boards = copy.themes.map(group => {
       const board = document.createElement('div');
       board.className = 'birth-board';
@@ -356,10 +503,8 @@
       const response = await fetch('assets/assets/copy/' + lang + '.json');
       if (!response.ok) throw Error('copy');
       const data = await response.json();
-      const jy = data.jy[lang];
-      labels[lang] = {jy,ui:data.ui[lang],marriage:data.marriage[lang],generation:data.generation[lang],
-        generationPage:{...jy.interpretation,factors:jy.chart.factors,progress:jy.progress,
-          birthplace:jy.generation.birthplace,freeTitle:jy.report.freeTitle,unknownNote:jy.unknownNote},
+      labels[lang] = {jy:data.jy[lang],ui:data.ui[lang],marriage:data.marriage[lang],generation:data.generation[lang],
+        preparing:data.jy[lang].interpretation.steps.basics.status,
         themes:Object.values(data.jyThemes).map(group => group.map(item => item[lang]))};
     }
     if (lang !== language || !main.firstElementChild) return;
@@ -368,8 +513,10 @@
   }
 
   function values() {
+    const question = byId('birth-question').value;
     return {language,date:byId('birth-date').value,time:byId('birth-time').value,
-      unknown:byId('birth-unknown').checked,place};
+      unknown:byId('birth-unknown').checked,place,question:career ? question : '',
+      customQuestion:career && question === 'custom' ? byId('birth-custom').value : ''};
   }
 
   function restore(data) {
@@ -381,6 +528,9 @@
     byId('birth-date').max = latestBirthDate();
     updatePickerField('date');
     updatePickerField('time');
+    byId('birth-question').value = data.customQuestion ? 'custom' : data.question || '';
+    byId('birth-custom').hidden = byId('birth-question').value !== 'custom';
+    byId('birth-custom').value = data.customQuestion || '';
     if (place?.id && !place.placeType) {
       const initial = place;
       const args = new URLSearchParams({country:initial.countryCode,level:'detail',query:initial.id});
@@ -411,10 +561,9 @@
     failed = true;
     if (!main.firstElementChild || main.hidden || !copy) return;
     if (creating) {
-      stopGenerationAnimation();
-      byId('birth-generation-status').textContent = fateBootTranslations[language].failed;
-      // Let the create response arrive before offering a reload that could lose its ID.
-      byId('birth-generation-retry').hidden = !acceptedReport && !retrySubmission;
+      // The form remains visible while its accepted request completes. Do not
+      // replace it with a second loading presentation when Flutter is delayed.
+      say(fateBootTranslations[language].failed);
       return;
     }
     pending = null;
@@ -427,13 +576,10 @@
   function engineReady() {
     if (!failed || !submitToFlutter) return;
     failed = false;
-    byId('birth-retry').hidden = true;
-    if (creating && !retrySubmission && copy) {
-      byId('birth-generation-retry').hidden = true;
-      byId('birth-generation-status').textContent = acceptedReport?.preview_state === 'ready' ? copy.generation.ready
-        : acceptedReport ? copy.generation.preview : copy.generationPage.steps.basics.status;
-      startGenerationAnimation();
-    } else if (!creating) say('');
+    if (!retrySubmission) {
+      byId('birth-retry').hidden = true;
+      if (!creating) say('');
+    }
     queueMicrotask(dispatch);
   }
 
@@ -441,21 +587,23 @@
   window.addEventListener('online',() => { if (retrySubmission) startReport(submission); });
 
   function reopenAcceptedReport(id) {
-    const url = 'report.html?' + new URLSearchParams({id,lang:language});
+    const url = new URL('report.html',document.baseURI);
+    url.search = new URLSearchParams({id,lang:language});
     try {
       // Keep the visit on this history entry when tab storage cannot carry the accepted report.
       const visit = JSON.parse(window.fateH5.visitContext());
-      history.replaceState(visit.id ? {fateVisit:visit} : null,'',url);
-    } catch { location.replace(url); return; }
+      history.replaceState({openingReport:id,...(visit.id ? {fateVisit:visit} : {})},'',url);
+    } catch {
+      url.searchParams.set('from_form','1');
+      location.replace(url);
+      return;
+    }
     location.reload();
   }
 
   function retry() {
     if (retrySubmission) { startReport(submission); return; }
     if (acceptedReport) {
-      try {
-        if (sessionStorage.getItem('active-preview') === acceptedReport.id) { location.reload(); return; }
-      } catch {}
       reopenAcceptedReport(acceptedReport.id);
       return;
     }
@@ -467,6 +615,9 @@
   function reportInput() {
     const form = values();
     const samePlace = originalPlace && place.id === originalPlace.id && place.timeZone === originalPlace.timeZone;
+    const start = window.fateH5.today('Asia/Bangkok');
+    const question = form.customQuestion.trim();
+    const preset = career && stages.includes(form.question) && !question;
     return {
       report_kind: career ? 'fortune' : 'marriage',
       profile: {
@@ -476,7 +627,9 @@
         latitude:samePlace ? originalProfile?.latitude ?? null : null,
         longitude:samePlace ? originalProfile?.longitude ?? null : null
       },
-      year:new Date().getFullYear()
+      year:preset ? Number(start.slice(0,4)) : new Date().getFullYear(),
+      ...(preset ? {career_question:{stage:form.question,start}} : {}),
+      ...(question ? {user_question:question} : {})
     };
   }
 
@@ -486,149 +639,72 @@
     if (visit.id) headers['X-Visit-Id'] = visit.id;
     if (body) headers['Content-Type'] = 'application/json';
     if (submissionId) headers['Idempotency-Key'] = submissionId;
-    const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(),15000);
-    try {
-      const response = await fetch(path,{method,headers,cache:'no-store',signal:abort.signal,body:body && JSON.stringify(body)});
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}));
-        if ([detail.code,detail.detail].includes('landing_notice_outdated')) throw Error('noticeOutdated');
-        const reason = response.status === 429 ? 'busy' : [409,422].includes(response.status) ? 'badResult' : 'network';
-        throw Object.assign(Error(reason),{status:response.status,code:detail.code || detail.detail});
-      }
-      return await response.json();
-    } catch (error) {
-      if (visit.id && (error instanceof TypeError || error instanceof SyntaxError || abort.signal.aborted)) {
-        const endpoint = path.split('?')[0].replace(/(\/submissions\/)\S+$/,'$1{submission_id}');
-        window.fateH5.trackFailure(endpoint,error instanceof SyntaxError ? 'badResult' : 'network',method);
-      }
-      throw error;
-    } finally { clearTimeout(timer); }
-  }
-
-  function renderGenerationRows(id, rows) {
-    const elements = rows.map(([label, entries]) => {
-      const row = document.createElement('div');
-      const heading = document.createElement('dt');
-      heading.textContent = label;
-      row.append(heading);
-      for (const entry of entries) {
-        const value = document.createElement('dd');
-        value.textContent = entry;
-        row.append(value);
-      }
-      return row;
-    });
-    byId(id).replaceChildren(...elements);
-  }
-
-  function resetGenerationDisplay() {
-    const view = copy.generationPage, fields = values();
-    renderGenerationRows('birth-generation-details',[
-      [copy.jy.date,[byId('birth-date-value').textContent]],
-      [copy.jy.time,[fields.unknown ? copy.jy.unknown : fields.time]],
-      [view.birthplace,[byId('birth-city').value]],
-    ]);
-    const steps = generationStages.map(key => {
-      const item = document.createElement('li');
-      const number = document.createElement('span');
-      number.className = 'birth-stage-index';
-      number.setAttribute('aria-hidden','true');
-      item.append(number,document.createTextNode(view.steps[key].title));
-      return item;
-    });
-    byId('birth-generation-stages').replaceChildren(...steps);
-    byId('birth-generation-title').textContent = copy.generation.previewTitle;
-    byId('birth-generation-progress').setAttribute('aria-label',view.progress);
-    byId('birth-generation-basis').textContent = view.factors.basis;
-    renderGenerationProgress('preparing');
-  }
-
-  function renderGenerationProgress(phase, percent = 0, details = {}) {
-    const view = copy.generationPage;
-    const ready = percent === 100;
-    if (ready) generationStep = 2;
-    else if (['preparing','queued','calculating'].includes(phase)) generationStep = 0;
-    else if (phase === 'preview') generationStep = percent > 0 && generationStep > 0 ? 2 : Math.max(1,generationStep);
-    const key = generationStages[generationStep];
-    byId('birth-generation-step-title').textContent = view.steps[key].title;
-    for (const [index, panel] of ['details','placements','reading'].entries()) {
-      byId('birth-generation-' + panel).hidden = index !== generationStep;
-      const item = byId('birth-generation-stages').children[index];
-      const done = ready || index < generationStep;
-      item.firstChild.textContent = done ? '✓' : index + 1;
-      item.toggleAttribute('data-done',done);
-      if (index === generationStep && !ready) item.setAttribute('aria-current','step');
-      else item.removeAttribute('aria-current');
+    const payload = body && JSON.stringify(body);
+    let finalError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(),15000);
+      try {
+        const response = await fetch(path,{method,headers,cache:'no-store',signal:abort.signal,body:payload});
+        if (!response.ok) {
+          const detail = await response.json().catch(() => ({}));
+          if ([detail.code,detail.detail].includes('landing_notice_outdated')) throw Error('noticeOutdated');
+          const reason = response.status === 429 ? 'busy' : [409,422].includes(response.status) ? 'badResult' : 'network';
+          throw Object.assign(Error(reason),{status:response.status,code:detail.code || detail.detail});
+        }
+        return await response.json();
+      } catch (error) {
+        finalError = error;
+        const retryable = error instanceof TypeError || error instanceof SyntaxError || abort.signal.aborted ||
+          error.status === 429 || error.status >= 500;
+        if (!retryable || attempt === 2) break;
+      } finally { clearTimeout(timer); }
+      await new Promise(resolve => setTimeout(resolve,300 * (attempt + 1)));
     }
-    if (key === 'placements') {
-      const {planets = [], planetCount = 0, houseCount = 0, estimated} = details;
-      byId('birth-generation-metrics').textContent = planetCount
-        ? view.planets + ' ' + planetCount + ' · ' + view.houses + ' ' + houseCount
-        : estimated ? view.dateOnlyPlacements : view.awaitingContent;
-      renderGenerationRows('birth-generation-planets',planets.map(({name,sign}) => [name,[sign]]));
-      byId('birth-generation-estimated').hidden = !estimated || !planetCount;
-      byId('birth-generation-estimated').textContent = view.unknownNote;
+    if (visit.id && (finalError instanceof TypeError || finalError instanceof SyntaxError || finalError?.name === 'AbortError')) {
+      const endpoint = path.split('?')[0].replace(/(\/submissions\/)\S+$/,'$1{submission_id}');
+      window.fateH5.trackFailure(endpoint,finalError instanceof SyntaxError ? 'badResult' : 'network',method);
     }
-    if (key === 'reading') {
-      const {strengths = [], warnings = []} = details;
-      renderGenerationRows('birth-generation-factors',[
-        [view.factors.favorable,strengths.length ? strengths : ['—']],
-        [view.factors.unfavorable,warnings.length ? warnings : ['—']],
-      ]);
-    }
-    const status = ready ? copy.generation.ready
-      : phase === 'preparing' ? view.steps.basics.status
-      : phase === 'queued' || phase === 'calculating' || (phase === 'preview' && percent === 0) ? copy.generation.preview
-      : phase === 'preview' && percent >= 99 ? view.validating
-      : view[phase] || view.steps[key].status;
-    byId('birth-generation-status').textContent = status;
-    const meter = byId('birth-generation-progress');
-    meter.setAttribute('aria-valuenow',String(percent));
-    meter.style.setProperty('--report-progress',percent + '%');
-    byId('birth-generation-percent').textContent = percent + '%';
-    const next = byId('birth-generation-next');
-    next.hidden = ready;
-    next.textContent = view.next + ' · ' + (view.steps[generationStages[generationStep + 1]]?.title || view.freeTitle);
+    throw finalError;
   }
 
-  function startGenerationAnimation() {
-    const video = byId('birth-generation-video');
-    if (video.hasAttribute('src') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    video.muted = true;
-    video.src = new URL('media/report-loading-inline.mp4',document.baseURI).href;
-    // Keep the poster visible if the browser declines autoplay or the video is unavailable.
-    void video.play().catch(() => {});
-  }
-
-  function stopGenerationAnimation() {
-    const video = byId('birth-generation-video');
-    if (!video?.hasAttribute('src')) return;
-    video.removeAttribute('data-playing');
-    video.pause();
-    video.removeAttribute('src');
-    video.load();
+  function setFormWaiting(busy) {
+    const form = byId('birth-form');
+    for (const child of form.children) {
+      if (child.id !== 'birth-message' && child.id !== 'birth-retry') child.inert = busy;
+    }
+    byId('birth-submit').disabled = byId('birth-language').disabled = busy;
   }
 
   function returnToForm(message) {
-    creating = waiting = false;
-    stopGenerationAnimation();
-    const screen = byId('birth-generation');
-    if (!screen.hidden) {
-      screen.hidden = true;
+    if (creating) {
       track('view');
       track('form_progress_' + progress());
     }
-    main.removeAttribute('data-generating');
-    byId('birth-submit').disabled = byId('birth-language').disabled = false;
+    creating = waiting = false;
+    setFormWaiting(false);
+    show(true);
     if (outdated) byId('birth-submit').textContent = copy.jy.openLatest;
     say(message);
     byId('birth-submit').focus();
-    if (failed) byId('birth-retry').hidden = false;
+    byId('birth-retry').hidden = !failed && !retrySubmission;
+  }
+
+  async function showGeneration(input) {
+    document.activeElement?.blur?.();
+    say('');
+    show(true);
+    const attached = submitToFlutter ||
+      (window.fateH5.reportExperienceStarting?.() && await waitForFlutterAttach());
+    if (!attached) return false;
+    pending = {page:'generating',language,input};
+    return dispatch();
   }
 
   async function ownerDigest(owner) {
-    return fateHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(owner))));
+    if (!crypto.subtle?.digest) return null;
+    try { return fateHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(owner)))); }
+    catch { return null; }
   }
 
   async function saveSubmission(value) {
@@ -641,12 +717,12 @@
     if (value) {
       const {owner,...receipt} = value;
       receipt.device = await ownerDigest(owner);
-      history.replaceState({...history.state,[submissionKey]:receipt},'');
+      try { history.replaceState({...history.state,[submissionKey]:receipt},''); } catch {}
     } else {
       const state = {...history.state};
       if (!state[submissionKey]) return;
       delete state[submissionKey];
-      history.replaceState(state,'');
+      try { history.replaceState(state,''); } catch {}
     }
   }
 
@@ -663,7 +739,8 @@
         return true;
       }
       const owner = window.fateH5.ownerKey();
-      if (!owner || saved.device !== await ownerDigest(owner)) { await saveSubmission(null); return; }
+      const digest = await ownerDigest(owner);
+      if (!owner || !digest || saved.device !== digest) { await saveSubmission(null); return; }
       saved = {...saved,owner};
     }
     if (!form.isConnected || creating) return;
@@ -677,7 +754,8 @@
     career = saved.input.report_kind === 'fortune';
     originalProfile = profile;
     originalPlace = saved.place;
-    restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:saved.place});
+    restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:saved.place,
+      question:saved.input.career_question?.stage,customQuestion:saved.input.user_question});
     edited = true;
     startReport(saved);
     return true;
@@ -692,40 +770,35 @@
     }
   }
 
-  async function startReport(saved) {
+  async function startReport(saved, clickTracking) {
+    const first = !creating;
+    const form = byId('birth-form');
     retrySubmission = false;
     creating = waiting = true;
-    byId('birth-submit').disabled = byId('birth-language').disabled = true;
-    const screen = byId('birth-generation');
-    resetGenerationDisplay();
-    byId('birth-generation-retry').hidden = true;
-    main.setAttribute('data-generating','');
-    if (screen.hidden) {
-      screen.hidden = false;
-      show(true);
-      track('view','generating_preview');
-    }
-    main.scrollTop = 0;
-    screen.focus();
-    startGenerationAnimation();
+    setFormWaiting(true);
+    byId('birth-retry').hidden = true;
+    const requestInput = saved?.input || reportInput();
+    const generationShown = showGeneration(requestInput);
+    if (first) track('view','generating_preview');
     let consentAccepted = false;
     try {
       const owner = window.fateH5.ownerKey();
-      if (!owner) throw Error('storage');
       if (saved && saved.owner !== owner) throw Error('storage');
-      const record = saved || {id:fateUuid(),owner,input:reportInput(),place,visit:JSON.parse(window.fateH5.visitContext()),
+      const record = saved || {id:fateUuid(),owner,input:requestInput,place,visit:JSON.parse(window.fateH5.visitContext()),
         path:location.pathname + location.search,notice:noticeVersion,sent:false};
-      try { await saveSubmission(record); } catch { throw Error('storage'); }
+      await saveSubmission(record);
       const {input,visit} = record;
       let report = record.sent ? await findSubmission(record) : null;
-      if (!screen.isConnected) return;
+      if (!form.isConnected) return;
       if (!report) {
-        const config = await reportRequest('/api/landing/config',owner,visit);
+        const [config,consent] = await Promise.all([
+          reportRequest('/api/landing/config',owner,visit),
+          reportRequest('/api/landing/consents',owner,visit,{notice_version:noticeVersion,granted:true})
+        ]);
         if (!config?.notice_version) throw Error('consentError');
         if (config.notice_version !== noticeVersion || record.notice !== noticeVersion) throw Error('noticeOutdated');
-        const consent = await reportRequest('/api/landing/consents',owner,visit,{notice_version:noticeVersion,granted:true});
         if (consent?.accepted !== true || consent.notice_version !== noticeVersion) throw Error('consentError');
-        if (!screen.isConnected) return;
+        if (!form.isConnected) return;
         consentAccepted = true;
         try { localStorage.setItem('fate-data-use-version',noticeVersion); } catch {}
         if (!record.sent) {
@@ -733,13 +806,13 @@
           track('generate','generating_preview');
         }
         record.sent = true;
-        try { await saveSubmission(record); } catch { throw Error('storage'); }
+        await saveSubmission(record);
         report = await reportRequest('/api/life-reports?wait=false',owner,visit,{
           ...input,...(visit.id ? {landing_visit:visit} : {})
         },record.id);
       }
       if (typeof report?.id !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(report.id)) throw Error('badResult');
-      if (!screen.isConnected) return;
+      if (!form.isConnected) return;
       acceptedReport = report;
       try {
         sessionStorage.setItem('active-preview',report.id);
@@ -749,19 +822,25 @@
       }
       if (history.state?.[submissionKey]?.reportId !== report.id) await saveSubmission(null);
       else submission = null;
-      pending = {page:'report',language,report,input};
-      if (report.preview_state === 'queued') renderGenerationProgress('queued');
-      else byId('birth-generation-status').textContent = report.preview_state === 'ready' ? copy.generation.ready : copy.generation.preview;
-      if (failed) engineFailed();
-      else dispatch();
+      await Promise.all([generationShown,clickTracking]);
+      // Desktop browsers initialize Flutter while the visitor finishes the form
+      // and the API accepts the report. Reuse that engine to avoid a second full
+      // document boot; the timed fallback preserves navigation if it cannot attach.
+      const attached = submitToFlutter ||
+        (window.fateH5.reportExperienceStarting?.() && await waitForFlutterAttach());
+      if (attached) {
+        pending = {page:'report',language,report,input};
+        if (await dispatch()) return;
+      }
+      pending = null;
+      reopenAcceptedReport(report.id);
+      return;
     } catch (error) {
-      if (!screen.isConnected) return;
+      if (!form.isConnected) return;
       if (submission?.sent && ![400,401,403,409,422].includes(error.status) &&
           !['badResult','noticeOutdated','consentError','storage'].includes(error.message)) {
         retrySubmission = true;
-        stopGenerationAnimation();
-        byId('birth-generation-status').textContent = copy.generation[error.message] || copy.ui.network;
-        byId('birth-generation-retry').hidden = false;
+        returnToForm(copy.generation[error.message] || copy.ui.network);
         return;
       }
       await saveSubmission(null);
@@ -773,24 +852,23 @@
   }
 
   async function dispatch() {
-    if (failed || !submitToFlutter || !pending) return;
+    if (failed || !submitToFlutter || !pending) return false;
     const send = submitToFlutter, data = pending;
     pending = null;
     try {
       const error = await send(JSON.stringify(data));
       if (!error) {
         if (data.page === 'report' && submission) await saveSubmission(null);
-        return;
+        return true;
       }
-      if (send !== submitToFlutter) return;
+      if (send !== submitToFlutter) return false;
       throw Error(error);
     } catch (error) {
-      if (send !== submitToFlutter) return;
+      if (send !== submitToFlutter) return false;
       if (acceptedReport && error.message !== 'badResult') {
-        stopGenerationAnimation();
-        byId('birth-generation-status').textContent = copy.ui.network;
-        byId('birth-generation-retry').hidden = false;
-        return;
+        returnToForm(copy.ui.network);
+        byId('birth-retry').hidden = false;
+        return false;
       }
       if (acceptedReport) {
         acceptedReport = null;
@@ -798,14 +876,16 @@
         try { sessionStorage.removeItem('active-preview'); } catch {}
       }
       returnToForm(copy.ui[error.message] || copy.ui.network);
+      return false;
     }
   }
 
   function submit(event) {
     event.preventDefault();
     if (!copy || waiting) return;
-    if (outdated) { const url = new URL(location.href); url.searchParams.set('preview','notice-' + Date.now()); window.open(url,'_blank','noopener'); return; }
+    if (outdated) { const url = new URL(location.href); url.searchParams.set('preview','notice-' + Date.now()); location.assign(url.href); return; }
     track('click_generate_report');
+    const clickTracking = topic === 'life' ? window.fateH5.trackViewReadingClick() : null;
     const step = progress();
     track('form_progress_' + step);
     if (step !== 'complete') {
@@ -815,23 +895,25 @@
       track('invalid_form');
       return;
     }
-    startReport();
+    window.fateH5.warmReportExperience?.();
+    startReport(undefined,clickTracking);
   }
 
   function mount() {
     if (main.firstElementChild) return;
     main.append(byId('fate-birth-template').content.cloneNode(true));
-    const form = byId('birth-form'), city = byId('birth-city');
-    const cityField = city.closest('.birth-location'), options = byId('birth-options');
-    const video = byId('birth-generation-video');
-    video.addEventListener('playing',() => video.setAttribute('data-playing',''));
-    video.addEventListener('error',stopGenerationAnimation);
+    const form = byId('birth-form'), city = byId('birth-city'), menu = byId('birth-options');
+    installLocationScroller(menu);
+    installLocationShield(byId('birth-options-shield'));
     form.addEventListener('submit',submit);
     form.addEventListener('input',markEdited);
     for (const field of ['date','time']) {
       byId('birth-' + field + '-trigger').addEventListener('click',() => openPicker(field));
       byId('birth-' + field).addEventListener('input',() => updatePickerField(field));
-      byId('birth-' + field).addEventListener('change',() => track('form_progress_' + progress()));
+      byId('birth-' + field).addEventListener('change',() => {
+        track('form_progress_' + progress());
+        maybeWarmReportExperience();
+      });
     }
     byId('birth-picker-confirm').addEventListener('click',confirmPicker);
     byId('birth-picker-close').addEventListener('click',() => byId('birth-picker').close());
@@ -842,14 +924,20 @@
       byId('birth-time').disabled = event.target.checked;
       updatePickerField('time');
       track('form_progress_' + progress());
+      maybeWarmReportExperience();
     });
-    // Pointer selection keeps the city list open until its button handles the click.
-    cityField.addEventListener('mousedown',event => { if (event.target.closest('button')) event.preventDefault(); });
-    byId('birth-city-toggle').addEventListener('click',() => {
-      if (options.hidden) openCityOptions();
-      else closeOptions();
+    byId('birth-question').addEventListener('change',event => {
+      byId('birth-custom').hidden = event.target.value !== 'custom';
+      byId('birth-custom').value = '';
     });
-    city.addEventListener('click',() => { if (options.hidden) openCityOptions(); });
+    city.addEventListener('click',() => { if (byId('birth-options').hidden) { track('select_birthplace'); searchPlaces(); } });
+    city.addEventListener('focus',() => {
+      setTimeout(keepLocationVisible,50);
+      setTimeout(keepLocationVisible,250);
+      setTimeout(keepLocationVisible,500);
+    });
+    window.visualViewport?.addEventListener('resize',() => requestAnimationFrame(keepLocationVisible));
+    window.visualViewport?.addEventListener('scroll',() => requestAnimationFrame(keepLocationVisible));
     city.addEventListener('input',() => {
       place = null;
       closeOptions();
@@ -857,25 +945,22 @@
       track('form_progress_' + progress());
     });
     form.addEventListener('keydown',event => {
-      if (event.key === 'Escape' && !options.hidden) {
-        event.preventDefault();
-        if (options.contains(event.target)) city.focus();
-        closeOptions();
-        return;
-      }
-      if (!cityField.contains(event.target)) return;
+      if (event.key === 'Escape') { closeOptions(); return; }
+      if (!event.target.closest('.birth-location')) return;
+      const buttons = [...byId('birth-options').querySelectorAll('button')];
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        if (options.hidden) { openCityOptions(); return; }
-        const buttons = [...options.querySelectorAll('button')];
+        if (byId('birth-options').hidden) { track('select_birthplace'); searchPlaces(); return; }
         buttons[Math.max(0,Math.min(buttons.length-1,buttons.indexOf(event.target)+(event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
       }
     });
     form.addEventListener('focusout',event => {
-      if (cityField.contains(event.target) && !cityField.contains(event.relatedTarget)) closeOptions();
-    });
-    main.addEventListener('pointerdown',event => {
-      if (!options.hidden && !cityField.contains(event.target)) closeOptions();
+      if (!event.target.closest('.birth-location') || event.relatedTarget?.closest('.birth-location')) return;
+      // WebKit embedded browsers often omit relatedTarget. Let the pending
+      // pointer/click finish before deciding whether the menu really lost focus.
+      setTimeout(() => {
+        if (!locationTouchActive && !document.activeElement?.closest('.birth-location')) closeOptions();
+      },120);
     });
     byId('birth-language').addEventListener('change',async event => {
       const lang = event.target.value, previous = language;
@@ -894,7 +979,6 @@
       } catch { await localize(previous); say(copy.ui.network); }
     });
     byId('birth-retry').addEventListener('click',retry);
-    byId('birth-generation-retry').addEventListener('click',retry);
     localize(language).then(async () => {
       if (!form.isConnected) return;
       try {
@@ -905,7 +989,7 @@
           restore(saved.form); edited = true;
         }
       } catch {}
-      // A refresh can open the generating screen directly without displaying the birth form.
+      // A refresh can resume an in-flight submission with the original ID.
       if (!await restoreSubmission() && form.isConnected && !creating) {
         show(true);
         track('view');
@@ -924,13 +1008,12 @@
 
   window.fateBirthForm = {
     engineFailed,
-    updateGeneration(raw) {
-      const {id,phase,percent,...details} = JSON.parse(raw);
-      if (!creating || failed || retrySubmission || acceptedReport?.id !== id) return;
-      renderGenerationProgress(phase,Math.round(percent),details);
-    },
     get submitting() { return creating; },
     get editing() { return !main.hidden && (edited || creating); },
+    get attached() { return !!submitToFlutter; },
+    setVisible(visible) {
+      if (main.firstElementChild) show(visible);
+    },
     attach(raw, send) {
       const initial = JSON.parse(raw);
       const first = !main.firstElementChild;
@@ -943,20 +1026,21 @@
       originalPlace = initial.place;
       if (initial.input && !edited && !creating) {
         const input = initial.input, profile = input.profile || {};
-        restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:initial.place});
+        restore({date:profile.birth_date,time:profile.birth_time,unknown:!profile.birth_time,place:initial.place,
+          question:input.career_question?.stage,customQuestion:input.user_question});
         if (!main.hidden) track('form_progress_' + progress());
       }
       submitToFlutter = send;
+      for (const resolve of [...flutterAttachWaiters]) resolve(true);
       engineReady();
       queueMicrotask(dispatch);
     },
     detach() {
+      for (const resolve of [...flutterAttachWaiters]) resolve(false);
       if (main.firstElementChild) closeOptions();
-      stopGenerationAnimation();
       show(false);
       submitToFlutter = pending = place = copy = acceptedReport = originalPlace = originalProfile = null;
       waiting = creating = edited = outdated = retrySubmission = false;
-      main.removeAttribute('data-generating');
       // Remove event listeners together with the controls before the router returns home.
       main.replaceChildren();
     }

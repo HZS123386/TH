@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field
 
+from .landing_features import device_from_headers
 from .schemas import Input
 from .storage import Storage
 
@@ -34,7 +35,7 @@ class PageObservation(Input):
 
 class ActionObservation(Input):
     id: UUID
-    event: TarotAction
+    event: TarotAction | Literal["visit"]
 
 
 class TarotActivity(Input):
@@ -58,15 +59,18 @@ def tarot_activity_router(store: Storage, *, require_https: bool):
             raise HTTPException(403, "tarot_origin_rejected")
 
         visitor_hash = store.hash(visitor)
+        device_type = device_from_headers(request.headers, distinguish_tablets=True) or "unknown"
         rows = [
-            (entry.id, visitor_hash, entry.event, entry.visible_ms if isinstance(entry, PageObservation) else None)
+            (entry.id, visitor_hash, entry.event,
+             entry.visible_ms if isinstance(entry, PageObservation) else None,
+             device_type if entry.event == "visit" else None)
             for entry in sorted(body.observations, key=lambda entry: entry.id)
         ]
         with store.connect() as db, db.cursor() as cursor:
             # Keep one row per observation even when the browser retries or sends older checkpoints late.
             cursor.executemany("""
-                INSERT INTO tarot_activity (id, visitor_hash, event, visible_ms)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO tarot_activity (id, visitor_hash, event, visible_ms, device_type)
+                VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE SET visible_ms=EXCLUDED.visible_ms
                 WHERE tarot_activity.visitor_hash=EXCLUDED.visitor_hash
                   AND tarot_activity.event=EXCLUDED.event

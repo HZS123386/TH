@@ -191,6 +191,8 @@ class TestBrowser implements BrowserPort {
   @override
   bool birthFormSubmitting = false;
   @override
+  void setBirthFormVisible(bool visible) => formVisible = visible;
+  @override
   void detachBirthForm() {
     submitBirthForm = null;
     formVisible = false;
@@ -217,13 +219,6 @@ class TestBrowser implements BrowserPort {
   @override
   Json visitContext() => visit;
   final activities = <Json>[];
-  @override
-  Future<void> trackLineClaimClick() async {
-    lineClaimClicks++;
-  }
-
-  int lineClaimClicks = 0;
-
   @override
   void trackActivity(String page, String action) =>
       activities.add({'page': page, 'action': action});
@@ -257,7 +252,4 @@ class TestBrowser implements BrowserPort {
   void postPayment(String action, Map<String, String> fields) {}
   @override
   void pageReady(String page) {}
-
-  @override
-  void updateBirthGeneration(Json progress) {}
 }

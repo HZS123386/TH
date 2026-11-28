@@ -12,13 +12,20 @@ import 'localizations.dart';
 import 'languages.dart';
 
 class H5App extends StatefulWidget {
-  const H5App({required this.controller, this.initialLocation, super.key});
+  const H5App({
+    required this.controller,
+    this.initialLocation,
+    this.openingReportId,
+    super.key,
+  });
   final H5Controller controller;
-  final String? initialLocation;
+  final String? initialLocation, openingReportId;
+
+  static Future<void> preloadReportRoute() => reports.loadLibrary();
 
   @visibleForTesting
   static Future<void> loadRoutesForWidgetTests() async {
-    await reports.loadLibrary();
+    await preloadReportRoute();
     await information.loadLibrary();
   }
 
@@ -28,13 +35,6 @@ class H5App extends StatefulWidget {
 
 class _H5AppState extends State<H5App> {
   Timer? _timingFrame;
-  bool _reportPageLoaded = false;
-
-  Future<void> _loadReportPage() async {
-    await reports.loadLibrary();
-    _reportPageLoaded = true;
-  }
-
   late final _router = GoRouter(
     initialLocation: widget.initialLocation,
     routes: [
@@ -42,16 +42,11 @@ class _H5AppState extends State<H5App> {
         builder: (context, state, child) => state.uri.path == '/'
             // The outgoing report still needs a Material ancestor while the HTML form takes over.
             ? Material(type: MaterialType.transparency, child: child)
-            : _Shell(
-                showLanguages: state.uri.path != '/report.html',
-                showHomeArrow: state.uri.path != '/report.html',
-                child: child,
-              ),
+            : _Shell(isReport: state.uri.path == '/report.html', child: child),
         routes: [
           GoRoute(
             path: '/',
             builder: (context, state) => LandingPage(
-              loadReportPage: _loadReportPage,
               topic:
                   state.uri.queryParameters['reading'] == 'love' ||
                       state.uri.queryParameters['topic'] == 'love'
@@ -81,23 +76,31 @@ class _H5AppState extends State<H5App> {
           ),
           GoRoute(
             path: '/report.html',
-            builder: (context, state) => _DeferredPage(
-              load: _loadReportPage,
-              loadedOnEntry: _reportPageLoaded,
-              page: () => reports.ReportPage(
-                key: ValueKey(state.uri.queryParameters['id']),
-                h5: widget.controller,
-                id: state.uri.queryParameters['id'] ?? '',
-                paymentReturn:
-                    state.uri.queryParameters['payment_return'] == '1',
-              ),
-            ),
+            builder: (context, state) {
+              final id = state.uri.queryParameters['id'] ?? '';
+              final openedFromForm = id == widget.openingReportId;
+              return _DeferredPage(
+                load: reports.loadLibrary,
+                // The report generation dialog is the only loading
+                // presentation. Keep deferred-library startup visually quiet.
+                showLoading: false,
+                page: () => reports.ReportPage(
+                  key: ValueKey(state.uri.queryParameters['id']),
+                  h5: widget.controller,
+                  id: id,
+                  openedFromForm: openedFromForm,
+                  generationPresented:
+                      state.uri.queryParameters['generation_presented'] == '1',
+                  paymentReturn:
+                      state.uri.queryParameters['payment_return'] == '1',
+                ),
+              );
+            },
           ),
         ],
       ),
     ],
-    errorBuilder: (context, state) =>
-        LandingPage(loadReportPage: _loadReportPage),
+    errorBuilder: (context, state) => const LandingPage(),
   );
   @override
   void initState() {
@@ -153,56 +156,51 @@ class _DeferredPage extends StatefulWidget {
   const _DeferredPage({
     required this.load,
     required this.page,
-    this.loadedOnEntry = false,
+    this.showLoading = true,
   });
 
   final Future<void> Function() load;
   final Widget Function() page;
-  final bool loadedOnEntry;
+  final bool showLoading;
 
   @override
   State<_DeferredPage> createState() => _DeferredPageState();
 }
 
 class _DeferredPageState extends State<_DeferredPage> {
-  late final bool _loadedOnEntry = widget.loadedOnEntry;
   late Future<void> _library = widget.load();
 
   @override
-  Widget build(BuildContext context) => _loadedOnEntry
-      ? widget.page()
-      : FutureBuilder<void>(
-          future: _library,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState != ConnectionState.done) {
-              return const Center(child: CircularProgressIndicator());
-            }
-            if (!snapshot.hasError) return widget.page();
-            final copy = H5Scope.of(context).copy;
-            return Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(copy.t('ui', 'network'), textAlign: TextAlign.center),
-                  TextButton(
-                    onPressed: () => setState(() => _library = widget.load()),
-                    child: Text(copy.t('generation', 'retry')),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
+  Widget build(BuildContext context) => FutureBuilder<void>(
+    future: _library,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return widget.showLoading
+            ? const Center(child: CircularProgressIndicator())
+            : const SizedBox.shrink();
+      }
+      if (!snapshot.hasError) return widget.page();
+      final copy = H5Scope.of(context).copy;
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(copy.t('ui', 'network'), textAlign: TextAlign.center),
+            TextButton(
+              onPressed: () => setState(() => _library = widget.load()),
+              child: Text(copy.t('generation', 'retry')),
+            ),
+          ],
+        ),
+      );
+    },
+  );
 }
 
 class _Shell extends StatelessWidget {
-  const _Shell({
-    required this.child,
-    required this.showLanguages,
-    required this.showHomeArrow,
-  });
+  const _Shell({required this.child, required this.isReport});
   final Widget child;
-  final bool showLanguages, showHomeArrow;
+  final bool isReport;
   @override
   Widget build(BuildContext context) {
     final screen = MediaQuery.sizeOf(context);
@@ -222,8 +220,8 @@ class _Shell extends StatelessWidget {
                 body: Column(
                   children: [
                     SiteHeader(
-                      showLanguages: showLanguages,
-                      showHomeArrow: showHomeArrow,
+                      showLanguages: !isReport,
+                      homeArrowLeading: isReport,
                     ),
                     Expanded(child: child),
                   ],

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const source = readFileSync("web-client/web/browser.js", "utf8");
 const bootstrapSource = readFileSync("web-client/web/flutter_bootstrap.js", "utf8").replace(/\{\{flutter_(?:js|build_config)\}\}/g, "");
+const buildSource = readFileSync("scripts/build-flutter.mjs", "utf8");
 const recoveryKey = "fate-startup-recovery-at";
 
 function openDocument(storage = new Map<string, string>(), storageBlocked = false, options: {
@@ -13,6 +14,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   indexedDB?: { open: () => unknown };
   navigationType?: "navigate" | "reload" | "back_forward";
   historyEntry?: { state: Record<string, unknown> | null };
+  userAgent?: string;
 } = {}) {
   const status = { textContent: "" };
   const button = { hidden: true, addEventListener: vi.fn() };
@@ -24,7 +26,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   const window = { dispatchEvent: vi.fn(), addEventListener: vi.fn((type: string, listener: (event: any) => void) => {
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   }) } as any;
-  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/?lang=zh&id=retained-report");
+  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/report.html?lang=zh&id=retained-report");
   const location = { href: url.href, host: url.host, hostname: url.hostname, pathname: url.pathname, protocol: url.protocol, search: url.search, reload: vi.fn(), replace: vi.fn() };
   const local = options.local ?? new Map<string, string>();
   const cookie = options.cookie ?? { value: "" };
@@ -35,11 +37,12 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   });
   window.localStorage = makeStorage(local);
   window.sessionStorage = makeStorage(storage);
-  const document = { readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh" }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
+  const rootStyle = { setProperty: vi.fn() };
+  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
   const fetch = options.fetch ?? vi.fn().mockImplementation(async (_url, options) => ({
     ok: true, json: async () => ({ ok: true, accepted_sequences: JSON.parse(options.body).events.map((event: any) => event.sequence) }),
   }));
-  window.navigator = { doNotTrack: "0", globalPrivacyControl: options.privateBrowsing ?? false };
+  window.navigator = { doNotTrack: "0", globalPrivacyControl: options.privateBrowsing ?? false, userAgent: options.userAgent ?? "Test Browser" };
   const historyEntry = options.historyEntry ?? { state: null };
   const history = {
     get state() { return historyEntry.state; },
@@ -47,7 +50,19 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   };
   Object.defineProperty(document, "cookie", {
     get: () => options.cookieBlocked ? "" : cookie.value,
-    set: (value: string) => { if (!options.cookieBlocked) cookie.value = value.includes("Max-Age=0") ? "" : value.split(";")[0]; },
+    set: (value: string) => {
+      if (options.cookieBlocked) return;
+      const [pair,...attributes] = value.split(";").map(part => part.trim());
+      const separator = pair.indexOf("=");
+      const name = pair.slice(0,separator), item = pair.slice(separator + 1);
+      const jar = new Map(cookie.value.split(";").map(part => part.trim()).filter(Boolean).map(part => {
+        const index = part.indexOf("=");
+        return [part.slice(0,index),part.slice(index + 1)];
+      }));
+      if (attributes.some(part => part.toLowerCase() === "max-age=0")) jar.delete(name);
+      else jar.set(name,item);
+      cookie.value = [...jar].map(([key,current]) => `${key}=${current}`).join("; ");
+    },
   });
   const context = {
     window, location, URL, URLSearchParams, Date, Event, setTimeout, clearTimeout, document, history,
@@ -73,12 +88,12 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("sends one LINE claim conversion across tabs without report details", async () => {
+it("deduplicates the reading-button conversion across tabs and omits URL parameters", async () => {
   vi.useRealTimers();
   const owner = "a".repeat(48);
-  const legacyHash = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
+  const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
   const local = new Map([["astro-life-report-key", owner]]);
-  const markers = new Set([legacyHash]);
+  const markers = new Set(["line-claim:" + readingMarker]);
   const db = {
     close() {},
     transaction() {
@@ -104,33 +119,34 @@ it("sends one LINE claim conversion across tabs without report details", async (
   };
   const fetch = vi.fn().mockResolvedValue({});
   const options = {
-    url: "https://fate.example/thai-landing/report.html?id=private-report&lang=zh",
+    url: "https://fate.example/thai-landing/?lang=zh&utm_source=test-ad",
     local, indexedDB, fetch,
     cookie: { value: "_fbp=fb.1.123456789.2345; _fbc=fb.1.123456789.adClick; another=private-data" },
   };
   const a = openDocument(new Map(), false, options);
   const b = openDocument(new Map(), false, options);
   expect(fetch).not.toHaveBeenCalled();
-  await Promise.all([a.h5.trackLineClaimClick(), b.h5.trackLineClaimClick()]);
+  await Promise.all([a.h5.trackViewReadingClick(), b.h5.trackViewReadingClick()]);
   expect(fetch).toHaveBeenCalledOnce();
+  expect(markers).toContain(readingMarker);
   const [destination, request] = fetch.mock.calls[0];
   const pixel = new URL(destination);
   expect(pixel.origin + pixel.pathname).toBe("https://www.facebook.com/tr/");
   expect(pixel.searchParams.get("ev")).toBe("AddToCart");
-  expect(pixel.searchParams.get("dl")).toBe("https://fate.example/thai-landing/report.html");
+  expect(pixel.searchParams.get("dl")).toBe("https://fate.example/thai-landing/");
   expect(pixel.searchParams.get("fbp")).toBe("fb.1.123456789.2345");
   expect(pixel.searchParams.get("fbc")).toBe("fb.1.123456789.adClick");
   expect([...pixel.searchParams.keys()].sort()).toEqual(["dl", "ev", "fbc", "fbp", "id", "ts"]);
   expect(request).toMatchObject({ keepalive: true, referrerPolicy: "no-referrer" });
   const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
-  await privatePage.h5.trackLineClaimClick();
+  await privatePage.h5.trackViewReadingClick();
   expect(fetch).toHaveBeenCalledOnce();
 });
 
-it("releases LINE navigation when click deduplication stalls", async () => {
+it("finishes reading-button tracking when click deduplication stalls", async () => {
   const page = openDocument(new Map(), false, { indexedDB: { open: () => ({}) } });
   const complete = vi.fn();
-  const result = page.h5.trackLineClaimClick().then(complete);
+  const result = page.h5.trackViewReadingClick().then(complete);
   await vi.advanceTimersByTimeAsync(299);
   expect(complete).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
@@ -166,6 +182,55 @@ it("uses fresh tags on re-entry and keeps the corresponding visit through reload
   expect(JSON.parse(reload.h5.visitContext())).toEqual(next);
   const back = openDocument(storage, false, { local, url, historyEntry: entry, navigationType: "back_forward" });
   expect(JSON.parse(back.h5.visitContext())).toEqual(first);
+});
+
+it("keeps report ownership usable when embedded-browser storage is blocked", () => {
+  const cookie = { value: "" };
+  const first = openDocument(new Map(), true, { cookie, userAgent: "Instagram 410.0.0.0 Android" });
+  const owner = first.h5.ownerKey();
+  expect(owner).toMatch(/^[0-9a-f]{48}$/);
+  expect(first.h5.ownerKey()).toBe(owner);
+  expect(first.h5.embedded).toBe(true);
+  expect(first.boot.embedded).toBe(true);
+  expect(first.document.documentElement.dataset.embeddedBrowser).toBe("meta");
+  expect(cookie.value).toContain(`fate-report-owner=${owner}`);
+
+  const reload = openDocument(new Map(), true, { cookie, userAgent: "[FBAN/FBIOS;FBAV/500.0.0.0]" });
+  expect(reload.h5.ownerKey()).toBe(owner);
+
+  const fullyBlocked = openDocument(new Map(), true, { cookieBlocked: true, userAgent: "FB_IAB/FB4A" });
+  expect(fullyBlocked.h5.ownerKey()).toMatch(/^[0-9a-f]{48}$/);
+  expect(fullyBlocked.h5.ownerKey()).toBe(fullyBlocked.h5.ownerKey());
+});
+
+it("uses accelerated low-surface CanvasKit for Instagram Android report pages", async () => {
+  const page = openDocument(new Map(), false, { userAgent: "Mozilla/5.0 Android 16 Instagram 417.0.0.54.77" });
+  const initializeEngine = vi.fn(async (_config: any) => ({ runApp: vi.fn(async () => {}) }));
+  const load = page.startFlutter(vi.fn(async (options: any) => {
+    await options.onEntrypointLoaded({ initializeEngine });
+  }));
+  await Promise.resolve();
+  const expected = {
+    renderer: "canvaskit",
+    canvasKitMaximumSurfaces: 2,
+    canvasKitVariant: "chromium",
+  };
+  expect(load.mock.calls[0][0].config).toMatchObject(expected);
+  expect(initializeEngine.mock.calls[0][0]).toMatchObject(expected);
+  expect(load.mock.calls[0][0].config.canvasKitForceCpuOnly).toBeUndefined();
+  expect(initializeEngine.mock.calls[0][0].canvasKitForceCpuOnly).toBeUndefined();
+});
+
+it("keeps accelerated CanvasKit for Facebook Android report pages", async () => {
+  const page = openDocument(new Map(), false, { userAgent: "Mozilla/5.0 Android 16 [FBAN/FB4A;FBAV/540.0.0.0]" });
+  const initializeEngine = vi.fn(async (_config: any) => ({ runApp: vi.fn(async () => {}) }));
+  const load = page.startFlutter(vi.fn(async (options: any) => {
+    await options.onEntrypointLoaded({ initializeEngine });
+  }));
+  await Promise.resolve();
+  expect(load.mock.calls[0][0].config).toMatchObject({renderer:"canvaskit"});
+  expect(load.mock.calls[0][0].config.canvasKitForceCpuOnly).toBeUndefined();
+  expect(initializeEngine.mock.calls[0][0].canvasKitForceCpuOnly).toBeUndefined();
 });
 
 it("retains the last page through hiding, leaving and restoring without losing ownership", async () => {
@@ -427,7 +492,20 @@ it('does not let a cached former owner overwrite the current owner queue', async
   expect(pendingItems(storage).every(item => item.visit.id === 'other-visit')).toBe(true);
 });
 
-it.each(["", "report.html?id=retained-report", "privacy.html", "support.html"])(
+it("keeps the landing form independent from Flutter startup", () => {
+  const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/?lang=zh" });
+  expect(page.startFlutter()).not.toHaveBeenCalled();
+  expect(page.startup.remove).toHaveBeenCalledOnce();
+  expect(page.window.dispatchEvent).not.toHaveBeenCalled();
+  expect(page.location.replace).not.toHaveBeenCalled();
+});
+
+it("preloads the Dart runtime on Flutter pages but not on the native landing entry", () => {
+  expect(buildSource).toContain("writeFile(indexPath,index.replace(runtimeSlot,''))");
+  expect(buildSource).toContain("writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload))");
+});
+
+it.each(["report.html?id=retained-report", "privacy.html", "support.html"])(
   "starts Flutter immediately for %s and retains the original URL", (route) => {
     const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/" + route });
     expect(page.startFlutter()).toHaveBeenCalledOnce();

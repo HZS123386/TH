@@ -13,14 +13,14 @@ external JSPromise<JSString> _export(JSString payload, JSString format);
 external void _payment(JSString action, JSString fields);
 @JS('fateH5.pageReady')
 external void _ready(JSString page);
-@JS('fateH5.trackLineClaimClick')
-external JSPromise<JSAny?> _lineClaimClick();
 @JS('fateH5.trackActivity')
 external void _activity(JSString payload, JSString key, JSString endpoint);
 @JS('fateH5.trackFailure')
 external void _failure(JSString path, JSString code, JSString method);
 @JS('fateBoot.fail')
 external void _startupFailed();
+@JS('fateBoot.openingReportId')
+external JSString? get _openingReportId;
 @JS('fateH5.trackRuntime')
 external void _runtimeError(JSString action);
 @JS('fateH5.ownerKey')
@@ -29,14 +29,15 @@ external JSString? _ownerKey();
 external JSString _visitContext();
 @JS('fateBirthForm.attach')
 external void _attachBirthForm(JSString initial, JSFunction submit);
-@JS('fateBirthForm.updateGeneration')
-external void _updateBirthGeneration(JSString progress);
 @JS('fateBirthForm.submitting')
 external JSBoolean get _birthFormSubmitting;
+@JS('fateBirthForm.setVisible')
+external void _setBirthFormVisible(JSBoolean visible);
 @JS('fateBirthForm.detach')
 external void _detachBirthForm();
 
 class WebBrowserPort implements BrowserPort {
+  String? get openingReportId => _openingReportId?.toDart;
   void startupFailed() => _startupFailed();
   void trackFrameworkError(String? library) {
     final action = switch (library) {
@@ -111,16 +112,10 @@ class WebBrowserPort implements BrowserPort {
   bool get birthFormSubmitting => _birthFormSubmitting.toDart;
 
   @override
-  void updateBirthGeneration(Json progress) =>
-      _updateBirthGeneration(jsonEncode(progress).toJS);
+  void setBirthFormVisible(bool visible) => _setBirthFormVisible(visible.toJS);
 
   @override
   void detachBirthForm() => _detachBirthForm();
-
-  @override
-  Future<void> trackLineClaimClick() async {
-    await _lineClaimClick().toDart;
-  }
 
   @override
   void trackActivity(String page, String action) {

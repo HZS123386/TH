@@ -17,9 +17,84 @@
 
   const pending = new Map();
   let page, overlay, current, startedAt, checkpointTimer, sendTimer;
+  let visitRecorded = false;
   let sending = false;
   let suspended = false;
   let retryDelay = 1500;
+
+  const revealKey = '1130430653088165:TarotReveal';
+  const canResumeReveal = ['', '#home', '#draw'].includes(location.hash);
+  const revealSessionKey = 'fate-tarot-reveal-clicked';
+  let revealStarted = false;
+  try { revealStarted = sessionStorage.getItem(revealSessionKey) === '1'; } catch {}
+  let revealWork = Promise.resolve();
+  let revealRetryTimer;
+  let revealRetries = 0;
+
+  function openRevealStore() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('fate-tarot-pixel', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('events');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  function updateReveal(db, { create = false, submit = false } = {}) {
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction('events', 'readwrite');
+      const events = transaction.objectStore('events');
+      const request = events.get(revealKey);
+      let stillPending = false;
+      request.onsuccess = () => {
+        let event = request.result;
+        if (event === undefined && create) {
+          event = { eventId: id(), submitted: false };
+          events.add(event, revealKey);
+        }
+        if (event?.submitted !== false) return;
+        // The read and submit share a write transaction so a second tab sees the same state.
+        if (submit && window.TarotPixel.submitReveal(event.eventId)) {
+          events.put({ ...event, submitted: true }, revealKey);
+        } else {
+          stillPending = true;
+        }
+      };
+      transaction.oncomplete = () => resolve(stillPending);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  }
+
+  function retryReveal(create = false) {
+    const pixel = window.TarotPixel;
+    if (!pixel || (!create && !canResumeReveal && !revealStarted)) return;
+    if (create) {
+      revealStarted = true;
+      try { sessionStorage.setItem(revealSessionKey, '1'); } catch {}
+    }
+    clearTimeout(revealRetryTimer);
+    revealRetryTimer = undefined;
+    revealWork = revealWork.then(async () => {
+      const db = await openRevealStore();
+      try {
+        let stillPending = await updateReveal(db, { create: revealStarted });
+        if (stillPending && navigator.onLine !== false && await pixel.ready()) {
+          stillPending = await updateReveal(db, { submit: true });
+        }
+        if (!stillPending) {
+          revealStarted = false;
+          try { sessionStorage.removeItem(revealSessionKey); } catch {}
+        } else if (navigator.onLine !== false && !suspended && document.visibilityState === 'visible' &&
+                   revealRetryTimer === undefined && revealRetries < 3) {
+          const delay = 3000 * 2 ** revealRetries;
+          revealRetries++;
+          revealRetryTimer = setTimeout(() => retryReveal(), delay);
+        }
+      } finally {
+        db.close();
+      }
+    }).catch(() => {});
+  }
 
   function schedule(delay = 400) {
     if (!pending.size || sending || sendTimer) return;
@@ -79,6 +154,10 @@
     if (next !== current || !visible) checkpoint(true);
     current = next;
     if (!current || !visible || startedAt != null) return;
+    if (!visitRecorded) {
+      visitRecorded = true;
+      queue({ id: id(), event: 'visit' });
+    }
     if (!current.id) {
       current.id = id();
       queue({ id: current.id, event: current.name, visible_ms: 0 });
@@ -109,10 +188,15 @@
     suspended = false;
     syncView();
     schedule();
+    retryReveal();
   });
-  window.addEventListener('online', () => schedule());
+  window.addEventListener('online', () => {
+    schedule();
+    retryReveal();
+  });
 
   window.TarotAnalytics = {
+    trackReveal() { retryReveal(true); },
     page(name, context) {
       if (page?.name === name && page.context === context) return;
       page = { name, context, visibleMs: 0 };

@@ -19,11 +19,13 @@ class ReportPage extends StatefulWidget {
     required this.h5,
     required this.id,
     this.paymentReturn = false,
+    this.openedFromForm = false,
+    this.generationPresented = false,
     super.key,
   });
   final H5Controller h5;
   final String id;
-  final bool paymentReturn;
+  final bool paymentReturn, openedFromForm, generationPresented;
   @override
   State<ReportPage> createState() => _ReportPageState();
 }
@@ -36,7 +38,10 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
   bool _deleting = false, _paying = false;
   String _deleteError = '';
   bool _reported = false, _reportedFull = false, _generating = false;
-  bool _resumedPreview = false, _checkedPaymentReturn = false;
+  bool _resumedPreview = false,
+      _checkedPaymentReturn = false,
+      _openedPresentationScheduled = false;
+  late bool _openingPresentation, _presentInitialGeneration;
 
   bool _usesCheckout(LifeReport report) =>
       report.sectionedReport || report.personalReport;
@@ -49,13 +54,18 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    if (widget.h5.browser.readSetting('active-preview', session: true) == widget.id) {
+    if (widget.h5.browser.readSetting('active-preview', session: true) ==
+        widget.id) {
       widget.h5.browser.writeSetting('active-preview', '', session: true);
     }
     WidgetsBinding.instance.addObserver(this);
     widget.h5.trackActivity('report_loading');
     _model.addListener(_changed);
     final generated = widget.h5.takeGeneratedPreview(widget.id);
+    _presentInitialGeneration =
+        !widget.generationPresented &&
+        (widget.openedFromForm || generated != null);
+    _openingPresentation = _presentInitialGeneration;
     if (generated != null) {
       // From the form, this report was already fetched, validated, and prepared for display.
       _model.accept(generated);
@@ -72,10 +82,26 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
       }
       return;
     }
+    if (_presentInitialGeneration &&
+        !_openedPresentationScheduled &&
+        r.hasPreview) {
+      _openedPresentationScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_presentReadyReport(r));
+      });
+    }
     if (!_resumedPreview && !r.hasPreview && r.previewInProgress) {
       _resumedPreview = true;
+      _openedPresentationScheduled = _presentInitialGeneration;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && !_generating) unawaited(_generate(false));
+      });
+    } else if (_presentInitialGeneration &&
+        !_openedPresentationScheduled &&
+        !r.hasPreview) {
+      _openedPresentationScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _openingPresentation = false);
       });
     }
     if (!_checkedPaymentReturn &&
@@ -247,7 +273,9 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
             : current.previewInProgress || current.hasPreview;
         final action = !first
             ? 'retry_generation'
-            : !full && resume ? 'view' : 'generate';
+            : !full && resume
+            ? 'view'
+            : 'generate';
         widget.h5.trackActivity(page, action);
         final result = resume
             ? await widget.h5.repository.resumeGeneration(
@@ -306,7 +334,10 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
     _generationRequest?.cancel();
     state.dispose();
     if (mounted) {
-      setState(() => _generating = false);
+      setState(() {
+        _generating = false;
+        _openingPresentation = false;
+      });
       _model.resume();
       // The first displayed preview or full report records its own ready event.
       if (completed != true) {
@@ -319,6 +350,29 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
         widget.h5.trackActivity(returnedPage, 'cancel_generation');
       }
     }
+  }
+
+  Future<void> _presentReadyReport(LifeReport report) async {
+    final state = GenerationState()..ready(report);
+    await Navigator.of(context, rootNavigator: true).push(
+      PageRouteBuilder<bool>(
+        opaque: true,
+        pageBuilder: (context, animation, secondaryAnimation) =>
+            GenerationDialog(
+              h5: widget.h5,
+              state: state,
+              full: false,
+              input: report.input,
+              onCancel: () =>
+                  Navigator.of(context, rootNavigator: true).pop(false),
+              onRetry: () {},
+              onComplete: (_) =>
+                  Navigator.of(context, rootNavigator: true).pop(true),
+            ),
+      ),
+    );
+    state.dispose();
+    if (mounted) setState(() => _openingPresentation = false);
   }
 
   void _navigate(String key) {
@@ -1072,6 +1126,9 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
     builder: (context, _) {
       final r = _model.report,
           c = r == null ? widget.h5.copy : widget.h5.reportCopy(r);
+      if (_openingPresentation && _model.error.isEmpty) {
+        return const ColoredBox(color: Color(0xFF0B0715));
+      }
       if (r == null) {
         return Center(
           child: SingleChildScrollView(

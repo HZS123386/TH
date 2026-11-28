@@ -49,11 +49,14 @@ class GenerationDialog extends StatefulWidget {
     required this.onRetry,
     required this.onComplete,
     this.input,
+    this.showCancel = true,
+    this.embedded = false,
     super.key,
   });
   final H5Controller h5;
   final GenerationState state;
   final bool full;
+  final bool showCancel, embedded;
   final Json? input;
   final VoidCallback onCancel, onRetry;
   final void Function(LifeReport) onComplete;
@@ -62,18 +65,28 @@ class GenerationDialog extends StatefulWidget {
 }
 
 class _GenerationDialogState extends State<GenerationDialog> {
-  Timer? _reviewTimer, _stageTimer, _detailsTimer, _finishTimer;
+  Timer? _reviewTimer, _stageTimer, _detailsTimer, _minimumTimer;
   int _step = 0, _detail = 0;
   bool _prepared = false,
       _reduced = false,
       _reviewDone = false,
+      _minimumElapsed = false,
+      _completionScheduled = false,
       _finishing = false,
       _navigating = false;
-  Duration get _finishDuration =>
-      _reduced ? Duration.zero : const Duration(milliseconds: 320);
+  // WebKit may need several frames to attach the media platform view after the
+  // dialog itself is built, so keep the ready transition long enough to be
+  // visibly useful on desktop Safari as well as Chromium and Firefox.
+  static const _minimumVisible = Duration(milliseconds: 1500);
   @override
   void initState() {
     super.initState();
+    _minimumTimer = Timer(_minimumVisible, () {
+      _minimumElapsed = true;
+      if (widget.state.complete && widget.state.error.isEmpty) {
+        _finishCompleted();
+      }
+    });
     widget.state.addListener(_changed);
   }
 
@@ -112,22 +125,26 @@ class _GenerationDialogState extends State<GenerationDialog> {
       _advance();
       return;
     }
-    if (_finishing) return;
-    // A readable report ends the wait independently of the current animation.
+    if (_completionScheduled || _finishing) return;
+    _completionScheduled = true;
+    // Fast desktop responses used to close this route before its first useful
+    // frame. Keep the sole loading presentation visible briefly, while long
+    // generations still open immediately when their report becomes readable.
     _reviewTimer?.cancel();
     _stageTimer?.cancel();
     _detailsTimer?.cancel();
+    if (_minimumElapsed) _finishCompleted();
+  }
+
+  void _finishCompleted() {
+    if (!mounted || _finishing || !widget.state.complete) return;
     setState(() => _finishing = true);
-    _finishTimer = Timer(_finishDuration, _finish);
+    _finish();
   }
 
   void _advance() {
     if (!mounted || _finishing || widget.state.error.isNotEmpty) return;
-    if (!widget.full && widget.state.complete) {
-      // Validated free content is ready; the presentation must not keep the reader waiting.
-      _finish();
-      return;
-    }
+    if (widget.state.complete) return;
     if (!_reviewDone) return;
     if (!_reduced && _step == 0 && widget.state.report != null) {
       setState(() => _step = 1);
@@ -141,7 +158,7 @@ class _GenerationDialogState extends State<GenerationDialog> {
   void _finish() {
     if (!mounted ||
         _navigating ||
-        ModalRoute.of(context)?.isCurrent != true ||
+        (!widget.embedded && ModalRoute.of(context)?.isCurrent != true) ||
         !widget.state.complete ||
         widget.state.error.isNotEmpty) {
       return;
@@ -149,7 +166,7 @@ class _GenerationDialogState extends State<GenerationDialog> {
     _navigating = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted &&
-          ModalRoute.of(context)?.isCurrent == true &&
+          (widget.embedded || ModalRoute.of(context)?.isCurrent == true) &&
           widget.state.complete &&
           widget.state.error.isEmpty) {
         widget.onComplete(widget.state.report!);
@@ -161,7 +178,12 @@ class _GenerationDialogState extends State<GenerationDialog> {
   @override
   void dispose() {
     widget.state.removeListener(_changed);
-    for (final timer in [_reviewTimer, _stageTimer, _detailsTimer, _finishTimer]) {
+    for (final timer in [
+      _reviewTimer,
+      _stageTimer,
+      _detailsTimer,
+      _minimumTimer,
+    ]) {
       timer?.cancel();
     }
     super.dispose();
@@ -435,7 +457,11 @@ class _GenerationDialogState extends State<GenerationDialog> {
                                                 top: 10,
                                               ),
                                               child: Text(
-                                                '${c.t('jy', 'interpretation.next')} · ${_step < 2 ? c.t('jy', 'interpretation.steps.${keys[_step + 1]}.title') : widget.full ? c.t('checkout', 'reportProduct') : c.t('jy', 'report.freeTitle')}',
+                                                '${c.t('jy', 'interpretation.next')} · ${_step < 2
+                                                    ? c.t('jy', 'interpretation.steps.${keys[_step + 1]}.title')
+                                                    : widget.full
+                                                    ? c.t('checkout', 'reportProduct')
+                                                    : c.t('jy', 'report.freeTitle')}',
                                                 style: const TextStyle(
                                                   fontSize: 12,
                                                   color: lavender,
@@ -476,18 +502,15 @@ class _GenerationDialogState extends State<GenerationDialog> {
                                 vertical: 16,
                               ),
                               child: Center(
-                                // The video and fallback artwork are both 768 x 512.
                                 child: AspectRatio(
                                   aspectRatio: 3 / 2,
                                   child: ListenableBuilder(
                                     listenable: widget.state,
-                                    builder: (context, _) => AnimatedOpacity(
-                                      opacity: _finishing ? 0 : 1,
-                                      duration: _finishDuration,
-                                      child: GenerationVideo(
-                                        active: widget.state.error.isEmpty,
-                                        reduced: _reduced,
-                                      ),
+                                    builder: (context, _) => GenerationVideo(
+                                      active:
+                                          !_finishing &&
+                                          widget.state.error.isEmpty,
+                                      reduced: _reduced,
                                     ),
                                   ),
                                 ),
@@ -495,7 +518,7 @@ class _GenerationDialogState extends State<GenerationDialog> {
                             ),
                           ),
                         ),
-                        if (!_finishing)
+                        if (!_finishing && widget.showCancel)
                           Positioned(
                             left: 0,
                             right: 0,

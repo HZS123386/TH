@@ -1,6 +1,35 @@
 const fateOwnerName = 'astro-life-report-key';
+const fateOwnerCookieName = 'fate-report-owner';
 const fateValidOwner = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const fateHex = bytes => Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
+const fateUserAgent = window.navigator?.userAgent || '';
+const fateMetaBrowser = /Instagram/i.test(fateUserAgent) ? 'instagram'
+  : /(?:\bFBAN\b|\bFBAV\b|\bFB_IAB\b|\bFB4A\b)/i.test(fateUserAgent) ? 'facebook' : null;
+const fateEmbeddedBrowser = fateMetaBrowser !== null;
+const fateMetaPlatform = !fateEmbeddedBrowser ? null : /Android/i.test(fateUserAgent) ? 'android'
+  : /(?:iPhone|iPad|iPod)/i.test(fateUserAgent) ? 'ios' : 'other';
+try {
+  if (fateEmbeddedBrowser) {
+    document.documentElement.dataset.embeddedBrowser = 'meta';
+    document.documentElement.dataset.metaBrowser = fateMetaBrowser;
+    document.documentElement.dataset.metaPlatform = fateMetaPlatform;
+  }
+} catch {}
+function fateCookieOwner() {
+  try {
+    const value = document.cookie.split(';').map(item => item.trim()).find(item => item.startsWith(fateOwnerCookieName + '='));
+    const owner = value && decodeURIComponent(value.slice(fateOwnerCookieName.length + 1));
+    return fateValidOwner(owner) ? owner : null;
+  } catch { return null; }
+}
+function fateSaveCookieOwner(owner) {
+  try {
+    const path = new URL('.', document.baseURI).pathname;
+    const secure = location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${fateOwnerCookieName}=${encodeURIComponent(owner)}; Path=${path}; Max-Age=15552000; SameSite=Lax${secure}`;
+    return fateCookieOwner() === owner;
+  } catch { return false; }
+}
 function fateOwnerStores() {
   const stores = [];
   for (const read of [() => window.localStorage, () => window.sessionStorage]) {
@@ -15,7 +44,7 @@ function fateSavedOwner(stores) {
       if (fateValidOwner(value)) return value;
     } catch {}
   }
-  return null;
+  return fateCookieOwner();
 }
 let fateOwner;
 function fateOwnerKey() {
@@ -28,9 +57,44 @@ function fateOwnerKey() {
       persisted = store.getItem(fateOwnerName) === key || persisted;
     } catch {}
   }
-  fateOwner = persisted ? key : null;
-  return fateOwner;
+  // Meta's embedded browsers can expose Storage but reject writes. A first-party
+  // cookie preserves ownership across their WebView reloads; the in-memory key
+  // still lets the current form submit when every persistence API is blocked.
+  persisted = fateSaveCookieOwner(key) || persisted;
+  fateOwner = key;
+  return key;
 }
+
+let fateViewportBaseline = Math.max(window.innerHeight || 0, window.visualViewport?.height || 0);
+let fateKeyboardOpen = false;
+function fateKeyboardTarget() {
+  const target = document.activeElement;
+  if (!target?.matches?.('input,textarea,[contenteditable="true"]')) return false;
+  return target.tagName !== 'INPUT' || !['checkbox','radio','button','submit','date','time'].includes(target.type);
+}
+function syncFateViewport() {
+  const viewport = window.visualViewport;
+  const height = viewport?.height || window.innerHeight;
+  const keyboardTarget = fateKeyboardTarget();
+  if (Number.isFinite(height) && height > 0) {
+    if ((!keyboardTarget && !fateKeyboardOpen) || height > fateViewportBaseline) fateViewportBaseline = height;
+    // Keep the form in place during a button tap until the keyboard actually closes.
+    fateKeyboardOpen = (keyboardTarget || fateKeyboardOpen)
+      && height < fateViewportBaseline - Math.max(110,fateViewportBaseline * .18);
+    document.documentElement.style?.setProperty('--fate-viewport-height', `${Math.round(height)}px`);
+  }
+  // A toolbar offset alone should not leave a gap above the form.
+  const top = fateKeyboardOpen ? viewport?.offsetTop || 0 : 0;
+  if (Number.isFinite(top) && top >= 0) {
+    document.documentElement.style?.setProperty('--fate-viewport-top', `${Math.round(top)}px`);
+  }
+}
+syncFateViewport();
+window.addEventListener('resize', syncFateViewport);
+window.visualViewport?.addEventListener('resize', syncFateViewport);
+window.visualViewport?.addEventListener('scroll', syncFateViewport);
+document.addEventListener('focusin',syncFateViewport);
+document.addEventListener('focusout',() => setTimeout(syncFateViewport,0));
 
 // Upgrade only the deployed IP site; local previews keep their existing origin.
 // The short-lived host cookie avoids putting report credentials in URLs or logs.
@@ -70,6 +134,15 @@ const fateHttpsUpgrading=(()=>{
   return false;
 })();
 const fatePerfEnabled=new URLSearchParams(location.search).get('startup')==='1';
+const fateOpeningReportId = (() => {
+  if (location.pathname !== new URL('report.html', document.baseURI).pathname) return null;
+  const query = new URLSearchParams(location.search), id = query.get('id');
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(id || '')) return null;
+  if (history.state?.openingReport === id || query.get('from_form') === '1') return id;
+  try { return sessionStorage.getItem('active-preview') === id ? id : null; }
+  catch { return null; }
+})();
+if (fateOpeningReportId) document.documentElement.dataset.openingReport = '';
 const fateBootTranslations={
   zh:{engine:'正在准备星空画面',app:'正在载入你的专属页面',slow:'网络有点慢，请稍候',retry:'连接暂时中断，正在重新加载',failed:'页面加载失败，请检查网络后重试'},
   th:{engine:'กำลังเตรียมภาพดวงดาว',app:'กำลังเปิดหน้าส่วนตัวของคุณ',slow:'เครือข่ายช้าเล็กน้อย กรุณารอสักครู่',retry:'การเชื่อมต่อขัดข้อง กำลังโหลดใหม่',failed:'โหลดไม่สำเร็จ กรุณาตรวจสอบเครือข่ายแล้วลองใหม่'},
@@ -98,8 +171,27 @@ const fateBootSlow=fateHttpsUpgrading?undefined:setTimeout(()=>{if(!fateBootFini
 // A truncated HTML stream may render the overlay without ever reaching the inline bootstrap.
 const fateBootHtml=fateHttpsUpgrading?undefined:setTimeout(()=>{if(document.readyState==='loading'&&!window._flutter?.buildConfig)window.fateBoot.fail('runtime_boot_html');},20000);
 const fateBootWatchdog=fateHttpsUpgrading?undefined:setTimeout(()=>window.fateBoot.fail('runtime_boot_timeout'),90000);
+function finishFateBoot(appReady){
+  if(fateBootFinished)return;
+  fateBootFinished=true;clearTimeout(fateBootSlow);clearTimeout(fateBootHtml);clearTimeout(fateBootWatchdog);clearTimeout(fateBootRecovery);
+  try{sessionStorage.removeItem(fateBootRetryKey);}catch{}
+  document.getElementById('fate-startup')?.remove();
+  if (appReady && fateOpeningReportId) {
+    try {
+      const state = {...history.state}, url = new URL(location.href);
+      if (state.openingReport === fateOpeningReportId || url.searchParams.has('from_form')) {
+        delete state.openingReport;
+        url.searchParams.delete('from_form');
+        history.replaceState(state, '', url);
+      }
+    } catch {}
+  }
+  if(appReady){performance.mark('fate-app-ready');window.dispatchEvent(new Event('fate-app-ready'));}
+}
 window.fateBoot={
   upgrading:fateHttpsUpgrading,
+  embedded:fateEmbeddedBrowser,
+  openingReportId:fateOpeningReportId,
   compatibility:fateBootRetry?.compatibility===true,
   stage(stage){if(fateBootFinished||(fateBootFailed&&stage!=='retry'&&stage!=='failed'))return;if(stage==='engine'||stage==='app')fateBootPhase=stage;const startup=document.getElementById('fate-startup');if(startup)startup.dataset.state=stage;const status=document.getElementById('fate-startup-status');if(status)status.textContent=fateBootLabels[stage]||fateBootLabels.app;},
   fail(reason = 'runtime_boot_' + fateBootPhase){
@@ -125,12 +217,8 @@ window.fateBoot={
     window.fateBirthForm?.engineFailed();
     this.stage('failed');const button=document.getElementById('fate-startup-retry');if(button)button.hidden=false;
   },
-  ready(){
-    if(fateBootFinished)return;
-    fateBootFinished=true;clearTimeout(fateBootSlow);clearTimeout(fateBootHtml);clearTimeout(fateBootWatchdog);clearTimeout(fateBootRecovery);
-    try{sessionStorage.removeItem(fateBootRetryKey);}catch{}
-    document.getElementById('fate-startup')?.remove();performance.mark('fate-app-ready');window.dispatchEvent(new Event('fate-app-ready'));
-  }
+  ready(){finishFateBoot(true);},
+  landingReady(){finishFateBoot(false);}
 };
 // Flutter's JavaScript entrypoint uses a callback and does not reject on a script fetch error.
 window.addEventListener('error',event=>{
@@ -165,7 +253,7 @@ let fateActivity, fateActivitySequence = 0, fatePending = [], fateDropped = {};
 let fateUnstored = new Map(), fateRemoved = new Set(), fateStoredKeys = new Set(), fateStoredDropped = {}, fateOverflow = {};
 let fateSending = 0, fateRetryAt = 0, fateRetryCount = 0, fateSendTimer, fateDwellTimer;
 const fateTrackingAllowed = () => window.navigator?.globalPrivacyControl !== true && window.navigator?.doNotTrack !== '1';
-const fateMetaPixelId = '2150104392567893';
+const fateMetaPixelId = '29364528359833816';
 let fateMetaPixelStarted = false;
 function trackFatePageView() {
   if (!fateTrackingAllowed()) return;
@@ -196,13 +284,13 @@ function trackFatePageView() {
     // A tracking failure must never block report generation.
   }
 }
-function sendFateLineClaimPixel() {
+function sendFateViewReadingPixel() {
   if (!fateTrackingAllowed()) return;
   const pixel = new URL('https://www.facebook.com/tr/');
-  const reportPage = new URL(location.pathname, location.href);
+  const landingPage = new URL(location.pathname, location.href);
   pixel.searchParams.set('id', fateMetaPixelId);
   pixel.searchParams.set('ev', 'AddToCart');
-  pixel.searchParams.set('dl', reportPage.href);
+  pixel.searchParams.set('dl', landingPage.href);
   pixel.searchParams.set('ts', String(Date.now()));
   for (const name of ['fbp', 'fbc']) {
     const prefix = '_' + name + '=';
@@ -212,12 +300,12 @@ function sendFateLineClaimPixel() {
       pixel.searchParams.set(name, value);
     }
   }
-  // Keep the request alive across the LINE redirect and omit the report ID from the URL.
+  // Keep the request alive across report navigation and omit query parameters.
   void fetch(pixel.href, {
     mode: 'no-cors', keepalive: true, credentials: 'include', referrerPolicy: 'no-referrer',
   }).catch(() => {});
 }
-function trackFateLineClaimClick() {
+function trackFateViewReadingClick() {
   if (!fateTrackingAllowed()) return Promise.resolve();
   return new Promise(resolve => {
     let finished = false;
@@ -236,8 +324,8 @@ function trackFateLineClaimClick() {
       if (!owner) return finish();
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
       if (finished) return;
-      // A browser that clicked the former entry can still record first contact on LINE.
-      const marker = 'line-claim:' + fateHex(new Uint8Array(digest));
+      // Reuse the marker from the original reading-button event.
+      const marker = fateHex(new Uint8Array(digest));
       const request = indexedDB.open('fate-meta-pixel-' + fateMetaPixelId, 1);
       request.onupgradeneeded = () => request.result.createObjectStore('add-to-cart');
       request.onerror = finish;
@@ -259,7 +347,7 @@ function trackFateLineClaimClick() {
             database.close();
             if (finished) return;
             try {
-              sendFateLineClaimPixel();
+              sendFateViewReadingPixel();
             } catch {}
             finish();
           };
@@ -481,10 +569,44 @@ window.addEventListener('pageshow', event => {
 window.addEventListener('online', () => { scheduleFateActivity(0); });
 // Capture the entry's state before Flutter manages browser history.
 try { fateVisitContext(); } catch {}
+let fateReportWarm, fateReportAppStarting = false;
+function warmFateReportExperience() {
+  // Instagram's WebView needs the deliberately lightweight path to protect its
+  // small memory budget. Facebook can safely spend the remaining
+  // form/API time starting Flutter; otherwise its cold report navigation leaves
+  // only the body background visible for several seconds.
+  if (fateReportWarm || fateMetaBrowser === 'instagram') return fateReportWarm;
+  const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const constrained = connection?.saveData || /(^|-)2g$/i.test(connection?.effectiveType || '');
+  const warm = async (path, priority = 'high') => {
+    try {
+      const response = await fetch(new URL(path, document.baseURI), {
+        cache: 'force-cache', credentials: 'same-origin', priority
+      });
+      if (response.ok) await response.arrayBuffer();
+    } catch { /* Navigation can cancel an optional warmup without affecting the report. */ }
+  };
+  const appStart = constrained ? null : window.fateStartFlutter?.();
+  fateReportAppStarting = !!appStart;
+  const runtime = appStart ? [] : window._flutter?.supportsDart2Wasm === true
+    ? ['main.dart.mjs','main.dart.wasm'] : ['main.dart.js'];
+  const core = ['assets/assets/images/report-loading-poster.webp',...constrained ? [] : runtime];
+  fateReportWarm = Promise.allSettled([
+    ...core.map(path => warm(path)),
+    ...(appStart ? [Promise.resolve(appStart)] : [])
+  ]);
+  if (!constrained) setTimeout(() => void warm('media/report-loading-web.mp4','low'),200);
+  return fateReportWarm;
+}
 window.fateH5 = {
   ownerKey: fateOwnerKey,
+  embedded: fateEmbeddedBrowser,
+  metaBrowser: fateMetaBrowser,
+  metaPlatform: fateMetaPlatform,
+  warmReportExperience: warmFateReportExperience,
+  reportExperienceStarting() { return fateReportAppStarting; },
   trackRuntime: recordFateRuntime,
-  trackLineClaimClick: trackFateLineClaimClick,
+  trackViewReadingClick: trackFateViewReadingClick,
   visitContext() { return JSON.stringify(fateVisitContext() || {}); },
   trackFailure(path, code, method) {
     recordFateActivity('action', fateState(), 'request_failed', { failure_path: path, failure_code: code, failure_method: method });
@@ -526,7 +648,7 @@ window.fateH5 = {
     const target=new URL(action);
     if(target.origin!=='https://www.thaiepay.com'||target.pathname!=='/epaylink/payment.aspx'||target.username||target.password) throw new Error('Invalid payment URL');
     const form=document.createElement('form');
-    form.action=target.href;form.method='post';form.target='_blank';form.rel='noopener';
+    form.action=target.href;form.method='post';form.target=fateEmbeddedBrowser?'_self':'_blank';form.rel='noopener';
     for(const [name,value] of Object.entries(JSON.parse(fieldsJson))) {
       const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;form.append(input);
     }

@@ -79,16 +79,9 @@ class ReportPreview extends StatelessWidget {
     unawaited(h5.trackReport(reportId, 'line_contact'));
   }
 
-  Future<void> _openLine() async {
+  void _openLine() {
+    h5.browser.openPage('https://line.me/ti/p/TrGGcMWmuV', sameTab: true);
     _trackLineContact('click_line');
-    if (marriage) {
-      try {
-        await h5.browser.trackLineClaimClick();
-      } catch (_) {
-        // Ads tracking must not stop the user from opening LINE.
-      }
-    }
-    h5.browser.openPage('https://line.me/ti/p/SmujXXCH9v', sameTab: true);
   }
 
   Widget _lineContact(BuildContext context) {
@@ -365,7 +358,7 @@ class _ReportLineQrState extends State<_ReportLineQr> {
 
   @override
   Widget build(BuildContext context) => Image.asset(
-    'assets/images/line-contact-qr-956ed148.jpg',
+    'assets/images/line-contact-qr-515aa969.jpg',
     width: 232,
     fit: BoxFit.contain,
     semanticLabel: widget.label,

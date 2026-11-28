@@ -8,6 +8,9 @@ const esc = (value) =>
   );
 const number = (value) => Number(value || 0).toLocaleString('zh-CN');
 const duration = (value) => value == null ? '未采集' : (Number(value) / 1000).toFixed(1) + ' 秒';
+const deviceLabel = (value) => ({
+  mobile: '手机', desktop: '电脑', tablet: '平板', unknown: '未知',
+})[value] || '未采集';
 const visitLink = (id) => id ? `<button class="button" data-visit="${esc(id)}">查看访问轨迹</button>` : '';
 const money = (value) =>
   (Number(value || 0) / 100).toLocaleString('zh-CN', {
@@ -58,8 +61,8 @@ const views = {
   overview: ['数据总览', '从访问到报告交付，查看每一个关键环节。'],
   visits: ['访问与来源', '查看每次访问的填写进度、前台停留和最后记录。'],
   'page-diagnostics': ['页面停留与错误', '比较 H5 各页的前台停留时间，查看出错的环节和已记录的原因。'],
-  'visit-funnel': ['H5 访问漏斗', '查看从填写资料到点击 LINE 的各步数据。'],
-  'tarot-activity': ['塔罗访问统计', '查看塔罗各页面的进入人数、进入次数、停留时间和关键操作。'],
+  'visit-funnel': ['H5 访问漏斗', '查看投放访客从进入资料填写页到点击 LINE 的各步数据。'],
+  'tarot-activity': ['塔罗访问统计', '查看塔罗访问设备、页面进入人数、次数、停留时间和关键操作。'],
   'ad-funnel': ['广告转化', '查看带投放标签的访客，从进入 H5 到点击 LINE 的各步人数。'],
   reports: ['报告管理', '查看生成状态、解锁权限，追踪每一份报告。'],
   orders: ['订单与支付', '区分订单创建、到账核验和报告权益。'],
@@ -228,7 +231,8 @@ const verifiedOrdersRoute = 'orders?time_basis=verified';
 const lineSentRoute = 'line-contacts?delivery=sent';
 const firstReportsRoute = 'reports?report_scope=first';
 const lineSentTitle = '已登记发送';
-const visitFunnelStartDate = '2026-11-20';
+const visitFunnelStart = '2026-11-20 17:05';
+const visitFunnelStartDate = visitFunnelStart.slice(0, 10);
 const reportEditionNames = { preview: '免费报告', full: '完整报告' };
 const loadReportRuntime = () => import('/thai-landing/runtime/report-pdf.js').catch(() => {
   throw new Error('PDF_runtime_unavailable');
@@ -427,16 +431,19 @@ async function loadView({ refresh = false } = {}) {
   let visitRange;
   if (isVisitFunnel) {
     const today = beijingDay().toISOString().slice(0, 10);
+    const firstDay = today < visitFunnelStartDate ? today : visitFunnelStartDate;
     visitRange = state.visitRange ?? {
-      start_date: today < visitFunnelStartDate ? today : visitFunnelStartDate,
+      start_date: firstDay,
       end_date: today,
     };
     const from = $('#visit-range-start');
     const through = $('#visit-range-end');
+    from.min = through.min = firstDay;
     from.max = through.max = today;
     from.value = visitRange.start_date;
     through.value = visitRange.end_date;
-    $('#visit-applied-range').textContent = `${visitRange.start_date} 至 ${visitRange.end_date}（北京时间）`;
+    const start = visitRange.start_date === visitFunnelStartDate ? visitFunnelStart : visitRange.start_date;
+    $('#visit-applied-range').textContent = `${start} 至 ${visitRange.end_date}（北京时间）`;
     $('#visit-range-error').hidden = true;
     state.funnelMetrics = null;
   }
@@ -471,7 +478,8 @@ async function loadView({ refresh = false } = {}) {
       const params = new URLSearchParams({ days, page_size: 5 });
       data = await api('/records/reports?' + params);
     } else if (visitRange) data = await api('/visit-funnel?' + new URLSearchParams(visitRange));
-    else if (['ad-funnel', 'page-diagnostics', 'tarot-activity'].includes(view)) data = await api(`/${view}?days=${days}`);
+    else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({ days, page: state.page }));
+    else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
     else if (view === 'sources') data = await api('/sources');
     else if (view === 'line-contacts') {
       const params = new URLSearchParams({
@@ -817,7 +825,21 @@ function renderTarotActivity(data) {
     plan_checked: '切换行动项勾选', suggestion_refresh: '更换问题建议',
     consultation_example_selected: '选择示例问题', consultation_cta: '点击使用示例问题',
   };
+  const visits = data.visits;
+  state.page = visits.page;
   $('#content').innerHTML = `
+    <section class="panel table-panel" aria-label="塔罗访问记录">
+      <div class="panel-header"><h3>塔罗访问记录</h3></div>
+      ${visits.items.length ? table(['访问时间', '访问设备', '访问编号'], visits.items.map(row =>
+        `<tr><td>${fullDate(row.created)}</td><td>${esc(deviceLabel(row.device_type))}</td><td class="mono">${esc(row.id)}</td></tr>`), true)
+        : '<p class="data-note">所选日期内暂无访问记录。</p>'}
+      <div class="pagination">
+        <button class="button" id="previous-page" ${visits.page <= 1 ? 'disabled' : ''}>上一页</button>
+        <span>第 ${number(visits.page)} / ${number(visits.last_page)} 页 · 共 ${number(visits.total)} 次访问</span>
+        <button class="button" id="next-page" ${visits.page >= visits.last_page ? 'disabled' : ''}>下一页</button>
+      </div>
+    </section>
+    <p class="data-note">从启用设备统计后，每次打开塔罗并显示页面记为一条访问。站内切换页面计入下方页面统计。</p>
     <section class="panel table-panel" aria-label="塔罗页面访问">
       <div class="panel-header"><h3>塔罗页面访问</h3></div>
       ${table(['页面', '进入人数（去重）', '进入次数', '总可见停留', '平均每次停留'], data.pages.map(row =>
@@ -831,6 +853,8 @@ function renderTarotActivity(data) {
         `<tr><th scope="row">${esc(actions[row.event])}</th><td>${number(row.people)}</td><td>${number(row.times)}</td></tr>`), true)}
     </section>
     <p class="data-note">同一浏览器重复操作照常计次。点击打开 LINE 统计的是站内点击。</p>`;
+  $('#previous-page').addEventListener('click', () => { state.page--; loadView(); });
+  $('#next-page').addEventListener('click', () => { state.page++; loadView(); });
 }
 function renderVisitFunnel(metrics) {
   const measure = state.funnelMeasure;
@@ -839,6 +863,7 @@ function renderVisitFunnel(metrics) {
     ['点击生成报告', { people: metrics.generate_click_people, visits: metrics.generate_click_visits, events: metrics.generate_clicks }, '次点击'],
     ['点击 LINE 按钮', { people: metrics.line_click_people, visits: metrics.line_click_visits, events: metrics.line_clicks }, '次点击'],
   ];
+  const devices = [['mobile', '手机 / 平板'], ['desktop', '电脑'], ['unknown', '未识别']];
   $('#content').innerHTML = `
     <section class="panel" aria-label="H5 访问步骤"><div class="panel-body">
       <dl class="visit-funnel">${steps.map(([name, counts, eventUnit]) => `
@@ -847,7 +872,15 @@ function renderVisitFunnel(metrics) {
           <dd><strong>${number(counts[measure])}</strong> ${{ people: '人', visits: '人次', events: eventUnit }[measure]}</dd>
         </div>`).join('')}</dl>
     </div></section>
-    <p class="data-note">按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="#sources">统计口径 ↗</a></p>`;
+    <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="#sources">统计口径 ↗</a></p>
+    <section class="panel table-panel" aria-labelledby="visit-device-title">
+      <div class="panel-header"><h3 id="visit-device-title">进入设备</h3></div>
+      ${table(['设备类型', '人数', '人次', '次数'], devices.map(([key, label]) => {
+        const {people, visits, events} = metrics.devices[key] ?? {};
+        return `<tr><th scope="row">${label}</th><td>${number(people)}</td><td>${number(visits)}</td><td>${number(events)}</td></tr>`;
+      }), true)}
+    </section>
+    <p class="data-note">按实际打开资料填写页统计。缺少设备信息的访问计入「未识别」。</p>`;
 }
 function renderAdFunnel(metrics) {
   const steps = [
@@ -971,7 +1004,7 @@ function renderRecords(data) {
   const selectedSource = state.source === '__untagged' ? '' : state.source;
   if (state.source && !sources.includes(selectedSource)) sources.push(selectedSource);
   const headers = {
-    visits: ['访客与访问时间', '本次访问来源', '填写与转化', '前台停留', '最后记录', '关联报告'],
+    visits: ['访客与访问时间', '访问设备', '本次访问来源', '填写与转化', '前台停留', '最后记录', '关联报告'],
     orders: ['订单 / 报告', '报告首次来源', '建单来源', '金额', '环境', '支付状态', '建单时间', '核验时间'],
     calls: ['请求 / 报告', '阶段 / 内容', '模型', '校验', 'Token 输入 / 输出', '耗时', '调用时间'],
     issues: ['异常分类', '关联报告', '来源渠道', '状态 / 原因', '记录时间'],
@@ -985,6 +1018,7 @@ function renderRecords(data) {
       const reports = JSON.parse(row.report_ids || '[]').map((id) => reportLink({ report_id: id })).join('');
       return `<tr>
         <td><div class="visit-record-id"><span class="mono">${esc(row.visitor_number || '暂无编号')}</span><small>访问时间 ${date(row.created)}</small>${visitLink(row.id)}</div>${row.dropped_events ? `<small>轨迹缺失 ${number(row.dropped_events)} 条</small>` : ''}</td>
+        <td>${esc(deviceLabel(row.device_type))}</td>
         <td>${sourceCell(row)}</td>
         <td>${badge(row.status)}${progress ? `<small class="visit-form-status">${esc(progress)}</small>` : ''}</td>
         <td>${duration(row.visible_ms)}</td>
@@ -1145,6 +1179,7 @@ async function openVisit(id, page = 1) {
       <div class="visit-detail-summary">
         <section class="detail-section"><h3>本次访问</h3><div class="detail-fields">
           ${field('访问时间', fullDate(v.created), '')}
+          ${field('访问设备', deviceLabel(v.device_type), '')}
           ${field('前台停留总时长', duration(v.visible_ms), '')}
           ${field('填写进度', formProgress[v.form_progress] || '未采集', '')}
           ${field('资料提交', v.submitted_at ? '已提交' : '暂无提交记录', v.submitted_at ? fullDate(v.submitted_at) : '')}

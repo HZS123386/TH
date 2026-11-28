@@ -7,7 +7,10 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
 
-const { chromium, expect } = createRequire(new URL('../../TH/package.json',import.meta.url))('@playwright/test');
+const { chromium, firefox, webkit, expect } = createRequire(new URL('../../TH/package.json',import.meta.url))('@playwright/test');
+const browserName = process.env.PLAYWRIGHT_BROWSER || 'chromium';
+const browserType = {chromium,firefox,webkit}[browserName];
+if (!browserType) throw Error('Unsupported PLAYWRIGHT_BROWSER: ' + browserName);
 const project = fileURLToPath(new URL('../',import.meta.url));
 let browser, preview, url;
 before(async () => {
@@ -20,7 +23,9 @@ before(async () => {
     env:{...process.env,FATE_H5_PORT:String(port),FATE_API_UPSTREAM:'http://127.0.0.1:1'}});
   await once(preview.stdout,'data');
   url = 'http://127.0.0.1:' + port + '/thai-landing/';
-  browser = await chromium.launch({channel:process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'chrome' : 'chromium')});
+  browser = await browserType.launch(browserName === 'chromium'
+    ? {channel:process.env.PLAYWRIGHT_CHANNEL || (process.platform === 'win32' ? 'chrome' : 'chromium')}
+    : {});
 });
 after(async () => { try { await browser?.close(); } finally { preview?.kill(); } });
 
@@ -97,7 +102,7 @@ function visitCollector() {
   };
 }
 
-for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutter-recovers-first','refresh-with-accepted-history-receipt']) {
+for (const scenario of ['refresh-after-accept','refresh-before-delivery','refresh-with-accepted-history-receipt']) {
   test('continues the original report: ' + scenario, async () => {
     const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
     let releaseEngine, releaseResponse;
@@ -105,7 +110,7 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
     const response = new Promise(resolve => { releaseResponse = resolve; });
     const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
     const posts = [], lookups = [], errors = [], visits = visitCollector();
-    let accepted, owner, jobs = 0, showedReport = false;
+    let accepted, owner, jobs = 0;
     try {
       if (['refresh-before-delivery','refresh-with-accepted-history-receipt'].includes(scenario)) {
         await context.addInitScript(() => {
@@ -116,9 +121,23 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
           };
         });
       }
+      if (scenario === 'refresh-with-accepted-history-receipt') {
+        await context.addInitScript(() => {
+          const replace = history.replaceState.bind(history);
+          history.replaceState = (state,title,target) => {
+            const receipt = history.state?.['fate-birth-submission']?.reportId;
+            if (receipt && target && new URL(target,location.href).pathname.endsWith('/report.html') &&
+                !sessionStorage.getItem('test-reloaded-accepted-receipt')) {
+              // Reload the form once after acceptance but before the report URL is set.
+              sessionStorage.setItem('test-reloaded-accepted-receipt',receipt);
+              return;
+            }
+            return replace(state,title,target);
+          };
+        });
+      }
       const page = await context.newPage();
       page.on('pageerror',error => errors.push(error.message));
-      page.on('console',line => { if (line.text().includes('"page":"report-content"')) showedReport = true; });
       await context.route('**/*',async route => {
         const request = route.request(), address = new URL(request.url()), path = address.pathname;
         if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
@@ -152,7 +171,10 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
           if (first) await response;
           return reply(accepted).catch(() => {});
         }
-        if (path === '/api/life-reports/' + fixture.id) return reply(accepted);
+        if (path === '/api/life-reports/' + fixture.id) {
+          assert.equal(request.headers()['x-report-key'],owner);
+          return reply(accepted);
+        }
         return reply({recorded:true});
       });
       await page.goto(url + '?topic=career&startup=1&utm_source=example&utm_campaign=handoff',{waitUntil:'domcontentloaded'});
@@ -161,19 +183,14 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
       await page.locator('#birth-city').click();
       await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
       await page.locator('#birth-submit').click();
-      await expect(page.locator('#birth-generation')).toBeVisible();
-      await expect(page.locator('#birth-generation-video')).not.toHaveAttribute('src',/./);
+      await expect(page.locator('#birth-generation')).toHaveCount(0);
+      await expect(page.locator('#birth-form')).toBeVisible();
+      await expect(page.locator('#birth-submit')).toBeDisabled();
       await expect.poll(() => posts.length).toBe(1);
-      if (scenario === 'flutter-recovers-first') {
-        // Trigger the existing watchdog callback while the engine download is stalled.
-        await page.evaluate(() => window.fateBoot.fail());
-        releaseEngine();
-        await page.waitForFunction(() => performance.getEntriesByName('fate-app-ready').length > 0);
-        await expect(page.locator('#birth-generation-retry')).toBeHidden();
-      } else if (scenario === 'refresh-with-accepted-history-receipt') {
+      if (scenario === 'refresh-with-accepted-history-receipt') {
         releaseResponse();
-        await page.waitForFunction(id => history.state?.['fate-birth-submission']?.reportId === id,fixture.id);
-        await page.reload({waitUntil:'commit'});
+        await page.waitForFunction(id => sessionStorage.getItem('test-reloaded-accepted-receipt') === id &&
+          window.fateBoot?.openingReportId === id,fixture.id);
         releaseEngine();
       } else {
         await page.reload({waitUntil:'domcontentloaded'});
@@ -184,7 +201,6 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
       }
       releaseResponse();
       await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
-      if (scenario !== 'refresh-with-accepted-history-receipt') await expect.poll(() => showedReport).toBe(true);
       assert.equal(jobs,1);
       assert.equal(posts.length,scenario === 'refresh-before-delivery' ? 2 : 1);
       assert.equal(new Set(posts).size,1);
@@ -198,32 +214,27 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','flutte
       }
       assert.ok(actions().every(event => event.source === 'example' && event.campaign === 'handoff'));
       assert.ok(actions().some(event => event.page === 'generating_preview' && event.action === 'view'));
-      if (scenario === 'flutter-recovers-first') {
-        const pixels = await page.evaluate(() => window.fbq.queue.filter(call => call[0] === 'track' && call[1] === 'PageView').length);
-        assert.equal(pixels,1,'one Meta PageView queued for this landing document');
-      }
       assert.deepEqual(errors,[]);
     } finally { releaseEngine(); releaseResponse(); await context.close(); }
   });
 }
 
 test('a new visitor fills the native form with Flutter held, then submits exactly once to the existing report flow', async () => {
-  const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true,reducedMotion:'no-preference'});
-  let release, finishReport;
+  const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'no-preference'});
+  let release, releasePost, releasePreview;
   const gate = new Promise(resolve => { release = resolve; });
-  const ready = new Promise(resolve => { finishReport = resolve; });
+  const postGate = new Promise(resolve => { releasePost = resolve; });
+  const previewGate = new Promise(resolve => { releasePreview = resolve; });
   try {
     const page = await context.newPage();
-    const errors = [], calls = [], directory = [], reads = [], media = [], visits = visitCollector();
+    const errors = [], calls = [], directory = [], reads = [], visits = visitCollector();
     let generated, submittedOwner, submittedVisit, rejectConsent = true;
     let finishCancelled;
     page.on('pageerror',error => errors.push(error.message));
     const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
-    const thaiCopy = JSON.parse(await readFile(new URL('../web-client/assets/copy/th.json',import.meta.url),'utf8'));
     await page.route('**/*',async route => {
       const address = new URL(route.request().url()), path = address.pathname;
       if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
-      if (/report-loading-(?:inline|web)\.mp4$|report-loading-animated\.webp$/.test(path)) media.push(path);
       if (path.endsWith('/main.dart.wasm') || path.endsWith('/main.dart.js')) await gate;
       if (!path.startsWith('/api/')) return route.continue();
       calls.push(route.request().method() + ' ' + path);
@@ -256,27 +267,21 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
         assert.ok(submittedOwner && route.request().headers()['x-report-key'] === submittedOwner);
         submittedVisit = landing_visit;
         generated = {...fixture,input};
+        await postGate;
         return respond({...generated,preview:null,chart:null,preview_state:'queued'});
       }
       if (path === '/api/life-reports/' + fixture.id) {
         assert.equal(route.request().headers()['x-report-key'],submittedOwner);
         reads.push(address.search);
-        if (reads.length === 1) return respond({...generated,preview:null,preview_state:'generating'});
-        if (reads.length === 2) return respond({...generated,preview:null,preview_state:'generating',
-          preview_generation_progress:{percent:37,
-            sections:['preview_summary','preview_strength','preview_decisions','preview_relationships']
-              .map(key => ({key,percent:37}))}});
-        await ready;
+        if (reads.length === 1) return respond({...generated,preview:null,chart:null,preview_state:'generating'});
+        await previewGate;
         return respond(generated);
       }
       return respond({recorded:true,accepted:true});
     });
     await page.goto(url + '?topic=career&utm_source=example',{waitUntil:'domcontentloaded'});
     const date = page.locator('#birth-date-trigger'), city = page.locator('#birth-city'), time = page.locator('#birth-time-trigger');
-    const cityToggle = page.locator('#birth-city-toggle');
     await expect(date).toBeVisible();
-    await expect(page.locator('#birth-question, #birth-custom')).toHaveCount(0);
-    assert.deepEqual(media,[]);
     await expect(page.locator('#fate-flutter')).toBeHidden();
     const language = page.locator('#birth-language');
     assert.equal(await language.locator('option').count(),9);
@@ -290,18 +295,8 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await selectBirthValue(page,'date','1995-08-17');
     await page.locator('#birth-unknown').check();
     await expect(time).toBeDisabled();
-    await cityToggle.tap();
-    await expect(cityToggle).toHaveAttribute('aria-expanded','true');
-    await expect(city).not.toBeFocused();
-    const firstCity = page.getByRole('option',{name:bangkok.nameThai,exact:false});
-    await expect(firstCity).toBeVisible();
-    await cityToggle.tap();
-    await expect(firstCity).toBeHidden();
-    await cityToggle.tap();
-    await firstCity.tap();
-    await expect(city).toHaveValue(bangkok.nameThai);
-    await expect(city).not.toBeFocused();
-    await expect(cityToggle).toHaveAttribute('aria-expanded','false');
+    await city.click();
+    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await language.selectOption('zh');
     await expect(date).toContainText('1995年8月17日');
     await expect(city).toHaveValue('');
@@ -322,58 +317,37 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await selectBirthValue(page,'time','09:30');
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    await page.locator('#birth-question').selectOption('custom');
+    await page.locator('#birth-custom').fill('My career question');
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-message')).toHaveText(/\S/);
     assert.equal(generated,undefined);
     rejectConsent = false;
     await page.locator('#birth-submit').click();
-    await expect(page.locator('#birth-generation')).toBeVisible();
-    await expect(page.locator('#birth-form')).toBeHidden();
-    await expect(page.locator('#birth-generation-title')).toHaveText(thaiCopy.generation.th.previewTitle);
-    const phoneViewport = page.viewportSize();
-    for (const viewport of [phoneViewport, {width:1624,height:805}]) {
-      await page.setViewportSize(viewport);
-      const {left,right} = await page.locator('.birth-generation-content').evaluate(content => {
-        const section = content.parentElement.getBoundingClientRect();
-        const bounds = content.getBoundingClientRect();
-        return {left:bounds.left - section.left,right:section.right - bounds.right};
-      });
-      assert.ok(Math.abs(left - right) <= 1, `Generation content is centered at ${viewport.width}px`);
-      assert.ok(Math.min(left,right) >= 14, `Generation content has side padding at ${viewport.width}px`);
-    }
-    await page.setViewportSize(phoneViewport);
-    const status = page.locator('#birth-generation-status');
-    const meter = page.locator('#birth-generation-progress');
-    await expect(meter).toHaveAttribute('aria-valuenow','0');
-    await expect(page.locator('#birth-generation-details')).toContainText('09:30');
-    await expect(meter).toContainText('✦');
-    const video = page.locator('#birth-generation-video');
-    await expect.poll(() => video.evaluate(el => el.currentTime)).toBeGreaterThan(0);
+    await expect(page.locator('#birth-generation')).toHaveCount(0);
+    await expect(page.locator('#birth-form')).toBeVisible();
+    await expect(page.locator('#birth-submit')).toBeDisabled();
     await page.locator('#birth-form').evaluate(form => form.requestSubmit());
+    releasePost();
     await page.waitForFunction(id => sessionStorage.getItem('active-preview') === id,fixture.id);
-    await expect(status).toHaveText(thaiCopy.generation.th.preview);
+    await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
+    await page.waitForFunction(id => window.fateBoot?.openingReportId === id,fixture.id);
+    await expect(page.locator('#fate-startup')).toBeHidden();
+    await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(await page.evaluate(() => performance.getEntriesByName('fate-app-ready').length),0);
     assert.equal(reads.length,0);
     release();
-    await expect(page.locator('#birth-generation-placements')).toBeVisible();
-    await expect(page.locator('#birth-generation-planets dt').first()).toBeVisible();
-    await expect(meter).toHaveAttribute('aria-valuenow','37');
-    await expect(page.locator('#birth-generation-reading')).toBeVisible();
-    await expect(status).toHaveText(thaiCopy.jy.th.interpretation.steps.reading.status);
-    await expect(page.locator('#birth-generation')).toBeVisible();
-    await expect(video).toHaveAttribute('data-playing','');
-    finishReport();
     await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
-    await expect(video).toHaveCount(0);
-    assert.ok(media.length && media.every(path => path.endsWith('/report-loading-inline.mp4')));
-    assert.equal(Object.hasOwn(generated.input,'user_question'),false);
-    assert.equal(Object.hasOwn(generated.input,'career_question'),false);
+    assert.equal(generated.input.user_question,'My career question');
     assert.equal(generated.input.report_kind,'fortune');
     assert.equal(generated.input.profile.location_id,bangkok.id);
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
     await expect.poll(() => reads.some(query => query.includes('wait_preview=true')),{timeout:15000}).toBe(true);
+    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible');
+    await expect(reportAnimation).toHaveCount(1,{timeout:10000});
+    releasePreview();
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
     const accepted = calls.indexOf('POST /api/landing/consents');
     assert.ok(accepted >= 0 && accepted < calls.indexOf('POST /api/life-reports'));
@@ -392,67 +366,191 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(actions.filter(e => e.action === 'generate').length,1);
     assert.equal(actions.filter(e => e.action === 'report_ready').length,1);
     assert.ok(actions.every(e => e.id === submittedVisit.id));
-    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|北京|09:30/);
+    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|My career question|北京|09:30/);
     assert.deepEqual(errors,[]);
-  } finally { release(); finishReport(); await context.close(); }
+  } finally { release(); releasePost(); releasePreview(); await context.close(); }
 });
 
-test('an interrupted startup keeps the edited form and a manual retry restores it', async () => {
-  const context = await browser.newContext({viewport:{width:360,height:640}});
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  let fail = true, finishCreate, created = 0;
-  const visits = visitCollector();
-  const server = new Promise(resolve => { finishCreate = resolve; });
+test('Instagram Android uses only the low-memory report animation', async () => {
+  const context = await browser.newContext({
+    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 Instagram 417.0.0.54.77 Android'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const generating = {...fixture,preview:null,chart:null,preview_state:'generating'};
+  const errors = [];
   try {
     const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
     await page.route('**/*',async route => {
-      const req = new URL(route.request().url());
-      if (req.origin !== new URL(url).origin && /^https?:$/.test(req.protocol)) return route.abort();
-      if (req.pathname === '/api/landing/visits') return visits.accept(route);
-      if (req.pathname === '/api/thai-locations') return route.fulfill({json:{items:[beijing],total:1}});
-      if (req.pathname === '/api/landing/config') return route.fulfill({json:{notice_version:'h5-data-use-3'}});
-      if (req.pathname === '/api/landing/consents') return route.fulfill({json:{accepted:true,notice_version:'h5-data-use-3'}});
-      if (req.pathname === '/api/life-reports') {
-        created++;
-        const {landing_visit,...input} = route.request().postDataJSON();
-        assert.equal(input.report_kind,'marriage');
-        assert.equal(input.profile.birth_time,null);
-        assert.equal(input.profile.location_id,beijing.id);
-        assert.equal(input.profile.language,'zh');
-        await server;
-        return route.fulfill({json:{id:'accepted-missing-fields',input}});
+      const address = new URL(route.request().url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      if (address.pathname === '/api/landing/visits') {
+        const events = route.request().postDataJSON()?.events || [];
+        return route.fulfill({json:{ok:true,accepted_sequences:events.map(event => event.sequence)}});
       }
-      if (req.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
-      if (fail && /\/main\.dart\.(wasm|js)$/.test(req.pathname)) { await gate; return route.abort(); }
-      return route.continue();
+      if (address.pathname === '/api/life-reports/' + fixture.id) return route.fulfill({json:generating});
+      return route.fulfill({json:{recorded:true}});
     });
-    await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
-    await selectBirthValue(page,'date','2001-02-03');
-    await page.locator('#birth-unknown').check();
-    release();
-    await expect(page.locator('#birth-retry')).toBeVisible({timeout:15000});
-    await expect(page.locator('#birth-date')).toHaveValue('2001-02-03');
-    fail = false;
-    await Promise.all([page.waitForNavigation(),page.locator('#birth-retry').click()]);
-    await expect(page.locator('#birth-date')).toHaveValue('2001-02-03');
-    await expect(page.locator('#birth-unknown')).toBeChecked();
-    await expect.poll(() => new Set([...visits.events.values()].filter(e => e.page === 'birth_form' && e.action === 'view').map(e => e.page_view_id)).size).toBe(2);
-    const restoredEvents = [...visits.events.values()].sort((a,b) => a.sequence - b.sequence);
-    const restoredId = restoredEvents.filter(e => e.action === 'view' && e.page === 'birth_form').at(-1).page_view_id;
-    assert.deepEqual(restoredEvents.filter(e => e.page_view_id === restoredId && e.kind === 'action' && e.action.startsWith('form_progress')).map(e => e.action),['form_progress_place']);
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('fate-birth-reload')),null);
-    await expect(page.locator('#fate-birth footer a')).toHaveCount(0);
-    await expect(page.locator('#birth-date')).toHaveValue('2001-02-03');
+    await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('.fate-generation-lite:visible')).toHaveCount(1,{timeout:30000});
+    await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
+    await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
+    assert.equal(await page.locator('.fate-generation-lite').evaluate(element => getComputedStyle(element).animationName),'fate-generation-lite');
+    assert.deepEqual(errors,[]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('desktop form warms Flutter and opens the sole report animation without a document reload', async () => {
+  const context = await browser.newContext({viewport:{width:1280,height:800}});
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [];
+  let reportDocuments = 0;
+  let releasePost;
+  const postGate = new Promise(resolve => { releasePost = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') reportDocuments++;
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return reply({ok:true,accepted_sequences:events.map(event => event.sequence)});
+      }
+      if (address.pathname === '/api/thai-locations') return reply({items:[bangkok],total:1});
+      if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/landing/consents') return reply({accepted:true,notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+        const {landing_visit,...input} = request.postDataJSON();
+        await postGate;
+        return reply({...fixture,input});
+      }
+      return reply({recorded:true});
+    });
+    await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await selectBirthValue(page,'date','1995-08-17');
+    await selectBirthValue(page,'time','09:30');
+    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
+    assert.equal(await page.evaluate(() => window.fateStartFlutter()),true);
     await page.locator('#birth-city').click();
-    await page.getByRole('option',{name:beijing.nameChinese,exact:false}).click();
+    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
+    const started = Date.now();
     await page.locator('#birth-submit').click();
-    await expect(page.locator('#birth-generation')).toBeVisible();
-    await expect.poll(() => created).toBe(1);
-    finishCreate();
-    await expect(page.locator('#birth-form')).toBeVisible();
-    await expect(page.locator('#birth-message')).toHaveText(/完整/);
-    assert.equal(await page.evaluate(() => sessionStorage.getItem('active-preview')),null);
-    assert.equal(created,1);
-  } finally { release(); finishCreate(); await context.close(); }
+    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
+    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
+    assert.ok(Date.now() - started < 3000,'warmed handoff should expose the report animation within 3 seconds');
+    releasePost();
+    await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
+    assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
+    assert.equal(reportDocuments,0);
+    await expect(page.locator('#birth-generation,.fate-startup-track')).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+  } finally {
+    releasePost();
+    await context.close();
+  }
+});
+
+test('Facebook Android prewarms Flutter and shows generation before the report request completes', async () => {
+  const context = await browser.newContext({
+    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [];
+  let reportDocuments = 0;
+  let releasePost;
+  const postGate = new Promise(resolve => { releasePost = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') reportDocuments++;
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return reply({ok:true,accepted_sequences:events.map(event => event.sequence)});
+      }
+      if (address.pathname === '/api/thai-locations') return reply({items:[bangkok],total:1});
+      if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/landing/consents') return reply({accepted:true,notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+        const {landing_visit,...input} = request.postDataJSON();
+        await postGate;
+        return reply({...fixture,input});
+      }
+      return reply({recorded:true});
+    });
+    await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'facebook');
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await selectBirthValue(page,'date','1995-08-17');
+    await selectBirthValue(page,'time','09:30');
+    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
+    await page.locator('#birth-city').click();
+    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
+    const started = Date.now();
+    await page.locator('#birth-submit').click();
+    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
+    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
+    assert.ok(Date.now() - started < 3000,'Facebook handoff should expose the report animation within 3 seconds');
+    await expect(page.locator('#fate-birth')).toBeHidden();
+    await expect(page.locator('#fate-flutter')).toBeVisible();
+    releasePost();
+    await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
+    assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
+    assert.equal(reportDocuments,0);
+    assert.deepEqual(errors,[]);
+  } finally {
+    releasePost();
+    await context.close();
+  }
+});
+
+test('desktop handoff removes both legacy loaders and always shows the sole report animation', async () => {
+  const context = await browser.newContext({viewport:{width:1280,height:800}});
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [];
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const address = new URL(route.request().url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      if (address.pathname === '/api/landing/visits') {
+        const events = route.request().postDataJSON()?.events || [];
+        return route.fulfill({json:{ok:true,accepted_sequences:events.map(event => event.sequence)}});
+      }
+      if (address.pathname === '/api/life-reports/' + fixture.id) return route.fulfill({json:fixture});
+      return route.fulfill({json:{recorded:true}});
+    });
+    await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th&from_form=1',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#birth-generation')).toHaveCount(0);
+    await expect(page.locator('#fate-startup')).toBeHidden();
+    await expect(page.locator('.fate-startup-track')).toHaveCount(0);
+    const reportAnimation = page.locator(
+      'video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible, .fate-generation-lite:visible'
+    );
+    await expect(reportAnimation).toHaveCount(1,{timeout:30000});
+    await page.waitForTimeout(300);
+    await expect(reportAnimation).toHaveCount(1);
+    await expect(reportAnimation).toHaveCount(0,{timeout:10000});
+    assert.deepEqual(errors,[]);
+  } finally {
+    await context.close();
+  }
 });

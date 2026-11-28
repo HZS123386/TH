@@ -6,16 +6,10 @@ import '../app/controller.dart';
 import '../app/languages.dart';
 import '../core/browser_port.dart';
 import '../core/models.dart';
-import '../core/repository.dart';
-import 'report_chart.dart';
+import 'generation_dialog.dart';
 
 class LandingPage extends StatefulWidget {
-  const LandingPage({
-    required this.loadReportPage,
-    this.topic = 'life',
-    super.key,
-  });
-  final Future<void> Function() loadReportPage;
+  const LandingPage({this.topic = 'life', super.key});
   final String topic;
 
   @override
@@ -25,13 +19,17 @@ class LandingPage extends StatefulWidget {
 class _LandingPageState extends State<LandingPage> {
   static const _stages = ['unspecified', 'considering', 'searching', 'offer'];
   BrowserPort? _browser;
-  CancelToken? _previewRequest;
+  final _generation = GenerationState();
+  late H5Controller _h5;
+  Json? _generationInput;
+  bool _showGeneration = false;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_browser != null) return;
     final h5 = H5Scope.of(context);
+    _h5 = h5;
     _browser = h5.browser;
     final saved = h5.browser.readSetting('active-preview', session: true) ?? '';
     if (!h5.browser.birthFormSubmitting &&
@@ -63,8 +61,25 @@ class _LandingPageState extends State<LandingPage> {
       return 'network';
     }
     if (!mounted) return '';
+    if (values['page'] == 'generating') {
+      final input = object(values['input']);
+      if (object(input['profile']).isEmpty) return 'badResult';
+      _generation.retry();
+      setState(() {
+        _generationInput = input;
+        _showGeneration = true;
+      });
+      // Keep the native form covering Flutter until this frame has painted the
+      // sole generation screen, so even a cold handoff cannot expose the body.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _showGeneration && h5.browser.birthFormSubmitting) {
+          h5.browser.setBirthFormVisible(false);
+        }
+      });
+      return '';
+    }
     if (values['page'] != 'report') return 'badResult';
-    LifeReport report;
+    final LifeReport report;
     try {
       report = LifeReport.parse(
         values['report'],
@@ -75,84 +90,49 @@ class _LandingPageState extends State<LandingPage> {
     }
     h5.warmReportFont();
     unawaited(h5.trackReport(report.id, 'submitted'));
-    // Load the page while its existing repository waits for the accepted report.
-    final library = widget.loadReportPage().then<void>(
-      (_) {},
-      onError: (Object _, StackTrace _) {},
-    );
-    if (!report.hasPreview && report.previewInProgress) {
-      final token = _previewRequest = CancelToken();
-      try {
-        report = await h5.repository.resumeGeneration(report, token, (
-          latest,
-          percent,
-          phase,
-        ) {
-          report = latest;
-          _showGenerationProgress(h5, latest, percent, phase);
-        }, full: false);
-      } on ApiFailure {
-        if (!mounted) return '';
-        h5.trackActivity('generating_preview', 'generation_failed');
-        // A terminal state can use the report page's existing retry controls.
-        if (report.previewInProgress) return 'network';
-      } finally {
-        _previewRequest = null;
-      }
-    } else if (report.hasPreview) {
-      _showGenerationProgress(h5, report, report.percent(false), 'preview');
-    }
-    if (!mounted) return '';
     if (report.hasPreview) {
-      await Future.wait([
-        h5.prepareText(jsonEncode(report.json), language: report.language),
-        library,
-      ]);
+      await h5.prepareText(jsonEncode(report.json), language: report.language);
       if (!mounted) return '';
+      if (_showGeneration) {
+        _generation.ready(report);
+        return '';
+      }
+      h5.stageGeneratedPreview(report);
+    } else if (_showGeneration) {
+      // Queued reports continue through ReportPage's polling dialog. Staging
+      // the accepted object avoids an extra read during the seamless handoff.
       h5.stageGeneratedPreview(report);
     }
+    // A queued acknowledgement may already be ready by the time Flutter opens it.
     context.go('/report.html?id=${report.id}&lang=${report.language}');
     return '';
   }
 
-  void _showGenerationProgress(
-    H5Controller h5,
-    LifeReport report,
-    double percent,
-    String phase,
-  ) {
-    final copy = h5.copy;
-    final placements = placementDetails(report);
-    final factors = reportFactors(report);
-    h5.browser.updateBirthGeneration({
-      'id': report.id,
-      'phase': phase,
-      'percent': percent,
-      'estimated': report.estimated,
-      'planetCount': placements.planetCount,
-      'houseCount': placements.houseCount,
-      'planets': [
-        for (final planet in placements.planets)
-          {'name': planetName(planet, copy), 'sign': planetSign(planet, copy)},
-      ],
-      'strengths': factors.strengths
-          .take(2)
-          .map((p) => text(p['title']))
-          .toList(),
-      'warnings': factors.warnings
-          .take(2)
-          .map((p) => text(p['title']))
-          .toList(),
-    });
-  }
-
   @override
   void dispose() {
-    _previewRequest?.cancel();
+    _generation.dispose();
     _browser?.detachBirthForm();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    if (!_showGeneration) return const SizedBox.shrink();
+    return GenerationDialog(
+      h5: _h5,
+      state: _generation,
+      full: false,
+      input: _generationInput,
+      showCancel: false,
+      embedded: true,
+      onCancel: () {},
+      onRetry: _generation.retry,
+      onComplete: (report) {
+        _h5.stageGeneratedPreview(report);
+        context.go(
+          '/report.html?id=${Uri.encodeComponent(report.id)}&lang=${report.language}&generation_presented=1',
+        );
+      },
+    );
+  }
 }
