@@ -19,7 +19,7 @@
 <script>
 (() => {
   if (navigator.globalPrivacyControl === true || navigator.doNotTrack === '1') return;
-  const pixelId = '1130430653088165';
+  const pixelId = '974287052135649';
   let initialized = false;
   let scriptLoad;
 
@@ -67,6 +67,7 @@
   }
 
   window.TarotPixel = {
+    id: pixelId,
     ready: loadPixel,
     submitReveal(eventId) {
       if (navigator.onLine === false || typeof window.fbq.callMethod !== 'function') return false;
@@ -89,12 +90,12 @@
 <!-- End Meta Pixel Code -->
 </head>
 <body class="campaign-v2 consultation-v3 ritual-v4 report-v5 value-v6 report-v8 report-v9 report-v12" data-view="home">
-<noscript><img src="https://www.facebook.com/tr?id=1130430653088165&amp;ev=PageView&amp;noscript=1"
+<noscript><img src="https://www.facebook.com/tr?id=974287052135649&amp;ev=PageView&amp;noscript=1"
   alt="" width="1" height="1" style="display:none" referrerpolicy="no-referrer"></noscript>
 <a class="sr-only skip-link" href="#app">跳至内容 / ข้ามไปเนื้อหา</a>
 <header class="site-header" id="site-header"></header>
 <main id="app" tabindex="-1"></main>
 <div id="modal-root"></div><div id="toast" role="status" aria-live="polite"></div>
-<script src="content.js"></script><script src="card-images.js?v=23.1"></script><script src="core.js"></script><script src="motion.js?v=23.7"></script><script src="line-handoff.js?v=3"></script><script src="ambience.js?v=23.17"></script><script src="analytics.js?v=3"></script><script src="app.js?v=23.20"></script>
+<script src="content.js"></script><script src="card-images.js?v=23.1"></script><script src="core.js"></script><script src="motion.js?v=23.7"></script><script src="line-handoff.js?v=3"></script><script src="ambience.js?v=23.17"></script><script src="analytics.js?v=4"></script><script src="app.js?v=23.20"></script>
 </body>
 </html>

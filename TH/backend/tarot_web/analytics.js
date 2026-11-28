@@ -22,11 +22,12 @@
   let suspended = false;
   let retryDelay = 1500;
 
-  const revealKey = '1130430653088165:TarotReveal';
+  const pixel = window.TarotPixel;
+  const revealKey = pixel && `${pixel.id}:TarotReveal`;
   const canResumeReveal = ['', '#home', '#draw'].includes(location.hash);
-  const revealSessionKey = 'fate-tarot-reveal-clicked';
+  const revealSessionKey = pixel && `fate-tarot-reveal-clicked:${pixel.id}`;
   let revealStarted = false;
-  try { revealStarted = sessionStorage.getItem(revealSessionKey) === '1'; } catch {}
+  try { revealStarted = Boolean(pixel && sessionStorage.getItem(revealSessionKey) === '1'); } catch {}
   let revealWork = Promise.resolve();
   let revealRetryTimer;
   let revealRetries = 0;
@@ -54,7 +55,7 @@
         }
         if (event?.submitted !== false) return;
         // The read and submit share a write transaction so a second tab sees the same state.
-        if (submit && window.TarotPixel.submitReveal(event.eventId)) {
+        if (submit && pixel.submitReveal(event.eventId)) {
           events.put({ ...event, submitted: true }, revealKey);
         } else {
           stillPending = true;
@@ -66,7 +67,6 @@
   }
 
   function retryReveal(create = false) {
-    const pixel = window.TarotPixel;
     if (!pixel || (!create && !canResumeReveal && !revealStarted)) return;
     if (create) {
       revealStarted = true;
