@@ -24,7 +24,7 @@ from backend.app.landing_features import VISIT_RETENTION_SECONDS, owner_for
 from backend.app.life_reports import LifeInput
 from backend.app.schemas import H5AppLoginInput, Input
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_PAGES
-from backend.app.tarot_receipts import TarotReceiptLookup
+from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 
 COOKIE = "fate_admin"
 ASSETS = Path(__file__).resolve().parent / "web"
@@ -580,20 +580,44 @@ class H5Admin:
             )
         return result
 
+    @staticmethod
+    def audit_tarot_receipt(db, actor, code, action, note, found=True):
+        db.execute(
+            """INSERT INTO admin_audit(id,report_id,created,actor,action,status,code,note)
+               VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (str(uuid4()), code if found else "", time.time(), actor, action,
+             "succeeded" if found else "failed", "" if found else "admin_tarot_receipt_not_found", note),
+        )
+
     def lookup_tarot_receipt(self, code, actor):
         with self.store.connect() as db:
             row = db.execute(
                 """
-                SELECT claim_code, report_id, question, topic, spread_id, language, cards, created_at
+                SELECT claim_code, report_id, question, topic, spread_id, language, cards, created_at, accepted_at, sent_at
                 FROM tarot_receipts WHERE claim_code=%s
                 """,
                 (code,),
             ).fetchone()
-            db.execute(
-                """INSERT INTO admin_audit(id,report_id,created,actor,action,status,note)
-                   VALUES(%s,%s,%s,%s,'tarot_receipt_lookup',%s,'查阅塔罗领取登记')""",
-                (str(uuid4()), code if row else "", time.time(), actor, "succeeded" if row else "failed"),
+            self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "查阅塔罗领取登记", found=row is not None)
+        return row
+
+    def update_tarot_receipt(self, body, actor):
+        with self.store.connect() as db:
+            row = db.execute(
+                "SELECT accepted_at, sent_at FROM tarot_receipts WHERE claim_code=%s FOR UPDATE", (body.code,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(404, "admin_tarot_receipt_not_found")
+            if body.action == "mark_sent" and row["accepted_at"] is None:
+                raise HTTPException(409, "admin_tarot_receipt_not_accepted")
+            field, note = (
+                ("accepted_at", "客服已在 LINE 收到塔罗编号")
+                if body.action == "accept" else ("sent_at", "客服已在 LINE 手工发送塔罗报告")
             )
+            if row[field] is None:
+                row[field] = max(time.time(), row["accepted_at"] or 0)
+                db.execute(f"UPDATE tarot_receipts SET {field}=%s WHERE claim_code=%s", (row[field], body.code))
+                self.audit_tarot_receipt(db, actor, body.code, f"tarot_receipt_{body.action}", note)
         return row
 
     def line_contact_report(self, report_id):
@@ -1016,6 +1040,10 @@ def admin_router(service):
         if result is None:
             raise HTTPException(404, "admin_tarot_receipt_not_found")
         return result
+
+    @router.post("/line-contacts/tarot-status")
+    def update_tarot_receipt(body: TarotReceiptAction, current=Depends(service.write_session)):
+        return service.update_tarot_receipt(body, current["username"])
 
     return router
 

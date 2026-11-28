@@ -39,7 +39,8 @@ from .thai_readings import ThaiReports, generate_reading
 from .life_reports import LifeReports, life_report_router
 from .landing_features import LandingFeatures, landing_router, owner_for
 from .tarot_analytics import ACTIVITY_PATH, VISITOR_HEADER, VISITOR_PATTERN, tarot_activity_router
-from .tarot_receipts import RECEIPT_PATH, tarot_receipt_router
+from .tarot_readings import TarotReadings, tarot_router
+from .tarot_receipts import tarot_receipt_router
 from .western_app import NOTICE as WESTERN_NOTICE, WesternApp, WesternProfileInput, western_router
 from .static_assets import LandingStaticFiles
 from h5_admin.service import H5Admin, admin_page_router, admin_router
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None):
     app.state.life_reports = life_reports
     app.include_router(life_report_router(life_reports))
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
+    app.include_router(tarot_router(TarotReadings(store, settings, model_slots)))
     app.include_router(tarot_receipt_router(store, require_https=settings.app_env == "production"))
     app.include_router(tarot_activity_router(store, require_https=settings.app_env == "production"))
     app.state.h5_admin = H5Admin(store, settings, life_reports)
@@ -235,8 +237,8 @@ def create_app(settings: Settings | None = None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Language"] = LOCALES[request_language(request)]
-        if (request.url.path in ("/api/auth/h5-code", RECEIPT_PATH)
-                or request.url.path.startswith("/api/app/h5-reports")
+        if (request.url.path == "/api/auth/h5-code"
+                or request.url.path.startswith(("/api/app/h5-reports", "/api/tarot/"))
                 or request.url.path.endswith("/app-login-code")):
             response.headers["Cache-Control"] = "no-store"
         if request.url.path == "/admin" or request.url.path.startswith(("/admin/", "/api/admin/")):

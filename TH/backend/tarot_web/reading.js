@@ -262,6 +262,32 @@
       synthesis:[spreadInsight,L(profile.signals)], cardReadings:rendered, deep,
     };
   }
+  async function requestOverview(report, language) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 58000);
+    try {
+      const status = await fetch('/api/tarot/status', {signal: controller.signal});
+      if (!status.ok || (await status.json()).enabled !== true) return null;
+      const result = await fetch('/api/tarot/readings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Accept-Language': language},
+        signal: controller.signal,
+        body: JSON.stringify({
+          question: report.question, spread_id: report.spreadId || 'relationship', topic: report.topic,
+          cards: report.cards.map(({id, reversed}) => ({id, reversed})), language,
+        }),
+      });
+      if (!result.ok) return null;
+      const overview = await result.json();
+      if (overview?.source !== 'roxy' || overview.language !== language || typeof overview.summary !== 'string') return null;
+      return overview.summary.trim().slice(0, 560) || null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   function formatText(report, language, full = false) {
     const t = (zh, th) => language === 'th' ? th : zh;
     const reading = build(report, language);
@@ -284,5 +310,5 @@
     return lines.join('\n');
   }
 
-  window.TarotReading = Object.freeze({build, formatText});
+  window.TarotReading = Object.freeze({build, formatText, requestOverview});
 })();

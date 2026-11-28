@@ -36,7 +36,7 @@ if (postgresContainer) {
   }
 }
 const apiPort = process.env.SABAI_API_PORT || '8000';
-const apiOnly = process.argv.includes('--api-only');
+const apiOnly = process.argv.includes('--api-only') || process.argv.includes('--tarot');
 const webPort = process.env.SABAI_WEB_PORT || process.env.FATE_APP_PORT || '5176';
 const previewArgs = process.argv.includes('--skip-build') ? ['--skip-build'] : [];
 const previewEnv = { ...process.env, FATE_API_UPSTREAM: `http://127.0.0.1:${apiPort}` };

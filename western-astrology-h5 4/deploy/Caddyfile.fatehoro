@@ -1,13 +1,28 @@
 # BEGIN FATE dedicated domain
 fatehoro.top {
     route {
-        # Keep the existing Flutter base path and preserve language query options.
-        redir / /thai-landing/?{query} 302
         redir /admin /admin/ 308
         @fate_admin path /admin/* /api/admin /api/admin/*
         reverse_proxy @fate_admin astro-life-report:8000
 
-        import astro_landing_routes
+        @tarotApi path /api/tarot/readings /api/tarot/status /api/tarot/receipts /api/tarot/activity /api/tarot/pixel/reveal
+        handle @tarotApi {
+            header Cache-Control "no-store"
+            reverse_proxy astro-life-report:8000
+        }
+
+        # Keep astrology and existing report links under their own landing path.
+        @fateAstrologyBackend path /thai-landing /thai-landing/* /api/* /health
+        handle @fateAstrologyBackend {
+            import astro_landing_routes
+        }
+
+        handle {
+            encode zstd gzip
+            @fateTarotRoot not path /tarot /tarot/*
+            rewrite @fateTarotRoot /tarot{path}
+            reverse_proxy astro-life-report:8000
+        }
     }
 }
 

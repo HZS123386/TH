@@ -424,6 +424,53 @@ def test_line_report_counts_filter_first_contact_and_group_current_status(admin)
     assert http.get(path, params={"contact_start": noon, "contact_end": noon}).status_code == 422
 
 
+def test_tarot_registration_persists_cards_and_support_delivery(postgres_url):
+    settings = Settings(database_url=postgres_url, report_support_username="support-test",
+                        report_support_password_hash=HASH)
+    app = create_app(settings)
+    receipt_path = "/api/tarot/receipts"
+    lookup = "/api/admin/line-contacts/tarot-lookup"
+    status = "/api/admin/line-contacts/tarot-status"
+    body = {
+        "request_key": uuid4().hex, "report_id": "MIRA-TEST-RECEIPT",
+        "question": "我应该怎样开启这次沟通？", "topic": "communication",
+        "spread_id": "relationship", "language": "zh",
+        "cards": [{"id": 21, "reversed": True}, {"id": 0, "reversed": False}, {"id": 8, "reversed": True}],
+    }
+    with TestClient(app) as http:
+        assert http.post(receipt_path, json={**body, "cards": body["cards"][:1]}).status_code == 422
+        registration = http.post(receipt_path, json=body)
+        assert registration.status_code == 200
+        assert registration.headers["Cache-Control"] == "no-store"
+        code = registration.json()["claim_code"]
+        assert len(code) == 6 and code[0] == "T" and code[1:].isdigit()
+        assert http.post(receipt_path, json=body).json() == registration.json()
+        assert http.post(receipt_path, json={**body, "language": "th"}).status_code == 409
+        assert http.post(lookup, json={"code": code}).status_code == 401
+
+        csrf = login(http, "support-test")
+        assert http.post(lookup, json={"code": code}).status_code == 403
+        found = http.post(lookup, headers=csrf, json={"code": code})
+        assert found.status_code == 200 and found.headers["Cache-Control"] == "no-store"
+        assert found.json()["question"] == body["question"]
+        assert found.json()["cards"] == body["cards"]
+        assert "request_hash" not in found.json()
+        assert found.json()["accepted_at"] is None and found.json()["sent_at"] is None
+        sent = {"code": code, "action": "mark_sent"}
+        assert http.post(status, headers=csrf, json=sent).status_code == 409
+        accepted = http.post(status, headers=csrf, json={"code": code, "action": "accept"}).json()
+        completed = http.post(status, headers=csrf, json=sent).json()
+        assert completed["sent_at"] >= completed["accepted_at"] == accepted["accepted_at"]
+        assert http.post(status, headers=csrf, json=sent).json() == completed
+
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) AS count FROM tarot_receipts").fetchone()["count"] == 1
+        audit = db.execute("SELECT action FROM admin_audit WHERE report_id=%s ORDER BY created", (code,)).fetchall()
+        assert [row["action"] for row in audit] == [
+            "tarot_receipt_lookup", "tarot_receipt_accept", "tarot_receipt_mark_sent",
+        ]
+
+
 def test_support_can_deliver_full_report_without_unlocking_h5(client):
     http, app, _, _ = client
     http.base_url = httpx.URL("https://testserver")

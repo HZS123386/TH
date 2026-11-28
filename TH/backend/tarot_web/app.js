@@ -112,7 +112,7 @@ function loadReportAssets() {
   const assets = ['report.css', 'value.css', 'report-story.css', 'report-classic.css'].map(href =>
     Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=23.16` })
   );
-  assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.15' }));
+  assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.17' }));
 
   // Preserve stylesheet order and reuse one request per resource.
   const loads = assets.map(asset => new Promise(resolve => {
@@ -143,7 +143,27 @@ function showReportLoading(epoch) {
   });
 }
 
-function readingOf(r){return window.TarotReading.build(r,lang)}
+function readingOf(r){
+ const reading=window.TarotReading.build(r,lang);
+ const overview=r.overviews?.[lang];
+ if(typeof overview==='string'&&overview)reading.overallIntro=overview;
+ return reading;
+}
+async function improveReportOverview(report,language){
+ try{
+  await loadReportAssets();
+  if(!reports.includes(report))return;
+  const overview=await window.TarotReading.requestOverview(report,language);
+  if(!overview||!reports.includes(report))return;
+  report.overviews={...report.overviews,[language]:overview};
+  save();
+  if(currentView==='report'&&activeReport===report&&lang===language){
+   const paragraph=$('.report-mira-note p');if(paragraph)paragraph.textContent=overview;
+  }
+ }catch{
+  // Local card meanings and the LINE panel remain available if the model cannot respond.
+ }
+}
 function deepContent(r){return readingOf(r).deep}
 function reportPlan(r, reading) {
  const steps=reading.deep.plan.map((step,i)=>`<label><input type="checkbox" data-plan="${i}" ${r.plan?.[i]?'checked':''}><span><strong>${esc(step.title)}</strong><small>${esc(step.text)}</small></span></label>`).join('');
@@ -319,7 +339,7 @@ function resumeDrawFirst() {
   go(draft.selected.length === countOf(draft) ? 'reflection' : 'draw');
 }
 function reflectionPage(){return `<div class="flow-shell reflection-shell">${flowNav(2)}<div class="flow-heading"><p class="eyebrow">YOUR CARDS, YOUR STORY</p><h1>${t('牌已选好，<br>说说你的心事','เลือกไพ่แล้ว<br>เล่าเรื่องในใจของคุณ')}</h1><p>${t('刚才抽牌的时候，你心里想的是谁，或是哪件感情里的事？','ตอนเลือกไพ่ คุณนึกถึงใคร หรือเรื่องไหนในความรัก?')}</p></div><div class="reflection-cards" aria-label="${t('已保留的三张牌','เก็บไพ่สามใบที่คุณเลือกไว้แล้ว')}">${draft.selected.map((_,i)=>`<div class="reflection-card">${cardBack()}<small>${position(i,draft)}</small></div>`).join('')}</div><p class="reflection-kept">${icon('check')}${t('保留你刚选的三张牌，补充后直接解读。','เก็บไพ่สามใบเดิมไว้ เล่าเรื่องแล้วอ่านคำแนะนำได้เลย')}</p><form id="question-form" novalidate><label class="field-label" for="question-text">${t('你心里想问的是什么？','เรื่องที่อยู่ในใจคุณคืออะไร?')}<textarea id="question-text" required maxlength="180" rows="3" aria-describedby="question-error reflection-explanation" placeholder="${t('比如：我们分开一段时间了，我还想复合，该怎么面对这段感情？','เช่น เราเลิกกันมาสักพักแล้ว ฉันยังอยากกลับไปคบ ควรจัดการความรู้สึกนี้อย่างไร?')}">${esc(draft.question)}</textarea></label><div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${draft.question.length}/180</span></div><div id="clarification-root">${clarificationMarkup()}</div><div class="reflection-examples"><p>${t('也可以从一个问题开始','หรือเริ่มจากคำถามเหล่านี้')}</p>${studioPrompts[0].map(x=>`<button type="button" data-action="reflection-example" data-value="${esc(L(x))}">${esc(L(x))}</button>`).join('')}</div><button type="submit" class="primary full">${t('查看我的解读','ดูคำอ่านของฉัน')}</button><p class="payment-note" id="reflection-explanation">${t('补充心事和基础解读免费，完整报告通过 LINE 领取。','เล่าเรื่องและอ่านเบื้องต้นฟรี รับฉบับเต็มทาง LINE')}</p></form></div>`}
-function finishReport(){if(!draft||!draft.question.trim()||draft.selected.length!==countOf(draft))return;const r=Core.makeReport(draft.topic,draft.question,draft.selected.map(i=>draft.deck[i]),draft.spreadId);r.entryMode=draft.entryMode||'question-first';freshReportId=r.id;reports.unshift(r);reports=reports.slice(0,12);draft=null;save();track('free_report_generated');go('report',r.id)}
+function finishReport(){if(!draft||!draft.question.trim()||draft.selected.length!==countOf(draft))return;const r=Core.makeReport(draft.topic,draft.question,draft.selected.map(i=>draft.deck[i]),draft.spreadId);r.entryMode=draft.entryMode||'question-first';freshReportId=r.id;reports.unshift(r);reports=reports.slice(0,12);draft=null;save();track('free_report_generated');go('report',r.id);void improveReportOverview(r,lang)}
 function matchQuestion(){const input=$('#question-text'),text=input.value.trim().slice(0,180);questionDraft=text;if(!text){$('#question-error').textContent=t('先告诉我，你想咨询什么？','บอกฉันก่อนว่าคุณอยากปรึกษาเรื่องอะไร');input.setAttribute('aria-invalid','true');input.focus();return}pendingClarification=Core.clarifyQuestion(text);if(pendingClarification){$('#question-error').textContent='';input.removeAttribute('aria-invalid');$('#clarification-root').innerHTML=clarificationMarkup();$('.clarification-card').focus({preventScroll:true});$('.clarification-card').scrollIntoView({behavior:'smooth',block:'nearest'});track('clarification_shown');return}prepareDraw(text)}
 function prepareDraw(text){clearClarification();questionDraft=text;selectedTopic=topicForQuestion(text);if(currentView==='reflection'&&draft?.entryMode==='cards-first'){if(draft.selected.length!==countOf(draft))return go('draw');draft.question=text;draft.topic=selectedTopic;save();track('draw_first_question_confirmed');return finishReport()}if(draft?.entryMode!=='cards-first'&&draft?.question===text){track('draw_resumed');return go('draw')}const match=Core.matchSpread(text);draft={entryMode:'question-first',topic:selectedTopic,question:text,spreadId:match.spreadId,matchReason:match.reason,deck:Core.shuffle(),selected:[]};drawNeedsShuffle=true;save();track('question_confirmed');track('spread_matched');go('draw')}
 function chooseClarification(index){const option=pendingClarification?.options[index];if(!option)return;track('question_clarified');prepareDraw(L(option.question))}
@@ -334,12 +354,14 @@ async function ensureLineReceipt(r){
  if(LINE.receiptCode(r)||lineReceiptStates.has(r))return;
  lineReceiptStates.set(r,'loading');
  try{
-  if(!/^[a-f0-9]{32}$/.test(r.lineReceipt?.requestKey||'')){
-   // Persist the key before the request so a lost response can be retried.
-   r.lineReceipt={...r.lineReceipt,requestKey:LINE.newRequestKey()};
+  const key=r.lineReceipt?.requestKey;
+  const hasKey=/^[a-f0-9]{32}$/.test(key||'');
+  if(!hasKey||!r.lineReceipt.requestLanguage||!r.lineReceipt.requestQuestion){
+   // Keep the registration identical when a response is lost or the language changes.
+   r.lineReceipt={...r.lineReceipt,requestKey:hasKey?key:LINE.newRequestKey(),requestLanguage:lang,requestQuestion:questionOf(r)};
    save();
   }
-  const code=await LINE.register({...r,question:questionOf(r)},lang);
+  const code=await LINE.register({...r,question:r.lineReceipt.requestQuestion},r.lineReceipt.requestLanguage);
   r.lineReceipt={...r.lineReceipt,claimCode:code};
   save();
   lineReceiptStates.delete(r);

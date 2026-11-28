@@ -5,39 +5,27 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from psycopg.types.json import Jsonb
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field
 
 from .schemas import Input
 from .storage import Storage
+from .tarot_readings import TarotRequest
 
 RECEIPT_PATH = "/api/tarot/receipts"
-SPREAD_COUNTS = {"single": 1, "relationship": 3, "decision": 5}
-CLAIM_PATTERN = r"^T[1-9][0-9]{4}$"
+CLAIM_PATTERN = r"^(?:T[1-9][0-9]{4}|T-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))$"
 
 
-class TarotCard(Input):
-    id: int = Field(strict=True, ge=0, le=21)
-    reversed: StrictBool
-
-
-class TarotReceiptInput(Input):
+class TarotReceiptInput(TarotRequest):
     request_key: str = Field(pattern=r"^[a-f0-9]{32}$")
     report_id: str = Field(max_length=48, pattern=r"^MIRA-[A-Z0-9-]+$")
-    question: str = Field(min_length=1, max_length=180, pattern=r"^[^\x00]+$")
-    topic: Literal["work", "connection", "communication", "decision", "single", "general"]
-    spread_id: Literal["single", "relationship", "decision"]
-    language: Literal["zh", "th"]
-    cards: list[TarotCard] = Field(min_length=1, max_length=5)
-
-    @model_validator(mode="after")
-    def validate_spread(self):
-        if len(self.cards) != SPREAD_COUNTS[self.spread_id] or len({card.id for card in self.cards}) != len(self.cards):
-            raise ValueError("Cards must be distinct and match the selected spread.")
-        return self
 
 
 class TarotReceiptLookup(Input):
     code: str = Field(pattern=CLAIM_PATTERN)
+
+
+class TarotReceiptAction(TarotReceiptLookup):
+    action: Literal["accept", "mark_sent"]
 
 
 def tarot_receipt_router(store: Storage, *, require_https: bool):
@@ -53,7 +41,8 @@ def tarot_receipt_router(store: Storage, *, require_https: bool):
             raise HTTPException(403, "tarot_origin_rejected")
 
         request_hash = store.hash(body.request_key)
-        cards = Jsonb([card.model_dump() for card in body.cards])
+        saved = body.model_dump(exclude={"request_key"})
+        cards = Jsonb(saved["cards"])
         with store.connect() as db:
             # Retries keep their existing code, and a code collision draws a different number.
             for _ in range(10):
@@ -68,8 +57,11 @@ def tarot_receipt_router(store: Storage, *, require_https: bool):
                 ).fetchone()
                 if row is None:
                     row = db.execute(
-                        "SELECT claim_code FROM tarot_receipts WHERE request_hash=%s", (request_hash,),
+                        """SELECT claim_code, report_id, question, topic, spread_id, language, cards
+                           FROM tarot_receipts WHERE request_hash=%s""", (request_hash,),
                     ).fetchone()
+                    if row is not None and any(row[field] != value for field, value in saved.items()):
+                        raise HTTPException(409, "tarot_receipt_conflict")
                 if row is not None:
                     return {"claim_code": row["claim_code"]}
         raise HTTPException(503, "busy")

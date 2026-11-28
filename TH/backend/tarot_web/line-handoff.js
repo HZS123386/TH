@@ -1,7 +1,7 @@
 (function(root){
   'use strict';
   const addFriendUrl='https://line.me/R/ti/p/TrGGcMWmuV';
-  const claimPattern=/^T[1-9][0-9]{4}$/;
+  const claimPattern=/^(?:T[1-9][0-9]{4}|T-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))$/;
 
   function receiptCode(report){
     const code=report.lineReceipt?.claimCode;
