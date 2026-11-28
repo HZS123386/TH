@@ -41,29 +41,72 @@
     });
   }
 
-  function updateReveal(db, { create = false, submit = false } = {}) {
+  function updateReveal(db, { create = false, outcome } = {}) {
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('events', 'readwrite');
       const events = transaction.objectStore('events');
       const request = events.get(revealKey);
-      let stillPending = false;
+      let pendingEvent = null;
       request.onsuccess = () => {
         let event = request.result;
         if (event === undefined && create) {
-          event = { eventId: id(), submitted: false };
+          event = {
+            eventId: id(),
+            eventTime: Math.floor(Date.now() / 1000),
+            sourcePath: location.pathname === '/' ? '/' : '/tarot/',
+            submitted: false,
+          };
           events.add(event, revealKey);
         }
-        if (event?.submitted !== false) return;
-        // The read and submit share a write transaction so a second tab sees the same state.
-        if (submit && pixel.submitReveal(event.eventId)) {
-          events.put({ ...event, submitted: true }, revealKey);
+        if (event?.submitted !== false || event.expired) return;
+        if (outcome) {
+          events.put({ ...event, [outcome]: true }, revealKey);
         } else {
-          stillPending = true;
+          pendingEvent = event;
         }
       };
-      transaction.oncomplete = () => resolve(stillPending);
+      transaction.oncomplete = () => resolve(pendingEvent);
       transaction.onabort = () => reject(transaction.error);
     });
+  }
+
+  async function sendReveal(event) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    try {
+      const response = await fetch('/api/tarot/pixel/reveal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          pixel_id: pixel.id,
+          event_id: event.eventId,
+          event_time: event.eventTime,
+          source_path: event.sourcePath ?? '/tarot/',
+        }),
+        keepalive: true,
+        signal: controller.signal,
+      });
+      if (response.status === 204) return 'submitted';
+      if (response.status === 410) return 'expired';
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async function flushReveal(create) {
+    const db = await openRevealStore();
+    try {
+      const event = await updateReveal(db, { create: create || revealStarted });
+      if (!event) return false;
+      if (navigator.onLine === false) return true;
+      void pixel.retryPageView?.();
+      const outcome = await sendReveal(event);
+      if (!outcome) return true;
+      await updateReveal(db, { outcome });
+      return false;
+    } finally {
+      db.close();
+    }
   }
 
   function retryReveal(create = false) {
@@ -74,26 +117,17 @@
     }
     clearTimeout(revealRetryTimer);
     revealRetryTimer = undefined;
-    revealWork = revealWork.then(async () => {
-      const db = await openRevealStore();
-      try {
-        let stillPending = await updateReveal(db, { create: revealStarted });
-        if (stillPending && navigator.onLine !== false && await pixel.ready()) {
-          stillPending = await updateReveal(db, { submit: true });
-        }
-        if (!stillPending) {
-          revealStarted = false;
-          try { sessionStorage.removeItem(revealSessionKey); } catch {}
-        } else if (navigator.onLine !== false && !suspended && document.visibilityState === 'visible' &&
-                   revealRetryTimer === undefined && revealRetries < 3) {
-          const delay = 3000 * 2 ** revealRetries;
-          revealRetries++;
-          revealRetryTimer = setTimeout(() => retryReveal(), delay);
-        }
-      } finally {
-        db.close();
+    revealWork = revealWork.then(() => flushReveal(create)).catch(() => true).then(stillPending => {
+      if (!stillPending) {
+        revealStarted = false;
+        try { sessionStorage.removeItem(revealSessionKey); } catch {}
+      } else if (navigator.onLine !== false && !suspended && document.visibilityState === 'visible' &&
+                 revealRetryTimer === undefined && revealRetries < 3) {
+        const delay = 3000 * 2 ** revealRetries;
+        revealRetries++;
+        revealRetryTimer = setTimeout(() => retryReveal(), delay);
       }
-    }).catch(() => {});
+    });
   }
 
   function schedule(delay = 400) {
@@ -176,6 +210,7 @@
     if (document.visibilityState === 'visible') {
       syncView();
       schedule();
+      retryReveal();
     } else {
       leave();
     }

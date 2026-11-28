@@ -105,6 +105,7 @@ function drawPage(){const count=countOf(draft),remaining=count-draft.selected.le
 function spread(r,reading){return `<div class="report-spread" data-count="${r.cards.length}">${r.cards.map((c,i)=>`<article class="report-card"><span class="position-label">0${i+1} / ${esc(reading.cardReadings[i].position)}</span><div class="card-flip"><div class="flip-inner"><div class="flip-front">${cardFace(c,true)}</div><div class="flip-back" aria-hidden="true">${cardBack()}</div></div></div><span class="card-orientation">${c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง')}</span></article>`).join('')}</div>`}
 let reportAssetsPromise = null;
 let reportAssetsReady = false;
+const overviewStates = new WeakMap();
 
 function loadReportAssets() {
   if (reportAssetsPromise) return reportAssetsPromise;
@@ -112,7 +113,7 @@ function loadReportAssets() {
   const assets = ['report.css', 'value.css', 'report-story.css', 'report-classic.css'].map(href =>
     Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=23.16` })
   );
-  assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.17' }));
+  assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.18' }));
 
   // Preserve stylesheet order and reuse one request per resource.
   const loads = assets.map(asset => new Promise(resolve => {
@@ -149,20 +150,38 @@ function readingOf(r){
  if(typeof overview==='string'&&overview)reading.overallIntro=overview;
  return reading;
 }
-async function improveReportOverview(report,language){
+function reportOverviewFeedback(report,language){
+ const state=overviewStates.get(report)?.[language];
+ if(state==='loading')return `<p class="fine-print">${t('正在生成个性化总览…','กำลังสร้างสรุปเฉพาะคำถามของคุณ…')}</p>`;
+ if(state==='failed')return `<p class="fine-print">${t('个性化总览暂时无法生成。','ยังสร้างสรุปเฉพาะคำถามไม่ได้ในขณะนี้')}</p>
+  <button type="button" class="text-button" data-action="retry-report-overview">${t('重试生成总览','ลองสร้างสรุปอีกครั้ง')}</button>`;
+ return '';
+}
+function updateReportOverview(report,language){
+ if(currentView!=='report'||activeReport!==report||lang!==language)return;
+ const overview=report.overviews?.[language], text=$('#report-overview-text'), status=$('#report-overview-status');
+ if(text&&overview)text.textContent=overview;
+ if(status)status.innerHTML=reportOverviewFeedback(report,language);
+}
+async function improveReportOverview(report,language,retry=false){
+ if(!report||report.overviews?.[language])return;
+ const states=overviewStates.get(report)||{};
+ const state=states[language];
+ if(state&&!(state==='failed'&&retry))return;
+ states[language]='loading';
+ overviewStates.set(report,states);
+ updateReportOverview(report,language);
  try{
-  await loadReportAssets();
-  if(!reports.includes(report))return;
-  const overview=await window.TarotReading.requestOverview(report,language);
-  if(!overview||!reports.includes(report))return;
-  report.overviews={...report.overviews,[language]:overview};
-  save();
-  if(currentView==='report'&&activeReport===report&&lang===language){
-   const paragraph=$('.report-mira-note p');if(paragraph)paragraph.textContent=overview;
+  const overview=await window.TarotReading.requestOverview({...report,question:questionOf(report)},language);
+  if(overview&&reports.includes(report)){
+   report.overviews={...report.overviews,[language]:overview};
+   save();
   }
+  states[language]='finished';
  }catch{
-  // Local card meanings and the LINE panel remain available if the model cannot respond.
+  states[language]='failed';
  }
+ updateReportOverview(report,language);
 }
 function deepContent(r){return readingOf(r).deep}
 function reportPlan(r, reading) {
@@ -246,10 +265,10 @@ async function copyLineMessage(){
  }
 }
 function markLineOpened(){const r=activeReport;if(!r)return;r.lineReceipt={...r.lineReceipt,openedAt:Date.now()};save();track('line_open_clicked')}
-function reportPage(r){const reading=readingOf(r);return `<div class="report-shell report-v5-shell report-story-shell ${r.unlocked?'is-unlocked':''}">${flowNav(4)}<section class="report-cover"><small class="eyebrow">${r.unlocked?t('MIRA · 你的完整塔罗解读','MIRA · คำอ่านไพ่ฉบับเต็มของคุณ'):t('MIRA · 你的塔罗报告','MIRA · คำอ่านไพ่ของคุณ')}</small><h1>${esc(questionOf(r))}</h1><p class="reading-meta">${esc(L(spreadOf(r).name))} · ${new Date(r.created).toLocaleDateString(lang==='th'?'th-TH-u-ca-gregory':'zh-CN')}</p><div class="report-mira-note"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><strong>${t('关于这件心事，米拉想对你说','เรื่องที่ค้างใจนี้ มิราอยากบอกคุณว่า')}</strong><p>${esc(reading.overallIntro)}</p></div></div><div class="report-spread-stage">${spread(r,reading)}</div><p class="report-cover-caption">${t('你亲手选出的牌 · 正逆位已保留','ไพ่ที่คุณเลือกเอง · คงตำแหน่งตั้งตรงและกลับหัว')}</p></section>${reportChapters(r,reading)}${r.unlocked?'':reportLinePanel(r)}</div>`}
+function reportPage(r){const reading=readingOf(r);return `<div class="report-shell report-v5-shell report-story-shell ${r.unlocked?'is-unlocked':''}">${flowNav(4)}<section class="report-cover"><small class="eyebrow">${r.unlocked?t('MIRA · 你的完整塔罗解读','MIRA · คำอ่านไพ่ฉบับเต็มของคุณ'):t('MIRA · 你的塔罗报告','MIRA · คำอ่านไพ่ของคุณ')}</small><h1>${esc(questionOf(r))}</h1><p class="reading-meta">${esc(L(spreadOf(r).name))} · ${new Date(r.created).toLocaleDateString(lang==='th'?'th-TH-u-ca-gregory':'zh-CN')}</p><div class="report-mira-note"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><strong>${t('关于这件心事，米拉想对你说','เรื่องที่ค้างใจนี้ มิราอยากบอกคุณว่า')}</strong><p id="report-overview-text">${esc(reading.overallIntro)}</p><div id="report-overview-status" aria-live="polite">${reportOverviewFeedback(r,lang)}</div></div></div><div class="report-spread-stage">${spread(r,reading)}</div><p class="report-cover-caption">${t('你亲手选出的牌 · 正逆位已保留','ไพ่ที่คุณเลือกเอง · คงตำแหน่งตั้งตรงและกลับหัว')}</p></section>${reportChapters(r,reading)}${r.unlocked?'':reportLinePanel(r)}</div>`}
 
 function chatPage(r){const messages=Array.isArray(r.messages)?r.messages:[];return `<div class="chat-shell">${backButton('report')}<div class="chat-heading"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><span class="eyebrow">MIRA / ${t('塔罗陪伴','เพื่อนคุยผ่านไพ่ทาโรต์')}</span><h1>${t('想说的话，慢慢说。','ค่อย ๆ เล่าได้เลย')}</h1><small>${t('APP 承接体验 · 本地示例对话','ทดลองคุยต่อในแอป · บทสนทนาตัวอย่างในเครื่อง')}</small></div></div><button class="chat-context" data-action="back" data-value="report">${icon('book')}<span><small>${t('带着原牌阵，继续聊','คุยต่อจากไพ่ชุดเดิม')}</small><strong>${esc(questionOf(r))}</strong></span>${icon('arrow')}</button><div class="chat-messages" role="log" aria-live="polite"><div class="message assistant"><p>${t('我是米拉。你这次抽到的是：','ฉันมิรา ไพ่ที่คุณเลือกครั้งนี้คือ ')}${r.cards.map(c=>esc(L(cardAt(c).name))+' · '+(c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง'))).join(' / ')}。<br>${t('关于这件心事，哪一点最让你在意？我们从那里慢慢聊。','เรื่องนี้ มีจุดไหนที่คุณใส่ใจที่สุด? เราค่อย ๆ เริ่มตรงนั้นกัน')}</p></div>${messages.map(m=>`<div class="message ${m.who==='user'?'user':'assistant'}"><p>${esc(m.text)}</p></div>`).join('')}</div><div class="chat-prompts">${[t('我该怎么开口？','ฉันควรเริ่มพูดอย่างไร?'),t('这张牌怎么理解？','ควรมองไพ่ใบนี้อย่างไร?'),t('下一步可以做什么？','ลองทำอะไรต่อได้บ้าง?')].map(p=>`<button data-action="prompt" data-value="${esc(p)}">${p}</button>`).join('')}</div><form id="chat-form" class="chat-composer"><label class="sr-only" for="chat-input">${t('给米拉的消息','ข้อความถึงมิรา')}</label><input id="chat-input" maxlength="400" autocomplete="off" placeholder="${t('说说你的感受…','เล่าความรู้สึกของคุณ…')}"><button type="submit" aria-label="${t('发送','ส่ง')}">${icon('send')}</button></form><div class="chat-voice-button"><button class="text-button" data-action="voice-input">${icon('mic')}${t('语音输入','พูดแทนพิมพ์')}</button><button class="text-button" data-action="listen">${icon('volume')}${t('听米拉的回复','ฟังคำตอบของมิรา')}</button></div><p class="fine-print">${t('语音由浏览器提供，需允许麦克风；不支持时可继续文字聊天。','เสียงใช้ความสามารถของเบราว์เซอร์และต้องอนุญาตไมโครโฟน หากไม่รองรับ สามารถพิมพ์คุยต่อได้')}</p></div>`}
-function render(){const previousView=currentView;motionEpoch++;window.TarotMotion?.cancel();motionBusy=false;header();const [view,rawId]=location.hash.slice(1).split('/');let id='';try{id=decodeURIComponent(rawId||'')}catch{}currentView=['question','spread','draw','reflection','report','chat'].includes(view)?view:'home';if(currentView==='spread'){currentView='draw';const url=new URL(location.href);url.hash='draw';history.replaceState(null,'',url)}activeReport=reports.find(r=>r.id===id)||null;if(['draw','reflection'].includes(currentView)&&!draft){currentView='home'}if(currentView==='reflection'&&(draft.entryMode!=='cards-first'||draft.selected.length!==countOf(draft))){currentView='draw'}if(['report','chat'].includes(currentView)&&!activeReport){currentView='home';toast(t('未找到这份本机报告，可以从右上角查看已保存的报告。','ไม่พบคำอ่านนี้ในเครื่อง ลองดูคำอ่านที่บันทึกไว้จากมุมขวาบน'))}document.body.dataset.view=currentView;
+function render(){const previousView=currentView, previousReport=activeReport;motionEpoch++;window.TarotMotion?.cancel();motionBusy=false;header();const [view,rawId]=location.hash.slice(1).split('/');let id='';try{id=decodeURIComponent(rawId||'')}catch{}currentView=['question','spread','draw','reflection','report','chat'].includes(view)?view:'home';if(currentView==='spread'){currentView='draw';const url=new URL(location.href);url.hash='draw';history.replaceState(null,'',url)}activeReport=reports.find(r=>r.id===id)||null;if(['draw','reflection'].includes(currentView)&&!draft){currentView='home'}if(currentView==='reflection'&&(draft.entryMode!=='cards-first'||draft.selected.length!==countOf(draft))){currentView='draw'}if(['report','chat'].includes(currentView)&&!activeReport){currentView='home';toast(t('未找到这份本机报告，可以从右上角查看已保存的报告。','ไม่พบคำอ่านนี้ในเครื่อง ลองดูคำอ่านที่บันทึกไว้จากมุมขวาบน'))}document.body.dataset.view=currentView;
  if (['report', 'chat'].includes(currentView) && !reportAssetsReady) {
    showReportLoading(motionEpoch);
    analytics?.page('report_loading',activeReport.id);
@@ -257,7 +276,10 @@ function render(){const previousView=currentView;motionEpoch++;window.TarotMotio
  }
  $('#app').innerHTML=currentView==='home'?home():currentView==='question'?questionPage():currentView==='draw'?drawPage():currentView==='reflection'?reflectionPage():currentView==='report'?reportPage(activeReport):chatPage(activeReport);
  analytics?.page(currentView==='question'?'home':currentView, ['report','chat'].includes(currentView)?activeReport.id:undefined);
- if(currentView==='report'&&!activeReport.unlocked)void ensureLineReceipt(activeReport);
+ if(currentView==='report'){
+  if(!activeReport.unlocked)void ensureLineReceipt(activeReport);
+  void improveReportOverview(activeReport,lang,previousView!=='report'||previousReport!==activeReport);
+ }
  $('#app').id='app';if(currentView==='home')updateSticky();if(storageFailed)toast(t('浏览器暂时无法保存，请导出报告留存。','เบราว์เซอร์บันทึกไม่ได้ในขณะนี้ โปรดดาวน์โหลดคำอ่านไว้'));if(currentView==='chat')$('.chat-messages').scrollTop=$('.chat-messages').scrollHeight;if(currentView==='draw'&&(drawNeedsShuffle||previousView!=='draw')&&!draft.selected.length){drawNeedsShuffle=false;runShuffleMotion()}if(currentView==='report'&&freshReportId===activeReport.id){freshReportId=null;window.TarotMotion?.reveal($('.report-spread'))}}
 function setDrawBusy(value){motionBusy=value;const grid=$('.deck-grid');if(!grid)return;grid.setAttribute('aria-busy',String(value));grid.classList.toggle('is-busy',value);grid.querySelectorAll('.deck-card').forEach(b=>b.disabled=value||draft.selected.includes(Number(b.dataset.value))||draft.selected.length===countOf(draft));document.querySelectorAll('.slot-remove,[data-action="shuffle"],[data-action="spread-choice"]').forEach(b=>b.disabled=value);const revealButton=$('[data-action="reveal"]');if(revealButton)revealButton.disabled=value||draft.selected.length!==countOf(draft)}
 function runShuffleMotion(){if(!window.TarotMotion||!motionEnabled)return;const epoch=motionEpoch;setDrawBusy(true);$('.draw-motion-status').textContent=draft?.entryMode==='cards-first'?t('轻轻洗牌，想着你在意的那个人或那件事…','กำลังสับไพ่ นึกถึงคนหรือเรื่องความรักที่คุณใส่ใจ…'):t('轻轻洗牌，想着你刚才的问题…','กำลังสับไพ่ ค่อย ๆ นึกถึงคำถามของคุณ…');window.TarotMotion.shuffle($('.deck-grid')).catch(()=>{}).then(()=>{if(epoch!==motionEpoch||currentView!=='draw')return;setDrawBusy(false);$('.draw-motion-status').textContent=t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')})}
@@ -339,7 +361,7 @@ function resumeDrawFirst() {
   go(draft.selected.length === countOf(draft) ? 'reflection' : 'draw');
 }
 function reflectionPage(){return `<div class="flow-shell reflection-shell">${flowNav(2)}<div class="flow-heading"><p class="eyebrow">YOUR CARDS, YOUR STORY</p><h1>${t('牌已选好，<br>说说你的心事','เลือกไพ่แล้ว<br>เล่าเรื่องในใจของคุณ')}</h1><p>${t('刚才抽牌的时候，你心里想的是谁，或是哪件感情里的事？','ตอนเลือกไพ่ คุณนึกถึงใคร หรือเรื่องไหนในความรัก?')}</p></div><div class="reflection-cards" aria-label="${t('已保留的三张牌','เก็บไพ่สามใบที่คุณเลือกไว้แล้ว')}">${draft.selected.map((_,i)=>`<div class="reflection-card">${cardBack()}<small>${position(i,draft)}</small></div>`).join('')}</div><p class="reflection-kept">${icon('check')}${t('保留你刚选的三张牌，补充后直接解读。','เก็บไพ่สามใบเดิมไว้ เล่าเรื่องแล้วอ่านคำแนะนำได้เลย')}</p><form id="question-form" novalidate><label class="field-label" for="question-text">${t('你心里想问的是什么？','เรื่องที่อยู่ในใจคุณคืออะไร?')}<textarea id="question-text" required maxlength="180" rows="3" aria-describedby="question-error reflection-explanation" placeholder="${t('比如：我们分开一段时间了，我还想复合，该怎么面对这段感情？','เช่น เราเลิกกันมาสักพักแล้ว ฉันยังอยากกลับไปคบ ควรจัดการความรู้สึกนี้อย่างไร?')}">${esc(draft.question)}</textarea></label><div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${draft.question.length}/180</span></div><div id="clarification-root">${clarificationMarkup()}</div><div class="reflection-examples"><p>${t('也可以从一个问题开始','หรือเริ่มจากคำถามเหล่านี้')}</p>${studioPrompts[0].map(x=>`<button type="button" data-action="reflection-example" data-value="${esc(L(x))}">${esc(L(x))}</button>`).join('')}</div><button type="submit" class="primary full">${t('查看我的解读','ดูคำอ่านของฉัน')}</button><p class="payment-note" id="reflection-explanation">${t('补充心事和基础解读免费，完整报告通过 LINE 领取。','เล่าเรื่องและอ่านเบื้องต้นฟรี รับฉบับเต็มทาง LINE')}</p></form></div>`}
-function finishReport(){if(!draft||!draft.question.trim()||draft.selected.length!==countOf(draft))return;const r=Core.makeReport(draft.topic,draft.question,draft.selected.map(i=>draft.deck[i]),draft.spreadId);r.entryMode=draft.entryMode||'question-first';freshReportId=r.id;reports.unshift(r);reports=reports.slice(0,12);draft=null;save();track('free_report_generated');go('report',r.id);void improveReportOverview(r,lang)}
+function finishReport(){if(!draft||!draft.question.trim()||draft.selected.length!==countOf(draft))return;const r=Core.makeReport(draft.topic,draft.question,draft.selected.map(i=>draft.deck[i]),draft.spreadId);r.entryMode=draft.entryMode||'question-first';freshReportId=r.id;reports.unshift(r);reports=reports.slice(0,12);draft=null;save();track('free_report_generated');go('report',r.id)}
 function matchQuestion(){const input=$('#question-text'),text=input.value.trim().slice(0,180);questionDraft=text;if(!text){$('#question-error').textContent=t('先告诉我，你想咨询什么？','บอกฉันก่อนว่าคุณอยากปรึกษาเรื่องอะไร');input.setAttribute('aria-invalid','true');input.focus();return}pendingClarification=Core.clarifyQuestion(text);if(pendingClarification){$('#question-error').textContent='';input.removeAttribute('aria-invalid');$('#clarification-root').innerHTML=clarificationMarkup();$('.clarification-card').focus({preventScroll:true});$('.clarification-card').scrollIntoView({behavior:'smooth',block:'nearest'});track('clarification_shown');return}prepareDraw(text)}
 function prepareDraw(text){clearClarification();questionDraft=text;selectedTopic=topicForQuestion(text);if(currentView==='reflection'&&draft?.entryMode==='cards-first'){if(draft.selected.length!==countOf(draft))return go('draw');draft.question=text;draft.topic=selectedTopic;save();track('draw_first_question_confirmed');return finishReport()}if(draft?.entryMode!=='cards-first'&&draft?.question===text){track('draw_resumed');return go('draw')}const match=Core.matchSpread(text);draft={entryMode:'question-first',topic:selectedTopic,question:text,spreadId:match.spreadId,matchReason:match.reason,deck:Core.shuffle(),selected:[]};drawNeedsShuffle=true;save();track('question_confirmed');track('spread_matched');go('draw')}
 function chooseClarification(index){const option=pendingClarification?.options[index];if(!option)return;track('question_clarified');prepareDraw(L(option.question))}
@@ -403,7 +425,12 @@ else if(a==='reveal')reveal();else if(a==='retry-line-receipt'&&activeReport&&li
  $('#line-receipt-content').innerHTML=lineReceiptContent(r);
  void ensureLineReceipt(r);
 }else if(a==='copy-line-message'&&activeReport)copyLineMessage();else if(a==='open-line'&&activeReport)markLineOpened();
-else if(a==='archive')archive();else if(a==='open-report')go('report',v);else if(a==='retry-report-assets')render();else if(a==='close')closeModal();
+else if(a==='archive')archive();else if(a==='open-report'){
+ go('report',v);
+ if(currentView==='report'&&activeReport?.id===v&&reportAssetsReady)void improveReportOverview(activeReport,lang,true);
+}else if(a==='retry-report-assets')render();
+else if(a==='retry-report-overview'&&currentView==='report')void improveReportOverview(activeReport,lang,true);
+else if(a==='close')closeModal();
 else if(a==='chat'||a==='chat-voice'){track('app_handoff');go('chat',activeReport.id);if(a==='chat-voice')setTimeout(()=>toast(t('进入后点「语音输入」，即可开始说话。','กด “พูดแทนพิมพ์” เพื่อเริ่มพูด')),80)}
 else if(a==='prompt')send(v);else if(a==='listen')listen();else if(a==='voice-input')voiceInput();
 else if(a==='privacy')openModal(t('数据与使用说明','ข้อมูลและข้อควรรู้'),`<p>${t('此浏览器会保留最近 12 份报告。打开报告生成领取码时，服务器会保存本次问题、牌阵、正逆位和报告语言，由客服凭领取码查阅。','เบราว์เซอร์นี้เก็บคำอ่านล่าสุด 12 รายการ เมื่อเปิดคำอ่านเพื่อสร้างรหัสรับรายงาน เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ตำแหน่งตั้งตรงหรือกลับหัว และภาษา เพื่อให้ทีมงานค้นหาด้วยรหัสรับรายงาน')}</p><p>${t('牌面为本机随机抽取，页面解读来自预设内容。完整报告通过 LINE 人工发送，本页不收款。请在 LINE 聊天中粘贴并发送领取码。','ไพ่สุ่มในเครื่อง คำอ่านในหน้านี้มาจากเนื้อหาตัวอย่าง คำอ่านฉบับเต็มส่งโดยทีมงานทาง LINE หน้านี้ไม่รับชำระเงิน กรุณาวางและส่งรหัสในแชต LINE')}</p><p>${t('塔罗会上传匿名的页面访问、设备类型、操作与前台停留时间，用来改善体验。统计不包含问题、牌阵或聊天正文。','ระบบส่งข้อมูลการเปิดหน้า ประเภทอุปกรณ์ การกด และเวลาที่หน้าเว็บแสดงแบบไม่ระบุตัวตนเพื่อปรับปรุงการใช้งาน โดยไม่ส่งคำถาม ผังไพ่ หรือข้อความแชตไปยังระบบสถิติ')}</p>`,`<button class="secondary full" data-action="clear-data">${t('清除此设备的体验记录','ลบข้อมูลเดโมในอุปกรณ์นี้')}</button>`);

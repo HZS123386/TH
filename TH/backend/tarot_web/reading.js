@@ -267,7 +267,10 @@
     const timeout = setTimeout(() => controller.abort(), 58000);
     try {
       const status = await fetch('/api/tarot/status', {signal: controller.signal});
-      if (!status.ok || (await status.json()).enabled !== true) return null;
+      if (!status.ok) throw new Error('Overview status unavailable');
+      const {enabled} = await status.json();
+      if (enabled === false) return null;
+      if (enabled !== true) throw new Error('Invalid overview status');
       const result = await fetch('/api/tarot/readings', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Accept-Language': language},
@@ -277,12 +280,13 @@
           cards: report.cards.map(({id, reversed}) => ({id, reversed})), language,
         }),
       });
-      if (!result.ok) return null;
+      if (!result.ok) throw new Error('Overview generation failed');
       const overview = await result.json();
-      if (overview?.source !== 'roxy' || overview.language !== language || typeof overview.summary !== 'string') return null;
-      return overview.summary.trim().slice(0, 560) || null;
-    } catch {
-      return null;
+      if (overview?.source !== 'roxy' || overview.language !== language ||
+          typeof overview.summary !== 'string' || !overview.summary.trim()) {
+        throw new Error('Invalid overview');
+      }
+      return overview.summary.trim().slice(0, 560);
     } finally {
       clearTimeout(timeout);
     }

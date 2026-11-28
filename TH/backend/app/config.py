@@ -79,6 +79,8 @@ class Settings:
     admin_password_hash: str = field(default="", repr=False)
     report_support_username: str = ""
     report_support_password_hash: str = field(default="", repr=False)
+    tarot_meta_pixel_id: str = "4517930138423951"
+    tarot_meta_capi_access_token: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls):
@@ -153,4 +155,6 @@ class Settings:
             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),
             report_support_username=os.getenv("REPORT_SUPPORT_USERNAME", ""),
             report_support_password_hash=os.getenv("REPORT_SUPPORT_PASSWORD_HASH", ""),
+            tarot_meta_pixel_id=os.getenv("TAROT_META_PIXEL_ID", "4517930138423951").strip(),
+            tarot_meta_capi_access_token=os.getenv("TAROT_META_CAPI_ACCESS_TOKEN", "").strip(),
         )

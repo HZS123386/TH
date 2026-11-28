@@ -117,7 +117,10 @@ def create_app(settings: Settings | None = None):
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
     app.include_router(tarot_router(TarotReadings(store, settings, model_slots)))
     app.include_router(tarot_receipt_router(store, require_https=settings.app_env == "production"))
-    app.include_router(tarot_activity_router(store, require_https=settings.app_env == "production"))
+    app.include_router(tarot_activity_router(
+        store, require_https=settings.app_env == "production",
+        pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
+    ))
     app.state.h5_admin = H5Admin(store, settings, life_reports)
     app.include_router(admin_router(app.state.h5_admin))
     app.include_router(admin_page_router())
