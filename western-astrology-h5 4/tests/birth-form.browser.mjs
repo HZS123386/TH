@@ -467,6 +467,62 @@ test('desktop form warms Flutter and opens the sole report animation without a d
   }
 });
 
+test('iOS Safari uses the lightweight generation video during the cold handoff', async () => {
+  const context = await browser.newContext({
+    viewport:{width:390,height:844},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [], mediaRequests = [];
+  let releasePost;
+  const postGate = new Promise(resolve => { releasePost = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.includes('/media/report-loading-')) mediaRequests.push(address.pathname);
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return reply({ok:true,accepted_sequences:events.map(event => event.sequence)});
+      }
+      if (address.pathname === '/api/thai-locations') return reply({items:[bangkok],total:1});
+      if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/landing/consents') return reply({accepted:true,notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+        const {landing_visit,...input} = request.postDataJSON();
+        await postGate;
+        return reply({...fixture,input});
+      }
+      return reply({recorded:true});
+    });
+    await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await selectBirthValue(page,'date','1995-08-17');
+    await selectBirthValue(page,'time','09:30');
+    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
+    await page.locator('#birth-city').click();
+    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
+    await page.locator('#birth-submit').click();
+    const animation = page.locator('video[src$="report-loading-inline.mp4"]:visible');
+    await expect(animation).toHaveCount(1,{timeout:3000});
+    await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
+    assert.ok(mediaRequests.some(path => path.endsWith('/report-loading-inline.mp4')));
+    assert.equal(mediaRequests.some(path => path.endsWith('/report-loading-web.mp4')),false);
+    releasePost();
+    await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
+    assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
+    assert.deepEqual(errors,[]);
+  } finally {
+    releasePost();
+    await context.close();
+  }
+});
+
 test('Facebook Android prewarms Flutter and shows generation before the report request completes', async () => {
   const context = await browser.newContext({
     viewport:{width:412,height:824},hasTouch:true,isMobile:true,

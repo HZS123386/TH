@@ -3,6 +3,8 @@ const fateOwnerCookieName = 'fate-report-owner';
 const fateValidOwner = value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(value);
 const fateHex = bytes => Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('');
 const fateUserAgent = window.navigator?.userAgent || '';
+const fateIosDevice = /(?:iPhone|iPad|iPod)/i.test(fateUserAgent) ||
+  (/Macintosh/i.test(fateUserAgent) && (window.navigator?.maxTouchPoints || 0) > 1);
 const fateMetaBrowser = /Instagram/i.test(fateUserAgent) ? 'instagram'
   : /(?:\bFBAN\b|\bFBAV\b|\bFB_IAB\b|\bFB4A\b)/i.test(fateUserAgent) ? 'facebook' : null;
 const fateEmbeddedBrowser = fateMetaBrowser !== null;
@@ -611,7 +613,9 @@ function warmFateReportExperience() {
     ...core.map(path => warm(path)),
     ...(appStart ? [Promise.resolve(appStart)] : [])
   ]);
-  if (!constrained) setTimeout(() => void warm('media/report-loading-web.mp4','low'),200);
+  if (!constrained) setTimeout(() => void warm(
+    fateIosDevice ? 'media/report-loading-inline.mp4' : 'media/report-loading-web.mp4','low'
+  ),200);
   return fateReportWarm;
 }
 window.fateH5 = {

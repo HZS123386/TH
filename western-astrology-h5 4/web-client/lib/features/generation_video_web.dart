@@ -14,6 +14,13 @@ external JSString? get _metaPlatform;
 bool get _instagramAndroid =>
     _metaBrowser?.toDart == 'instagram' && _metaPlatform?.toDart == 'android';
 
+bool get _iosBrowser {
+  final navigator = web.window.navigator;
+  final agent = navigator.userAgent;
+  return RegExp(r'iPhone|iPad|iPod').hasMatch(agent) ||
+      (agent.contains('Macintosh') && navigator.maxTouchPoints > 1);
+}
+
 /// Own the web video element so JY's CSS mask applies to its video surface.
 class GenerationVideo extends StatefulWidget {
   const GenerationVideo({
@@ -46,7 +53,13 @@ class _GenerationVideoState extends State<GenerationVideo>
     final video = element as web.HTMLVideoElement;
     _video = video;
     video
-      ..src = Uri.base.resolve('media/report-loading-web.mp4').toString()
+      ..src = Uri.base
+          .resolve(
+            _iosBrowser
+                ? 'media/report-loading-inline.mp4'
+                : 'media/report-loading-web.mp4',
+          )
+          .toString()
       ..poster = Uri.base
           .resolve('assets/assets/images/report-loading-poster.webp')
           .toString()

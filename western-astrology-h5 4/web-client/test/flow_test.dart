@@ -344,7 +344,7 @@ void main() {
       expect(browser.openedPages, isEmpty);
       expect(find.text(h5.copy.t('jy', 'lineContact.open')), findsOneWidget);
       await click(tester, contact);
-      expect(browser.sameTabPages, ['https://line.me/ti/p/TrGGcMWmuV']);
+      expect(browser.sameTabPages, ['https://line.me/R/ti/p/TrGGcMWmuV']);
       expect(find.byType(AlertDialog), findsNothing);
       expect(
         browser.activities.where(

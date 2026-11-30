@@ -80,7 +80,10 @@ class ReportPreview extends StatelessWidget {
   }
 
   void _openLine() {
-    h5.browser.openPage('https://line.me/ti/p/TrGGcMWmuV', sameTab: true);
+    // Use LINE's direct mobile hand-off route inside the original tap. The
+    // generic web route can spend several seconds deciding whether to open the
+    // app on iOS before it redirects to the same destination.
+    h5.browser.openPage('https://line.me/R/ti/p/TrGGcMWmuV', sameTab: true);
     _trackLineContact('click_line');
   }
 
