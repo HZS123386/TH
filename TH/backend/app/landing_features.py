@@ -12,7 +12,7 @@ from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
-ASTRO_META_PIXEL_ID = "1822597069008513"
+ASTRO_META_PIXEL_ID = "2150104392567893"
 ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
 ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]

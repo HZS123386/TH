@@ -8,7 +8,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from backend.app.config import Settings
-from backend.app.landing_features import ASTRO_META_CLICK_PATH, ASTRO_META_PIXEL_ID, ASTRO_META_RETRY_SECONDS
+from backend.app.landing_features import ASTRO_META_CLICK_PATH, ASTRO_META_RETRY_SECONDS
 from backend.app.main import create_app
 
 
@@ -22,7 +22,7 @@ def test_astro_meta_retries_same_event_until_a_receipt(postgres_url, monkeypatch
     attempts = []
 
     def mock_meta(request):
-        assert request.url.path == f"/v25.0/{ASTRO_META_PIXEL_ID}/events"
+        assert request.url.path == "/v25.0/2150104392567893/events"
         form = parse_qs(request.content.decode())
         assert form["access_token"] == [TOKEN] and "access_token" not in request.url.params
         attempts.extend(json.loads(form["data"][0]))
