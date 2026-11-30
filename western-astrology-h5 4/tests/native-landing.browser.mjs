@@ -140,14 +140,23 @@ test('the native landing form creates a report without loading or waiting for Fl
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:2,isPrimary:true,buttons:1,clientX:100,clientY:100});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:2,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(page.locator('#birth-city')).toHaveValue('北京市');
-    await page.locator('#birth-submit').click();
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      const status = document.getElementById('fate-generation-status');
+      return {elapsed:performance.now() - started,visible:!status.hidden,title:status.querySelector('h1').textContent};
+    });
 
     await expect(page.locator('#birth-generation')).toHaveCount(0);
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    assert.equal(immediate.title,'正在生成你的免费解析');
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#birth-form')).toBeVisible();
     await expect(page.locator('#birth-submit')).toBeDisabled();
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
     await expect.poll(() => requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path))).toBe(true);
-    await expect.poll(() => requests.some(path => path.endsWith('/report-loading-poster.webp'))).toBe(true);
+    assert.equal(requests.some(path => /report-loading-(?:poster|inline|web|animated)/.test(path)),false);
     releasePost();
     await expect(page).toHaveURL(/report\.html\?id=native-accepted-report&lang=zh$/);
     await expect(page.locator('#fate-startup')).toBeHidden();
@@ -370,8 +379,11 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
     await city.fill('北京');
     const option = page.getByRole('option',{name:'北京市',exact:false});
     await expect(option).toBeVisible();
+    await page.waitForTimeout(50);
     const cityBox = await city.boundingBox();
     assert.ok(cityBox.y >= 36 && cityBox.y + cityBox.height <= 466,'city remains inside the visual viewport');
+    const optionBox = await option.boundingBox();
+    assert.ok(optionBox.y >= 36 && optionBox.y + optionBox.height <= 466,'the first city option remains above the keyboard');
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:1,clientX:100,clientY:180});
     await option.dispatchEvent('pointermove',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:1,clientX:100,clientY:80});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:0,clientX:100,clientY:80});

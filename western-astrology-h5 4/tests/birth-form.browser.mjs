@@ -352,8 +352,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
     await expect.poll(() => reads.some(query => query.includes('wait_preview=true')),{timeout:15000}).toBe(true);
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:10000});
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     releasePreview();
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
     const accepted = calls.indexOf('POST /api/landing/consents');
@@ -378,7 +377,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
   } finally { release(); releasePost(); releasePreview(); await context.close(); }
 });
 
-test('Instagram Android uses only the low-memory report animation', async () => {
+test('Instagram Android generation does not create a planet animation', async () => {
   const context = await browser.newContext({
     viewport:{width:412,height:824},hasTouch:true,isMobile:true,
     userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 Instagram 417.0.0.54.77 Android'
@@ -401,17 +400,18 @@ test('Instagram Android uses only the low-memory report animation', async () => 
       return route.fulfill({json:{recorded:true}});
     });
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th',{waitUntil:'domcontentloaded'});
-    await expect(page.locator('.fate-generation-lite:visible')).toHaveCount(1,{timeout:30000});
+    await expect(page.locator('#fate-flutter')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
+    await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
-    assert.equal(await page.locator('.fate-generation-lite').evaluate(element => getComputedStyle(element).animationName),'fate-generation-lite');
+    await expect(page.locator('.fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {
     await context.close();
   }
 });
 
-test('desktop form warms Flutter and opens the sole report animation without a document reload', async () => {
+test('desktop form shows generation immediately without a planet animation or document reload', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
   const errors = [];
@@ -450,11 +450,14 @@ test('desktop form warms Flutter and opens the sole report animation without a d
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
-    const started = Date.now();
-    await page.locator('#birth-submit').click();
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
-    assert.ok(Date.now() - started < 3000,'warmed handoff should expose the report animation within 3 seconds');
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+    });
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
     assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
@@ -467,7 +470,7 @@ test('desktop form warms Flutter and opens the sole report animation without a d
   }
 });
 
-test('iOS Safari uses the lightweight generation video during the cold handoff', async () => {
+test('iOS Safari shows generation immediately without loading planet media', async () => {
   const context = await browser.newContext({
     viewport:{width:390,height:844},hasTouch:true,isMobile:true,
     userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1'
@@ -507,12 +510,16 @@ test('iOS Safari uses the lightweight generation video during the cold handoff',
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
-    await page.locator('#birth-submit').click();
-    const animation = page.locator('video[src$="report-loading-inline.mp4"]:visible');
-    await expect(animation).toHaveCount(1,{timeout:3000});
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+    });
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
-    assert.ok(mediaRequests.some(path => path.endsWith('/report-loading-inline.mp4')));
-    assert.equal(mediaRequests.some(path => path.endsWith('/report-loading-web.mp4')),false);
+    assert.deepEqual(mediaRequests,[]);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
     assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
@@ -523,7 +530,7 @@ test('iOS Safari uses the lightweight generation video during the cold handoff',
   }
 });
 
-test('Facebook Android prewarms Flutter and shows generation before the report request completes', async () => {
+test('Facebook Android shows generation immediately before the report request completes', async () => {
   const context = await browser.newContext({
     viewport:{width:412,height:824},hasTouch:true,isMobile:true,
     userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
@@ -565,11 +572,14 @@ test('Facebook Android prewarms Flutter and shows generation before the report r
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
-    const started = Date.now();
-    await page.locator('#birth-submit').click();
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
-    assert.ok(Date.now() - started < 3000,'Facebook handoff should expose the report animation within 3 seconds');
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+    });
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     await expect(page.locator('#fate-birth')).toBeHidden();
     await expect(page.locator('#fate-flutter')).toBeVisible();
     releasePost();
@@ -583,7 +593,7 @@ test('Facebook Android prewarms Flutter and shows generation before the report r
   }
 });
 
-test('desktop handoff removes both legacy loaders and always shows the sole report animation', async () => {
+test('desktop handoff renders generation without any legacy or planet animation', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
   const errors = [];
@@ -605,13 +615,8 @@ test('desktop handoff removes both legacy loaders and always shows the sole repo
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    const reportAnimation = page.locator(
-      'video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible, .fate-generation-lite:visible'
-    );
-    await expect(reportAnimation).toHaveCount(1,{timeout:30000});
-    await page.waitForTimeout(300);
-    await expect(reportAnimation).toHaveCount(1);
-    await expect(reportAnimation).toHaveCount(0,{timeout:10000});
+    await expect(page.locator('#fate-flutter')).toBeVisible({timeout:30000});
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {
     await context.close();

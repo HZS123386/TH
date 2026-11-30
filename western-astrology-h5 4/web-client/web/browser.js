@@ -608,14 +608,11 @@ function warmFateReportExperience() {
   fateReportAppStarting = !!appStart;
   const runtime = appStart ? [] : window._flutter?.supportsDart2Wasm === true
     ? ['main.dart.mjs','main.dart.wasm'] : ['main.dart.js'];
-  const core = ['assets/assets/images/report-loading-poster.webp',...constrained ? [] : runtime];
+  const core = constrained ? [] : runtime;
   fateReportWarm = Promise.allSettled([
     ...core.map(path => warm(path)),
     ...(appStart ? [Promise.resolve(appStart)] : [])
   ]);
-  if (!constrained) setTimeout(() => void warm(
-    fateIosDevice ? 'media/report-loading-inline.mp4' : 'media/report-loading-web.mp4','low'
-  ),200);
   return fateReportWarm;
 }
 window.fateH5 = {

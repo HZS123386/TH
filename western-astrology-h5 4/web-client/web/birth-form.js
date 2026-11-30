@@ -61,6 +61,17 @@
     document.documentElement.toggleAttribute('data-birth-visible',visible);
   }
 
+  function showGenerationStatus(visible) {
+    const status = byId('fate-generation-status');
+    if (!status) return;
+    if (visible) {
+      const generation = copy?.generation || labels[language]?.generation || {};
+      byId('fate-generation-status-title').textContent = generation.previewTitle || '';
+      byId('fate-generation-status-message').textContent = generation.preview || copy?.preparing || '';
+    }
+    status.hidden = !visible;
+  }
+
   function placeName(item) {
     const field = language === 'zh' ? 'nameChinese' : language === 'th' ? 'nameThai' : 'nameEnglish';
     return item[field] || item.nameEnglish || item.nameChinese || item.nameThai || '';
@@ -384,12 +395,19 @@
     return {top:Math.max(frame.top,viewportTop),bottom:Math.min(frame.bottom,viewportBottom)};
   }
 
+  function locationOptionsSpace() {
+    const height = window.visualViewport?.height || innerHeight;
+    return Math.min(185,Math.max(72,height * .3)) + 6;
+  }
+
   function keepLocationVisible() {
     if (document.activeElement !== byId('birth-city')) return;
     const content = byId('birth-content');
     const viewport = locationViewport(content);
     const location = byId('birth-city').getBoundingClientRect();
-    const top = viewport.top + 8, bottom = viewport.bottom - 8;
+    const menu = byId('birth-options');
+    const options = menu.hidden ? 0 : locationOptionsSpace();
+    const top = viewport.top + 8, bottom = viewport.bottom - 8 - options;
     if (location.bottom > bottom) content.scrollTop += location.bottom - bottom;
     else if (location.top < top) content.scrollTop += location.top - top;
     positionLocationOptions();
@@ -400,7 +418,8 @@
     if (menu.hidden) return;
     const rect = city.getBoundingClientRect();
     const {top,bottom} = locationViewport(byId('birth-content'));
-    menu.classList.toggle('open-above',bottom - rect.bottom < 155 && rect.top - top > 155);
+    const required = locationOptionsSpace();
+    menu.classList.toggle('open-above',bottom - rect.bottom < required && rect.top - top > required);
   }
 
   async function searchPlaces(more = false) {
@@ -418,7 +437,7 @@
     byId('birth-options-shield').hidden = false;
     city.closest('.birth-location')?.classList.add('options-open');
     city.setAttribute('aria-expanded','true');
-    positionLocationOptions();
+    requestAnimationFrame(keepLocationVisible);
     let result;
     try {
       result = !more && !query ? await firstPage(country) : await fetchPlaces(country,query,more ? offset : 0,request.signal);
@@ -453,6 +472,7 @@
       retry.dataset.next = '';
       menu.append(retry);
     }
+    requestAnimationFrame(keepLocationVisible);
   }
 
   function setLabels() {
@@ -677,6 +697,7 @@
     }
     creating = waiting = false;
     setFormWaiting(false);
+    showGenerationStatus(false);
     show(true);
     if (outdated) byId('birth-submit').textContent = copy.jy.openLatest;
     say(message);
@@ -687,6 +708,10 @@
   async function showGeneration(input) {
     document.activeElement?.blur?.();
     say('');
+    // Paint a dependency-free state in the same tap task. Flutter and the
+    // report request can then start asynchronously without leaving a blank
+    // frame on cold Safari or embedded WebViews.
+    showGenerationStatus(true);
     show(true);
     const attached = submitToFlutter ||
       (window.fateH5.reportExperienceStarting?.() && await waitForFlutterAttach());
@@ -1023,7 +1048,10 @@
     get editing() { return !main.hidden && (edited || creating); },
     get attached() { return !!submitToFlutter; },
     setVisible(visible) {
-      if (main.firstElementChild) show(visible);
+      if (main.firstElementChild) {
+        if (!visible) showGenerationStatus(false);
+        show(visible);
+      }
     },
     attach(raw, send) {
       const initial = JSON.parse(raw);
