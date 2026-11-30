@@ -2,6 +2,7 @@
 (()=>{'use strict';
 const $=s=>document.querySelector(s), C=window.TAROT_CONTENT, Core=window.TarotCore;
 const KEY='fate-mira-h5-v1', LINE=window.TarotLine;
+const DEFAULT_SPREAD_ID = 'relationship';
 let cache={};try{const stored=JSON.parse(localStorage.getItem(KEY)||'{}');if(stored&&typeof stored==='object'&&!Array.isArray(stored))cache=stored}catch{}
 const requestedLang=new URLSearchParams(location.search).get('lang');
 let lang=requestedLang==='th'?'th':requestedLang==='zh'?'zh':cache.lang==='th'?'th':'zh';
@@ -331,7 +332,7 @@ function beginDrawFirst() {
   clearClarification();
   questionDraft = '';
   selectedTopic = 'connection';
-  draft = { entryMode: 'cards-first', topic: selectedTopic, question: '', spreadId: 'relationship', deck: Core.shuffle(), selected: [] };
+  draft = { entryMode: 'cards-first', topic: selectedTopic, question: '', spreadId: DEFAULT_SPREAD_ID, deck: Core.shuffle(), selected: [] };
   drawNeedsShuffle = true;
   save();
   track('draw_first_started');
@@ -363,7 +364,38 @@ function resumeDrawFirst() {
 function reflectionPage(){return `<div class="flow-shell reflection-shell">${flowNav(2)}<div class="flow-heading"><p class="eyebrow">YOUR CARDS, YOUR STORY</p><h1>${t('牌已选好，<br>说说你的心事','เลือกไพ่แล้ว<br>เล่าเรื่องในใจของคุณ')}</h1><p>${t('刚才抽牌的时候，你心里想的是谁，或是哪件感情里的事？','ตอนเลือกไพ่ คุณนึกถึงใคร หรือเรื่องไหนในความรัก?')}</p></div><div class="reflection-cards" aria-label="${t('已保留的三张牌','เก็บไพ่สามใบที่คุณเลือกไว้แล้ว')}">${draft.selected.map((_,i)=>`<div class="reflection-card">${cardBack()}<small>${position(i,draft)}</small></div>`).join('')}</div><p class="reflection-kept">${icon('check')}${t('保留你刚选的三张牌，补充后直接解读。','เก็บไพ่สามใบเดิมไว้ เล่าเรื่องแล้วอ่านคำแนะนำได้เลย')}</p><form id="question-form" novalidate><label class="field-label" for="question-text">${t('你心里想问的是什么？','เรื่องที่อยู่ในใจคุณคืออะไร?')}<textarea id="question-text" required maxlength="180" rows="3" aria-describedby="question-error reflection-explanation" placeholder="${t('比如：我们分开一段时间了，我还想复合，该怎么面对这段感情？','เช่น เราเลิกกันมาสักพักแล้ว ฉันยังอยากกลับไปคบ ควรจัดการความรู้สึกนี้อย่างไร?')}">${esc(draft.question)}</textarea></label><div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${draft.question.length}/180</span></div><div id="clarification-root">${clarificationMarkup()}</div><div class="reflection-examples"><p>${t('也可以从一个问题开始','หรือเริ่มจากคำถามเหล่านี้')}</p>${studioPrompts[0].map(x=>`<button type="button" data-action="reflection-example" data-value="${esc(L(x))}">${esc(L(x))}</button>`).join('')}</div><button type="submit" class="primary full">${t('查看我的解读','ดูคำอ่านของฉัน')}</button><p class="payment-note" id="reflection-explanation">${t('补充心事和基础解读免费，完整报告通过 LINE 领取。','เล่าเรื่องและอ่านเบื้องต้นฟรี รับฉบับเต็มทาง LINE')}</p></form></div>`}
 function finishReport(){if(!draft||!draft.question.trim()||draft.selected.length!==countOf(draft))return;const r=Core.makeReport(draft.topic,draft.question,draft.selected.map(i=>draft.deck[i]),draft.spreadId);r.entryMode=draft.entryMode||'question-first';freshReportId=r.id;reports.unshift(r);reports=reports.slice(0,12);draft=null;save();track('free_report_generated');go('report',r.id)}
 function matchQuestion(){const input=$('#question-text'),text=input.value.trim().slice(0,180);questionDraft=text;if(!text){$('#question-error').textContent=t('先告诉我，你想咨询什么？','บอกฉันก่อนว่าคุณอยากปรึกษาเรื่องอะไร');input.setAttribute('aria-invalid','true');input.focus();return}pendingClarification=Core.clarifyQuestion(text);if(pendingClarification){$('#question-error').textContent='';input.removeAttribute('aria-invalid');$('#clarification-root').innerHTML=clarificationMarkup();$('.clarification-card').focus({preventScroll:true});$('.clarification-card').scrollIntoView({behavior:'smooth',block:'nearest'});track('clarification_shown');return}prepareDraw(text)}
-function prepareDraw(text){clearClarification();questionDraft=text;selectedTopic=topicForQuestion(text);if(currentView==='reflection'&&draft?.entryMode==='cards-first'){if(draft.selected.length!==countOf(draft))return go('draw');draft.question=text;draft.topic=selectedTopic;save();track('draw_first_question_confirmed');return finishReport()}if(draft?.entryMode!=='cards-first'&&draft?.question===text){track('draw_resumed');return go('draw')}const match=Core.matchSpread(text);draft={entryMode:'question-first',topic:selectedTopic,question:text,spreadId:match.spreadId,matchReason:match.reason,deck:Core.shuffle(),selected:[]};drawNeedsShuffle=true;save();track('question_confirmed');track('spread_matched');go('draw')}
+function prepareDraw(text) {
+  clearClarification();
+  questionDraft = text;
+  selectedTopic = topicForQuestion(text);
+
+  if (currentView === 'reflection' && draft?.entryMode === 'cards-first') {
+    if (draft.selected.length !== countOf(draft)) return go('draw');
+    draft.question = text;
+    draft.topic = selectedTopic;
+    save();
+    track('draw_first_question_confirmed');
+    return finishReport();
+  }
+  if (draft?.entryMode !== 'cards-first' && draft?.question === text) {
+    track('draw_resumed');
+    return go('draw');
+  }
+
+  draft = {
+    entryMode: 'question-first',
+    topic: selectedTopic,
+    question: text,
+    spreadId: DEFAULT_SPREAD_ID,
+    deck: Core.shuffle(),
+    selected: [],
+  };
+  drawNeedsShuffle = true;
+  save();
+  track('question_confirmed');
+  track('spread_matched');
+  go('draw');
+}
 function chooseClarification(index){const option=pendingClarification?.options[index];if(!option)return;track('question_clarified');prepareDraw(L(option.question))}
 function drawSpreadSettings(){if(draft?.entryMode==='cards-first')return `<div class="draw-spread-summary"><div><small>${t('先抽牌','เลือกไพ่ก่อน')}</small><strong>${t('三张感情牌阵','ไพ่ความรักสามใบ')}</strong><span>${t('现状 · 卡点 · 建议','สถานการณ์ · สิ่งที่ติดค้าง · คำแนะนำ')}</span></div></div>`;const info=spreadOf(draft),matched=Core.matchSpread(draft.question),automatic=info.id===matched.spreadId;return `<div class="draw-spread-summary"><div><small>${automatic?t('已为你匹配','จับคู่ให้แล้ว'):t('当前牌阵','ผังที่เลือก')}</small><strong>${esc(L(info.name))}</strong><span>${t('请选','เลือก ')} ${info.count} ${t('张牌','ใบ')}</span></div></div><details class="draw-spread-settings"><summary>${t('为什么是这个牌阵？／更换牌阵','ทำไมใช้ผังนี้? / เปลี่ยนผังไพ่')}</summary><p>${esc(L(automatic?matched.reason:info.description))}</p><div class="spread-options">${Object.values(Core.spreads).map(x=>`<button type="button" class="${x.id===info.id?'selected':''}" data-action="spread-choice" data-value="${x.id}" aria-pressed="${x.id===info.id}"><strong>${esc(L(x.name))}</strong><small>${esc(L(x.description))}</small><span>${x.count} ${t('张','ใบ')}</span></button>`).join('')}</div></details>`}
 function switchSpread(id){if(!draft||draft.entryMode==='cards-first'||!Core.spreads[id]||draft.spreadId===id)return;draft.spreadId=id;draft.selected=[];save();closeModal();track('spread_changed');render()}
