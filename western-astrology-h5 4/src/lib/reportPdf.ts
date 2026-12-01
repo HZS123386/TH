@@ -329,8 +329,7 @@ function pdfEngine(): Promise<PdfEngine> {
 }
 
 const regionalFontLoads = new Map<string, Promise<void>>();
-async function ensureRegionalPdfFonts(pdf: PdfEngine, report: LifeReport, labels: LifeLabels) {
-  const content = reportHtml(report, labels) + marriagePdfBirthDetails(report, labels);
+async function ensureRegionalPdfFonts(pdf: PdfEngine, content: string) {
   await Promise.all(regionalFonts.filter(item => item.script.test(content)).map(item => {
     if (!regionalFontLoads.has(item.font)) {
       const pending = fontData(item.file).then(data => {
@@ -341,6 +340,62 @@ async function ensureRegionalPdfFonts(pdf: PdfEngine, report: LifeReport, labels
     }
     return regionalFontLoads.get(item.font)!;
   }));
+}
+
+async function renderPdfBlob(pdf: PdfEngine, definition: TDocumentDefinitions): Promise<Blob> {
+  const blob = await pdf.createPdf(definition).getBlob();
+  if (await blob.slice(0, 5).text() !== "%PDF-") throw new Error("PDF_invalid_output");
+  return blob;
+}
+
+function downloadPdfBlob(blob: Blob, filename: string): "downloaded" {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url; anchor.download = filename;
+  document.body.append(anchor); anchor.click(); anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  return "downloaded";
+}
+
+export async function downloadTarotPdf(
+  text: string, claimCode: string, isCurrent: () => boolean,
+): Promise<"downloaded" | "cancelled"> {
+  // Format the same complete text used by the copy action, with its card sections.
+  const [introduction, ...sections] = text.trim().split(/\r?\n—{16}\r?\n/u);
+  const [heading, ...details] = introduction.split(/\r?\n/u);
+  const title = heading.replace(/^【|】$/gu, "");
+  const definition: TDocumentDefinitions = {
+    pageSize: "A4",
+    pageMargins: [48, 44, 48, 44],
+    info: { title, author: "FATE", subject: claimCode },
+    defaultStyle: { font: "NotoChinese", fontSize: 11, color: palette.ink, lineHeight: 1.45 },
+    content: [
+      { text: "FATE", characterSpacing: 2, fontSize: 10, color: palette.gold, margin: [0, 0, 0, 6] },
+      { text: textRuns(title, true), fontSize: 24, color: palette.night },
+      panel([{ text: textRuns(details.join("\n").trim()) }], palette.lavender, palette.gold, true),
+      ...sections.map((section): Content => {
+        const [name, ...lines] = section.trim().split(/\r?\n/u);
+        const paragraphs = lines.join("\n").trim().split(/\n\n+/u);
+        return { stack: [
+          { text: textRuns(name, true), fontSize: 14, color: palette.purple, margin: [0, 0, 0, 5], headlineLevel: 1 },
+          ...paragraphs.map((paragraph): Content => ({
+            text: textRuns(paragraph), unbreakable: true, margin: [0, 0, 0, 7],
+          })),
+        ], margin: [0, 8, 0, 2] };
+      }),
+    ],
+    footer: (page, count) => ({ columns: [
+      { text: `FATE  /  ${claimCode}` },
+      { text: `${page} / ${count}`, alignment: "right" },
+    ], fontSize: 8, color: palette.muted, margin: [48, 14, 48, 0] }),
+    pageBreakBefore: (node, page) => node.headlineLevel === 1 && page.getFollowingNodesOnPage().length === 0,
+  };
+  const pdf = await pdfEngine();
+  await ensureRegionalPdfFonts(pdf, text);
+  if (!isCurrent()) return "cancelled";
+  const blob = await renderPdfBlob(pdf, definition);
+  if (!isCurrent()) return "cancelled";
+  return downloadPdfBlob(blob, `FATE-Tarot-${claimCode}.pdf`);
 }
 
 export type ReportPdfOptions = { showSaveDialog?: boolean };
@@ -356,10 +411,9 @@ export async function saveReportPdf(
   const filename = full && !report.claim_code ? fullFilename : `Life-Report-${id}-${full ? "full" : "preview"}.pdf`;
   signal.throwIfAborted();
   const pdf = await pdfEngine();
-  await ensureRegionalPdfFonts(pdf, report, labels);
+  await ensureRegionalPdfFonts(pdf, reportHtml(report, labels) + marriagePdfBirthDetails(report, labels));
   signal.throwIfAborted();
-  const blob = await pdf.createPdf(pdfDefinition(report, labels)).getBlob();
-  if (await blob.slice(0, 5).text() !== "%PDF-") throw new Error("PDF_invalid_output");
+  const blob = await renderPdfBlob(pdf, pdfDefinition(report, labels));
   signal.throwIfAborted();
 
   const picker = showSaveDialog && (window as SaveWindow).showSaveFilePicker;
@@ -387,10 +441,5 @@ export async function saveReportPdf(
     }
   }
   signal.throwIfAborted();
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = filename;
-  document.body.append(anchor); anchor.click(); anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  return "downloaded";
+  return downloadPdfBlob(blob, filename);
 }

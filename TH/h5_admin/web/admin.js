@@ -739,13 +739,36 @@ function bindTarotReceiptLookup() {
       <textarea id="tarot-copy-text" rows="12" readonly spellcheck="false"></textarea>
       <div class="line-actions">
         <button class="button" type="button" data-copy-tarot>复制完整解读</button>
+        <button class="button" type="button" data-download-tarot>下载 PDF</button>
         ${receipt.sent_at == null ? `<button class="button" type="button" data-tarot-action="${nextAction[0]}">${nextAction[1]}</button>` : ''}
       </div>`;
     const report = {
       id: receipt.report_id, claimCode: receipt.claim_code, question: receipt.question,
       topic: receipt.topic, spreadId: receipt.spread_id, cards: receipt.cards,
     };
-    output.querySelector('textarea').value = window.TarotReading.formatText(report, receipt.language, true);
+    const text = window.TarotReading.formatText(report, receipt.language, true);
+    output.querySelector('textarea').value = text;
+    const download = output.querySelector('[data-download-tarot]');
+    const session = state.session;
+    download.onclick = async () => {
+      const viewing = () => download.isConnected && current === receipt &&
+        state.session === session && state.view === 'line-contacts';
+      if (download.disabled || !viewing()) return;
+      download.disabled = true;
+      download.textContent = '正在生成 PDF…';
+      status.textContent = '';
+      try {
+        const { downloadTarotPdf } = await loadReportRuntime();
+        if (!viewing()) return;
+        const result = await downloadTarotPdf(text, receipt.claim_code, viewing);
+        if (result === 'downloaded' && viewing()) status.textContent = 'PDF 下载已开始，请在浏览器下载列表中查看。';
+      } catch (error) {
+        if (viewing()) status.textContent = errors[error.message] || 'PDF 生成失败，请稍后重试。';
+      } finally {
+        download.disabled = false;
+        download.textContent = '下载 PDF';
+      }
+    };
   }
 
   input.addEventListener('input', () => {
