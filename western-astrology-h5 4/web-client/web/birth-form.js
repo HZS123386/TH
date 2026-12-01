@@ -939,8 +939,9 @@
   }
 
   function mount() {
-    if (main.firstElementChild) return;
-    main.append(byId('fate-birth-template').content.cloneNode(true));
+    if (main.dataset.fateBound === 'true') return;
+    if (!main.firstElementChild) main.append(byId('fate-birth-template').content.cloneNode(true));
+    main.dataset.fateBound = 'true';
     const form = byId('birth-form'), city = byId('birth-city'), menu = byId('birth-options');
     installLocationScroller(menu);
     installLocationShield(byId('birth-options-shield'));
@@ -1102,6 +1103,7 @@
       waiting = creating = edited = outdated = retrySubmission = false;
       // Remove event listeners together with the controls before the router returns home.
       main.replaceChildren();
+      delete main.dataset.fateBound;
     }
   };
   main.addEventListener('pointerdown',event => {

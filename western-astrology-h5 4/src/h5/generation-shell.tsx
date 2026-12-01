@@ -1,5 +1,6 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {flushSync} from 'react-dom';
 import './generation-shell.css';
 
 type Profile = {birth_date?:string};
@@ -27,6 +28,7 @@ declare global {
   interface Window {
     fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>}>;
     fateH5?:{ownerKey?:()=>string; metaBrowser?:string};
+    fateBoot?:{fail?:(reason?:string)=>void};
   }
 }
 
@@ -179,10 +181,36 @@ function GenerationShell({initial}:{initial:GenerationState}) {
   </div>;
 }
 
+function BirthFormBridge({host}:{host:HTMLElement}) {
+  useLayoutEffect(() => {
+    if (!host.firstElementChild) {
+      const template = document.getElementById('fate-birth-template') as HTMLTemplateElement | null;
+      if (!template) {
+        window.fateBoot?.fail?.('react_birth_template_missing');
+        return;
+      }
+      host.append(template.content.cloneNode(true));
+    }
+    // Keep the proven form protocol while React owns when the DOM is mounted.
+    // Vite emits this as a cacheable compatibility chunk instead of inflating
+    // the first HTML response with another large inline script.
+    // @ts-expect-error The compatibility runtime is intentionally plain JS.
+    void import('../../web-client/web/birth-form.js').catch(() => {
+      window.fateBoot?.fail?.('react_birth_runtime_load');
+    });
+  },[host]);
+  return null;
+}
+
 const host = document.getElementById('fate-generation-status');
 if (host) {
   const initial = currentState(host);
   createRoot(host).render(<GenerationShell initial={initial}/>);
   document.documentElement.dataset.reactH5 = 'ready';
   performance.mark?.('fate-react-h5-ready');
+}
+
+const birthHost = document.getElementById('fate-birth');
+if (birthHost) {
+  flushSync(() => createRoot(birthHost).render(<BirthFormBridge host={birthHost}/>));
 }

@@ -110,6 +110,13 @@ const overviewStates = new WeakMap();
 
 function loadReportAssets() {
   if (reportAssetsPromise) return reportAssetsPromise;
+  // The React/Vite build ships report styles and the reading engine in the
+  // first runtime bundle. Legacy source previews keep the original lazy path.
+  if (typeof window.TarotReading?.build === 'function') {
+    reportAssetsReady = true;
+    reportAssetsPromise = Promise.resolve();
+    return reportAssetsPromise;
+  }
   const marker = $('#line-handoff-styles');
   const assets = ['report.css', 'value.css', 'report-story.css', 'report-classic.css'].map(href =>
     Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=23.16` })

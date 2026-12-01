@@ -14,7 +14,8 @@
     "build:app:preview": "node scripts/flutter-app.mjs build-preview",
     "check:app": "node scripts/flutter-app.mjs analyze",
     "test:app": "node scripts/flutter-app.mjs test",
-    "build": "tsc -b && vite build",
+    "build": "pnpm build:tarot && tsc -b && vite build",
+    "build:tarot": "vite build --config vite.tarot.config.ts",
     "build:brand": "node --experimental-strip-types scripts/build-brand.mjs",
     "build:zodiac": "node scripts/build-zodiac.mjs",
     "test": "vitest run",
@@ -24,6 +25,7 @@
     "verify:thai": "node scripts/verify-thai.mjs",
     "verify:roxy": "node scripts/python.mjs scripts/verify-roxy.py",
     "test:e2e": "playwright test",
+    "test:tarot": "node scripts/test-tarot-build.mjs",
     "format": "prettier --write ."
   },
   "dependencies": {

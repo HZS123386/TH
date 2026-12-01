@@ -84,7 +84,10 @@ export async function buildLanding({release=false,noPub=false}={}){
   const reactShell='<link rel="stylesheet" href="h5-shell.css"><script type="module" src="h5-shell.js"></script>';
   if(!index.includes('<!-- FATE_REACT_SHELL -->'))throw Error('Missing React H5 shell slot');
   index=index.replace('<!-- FATE_REACT_SHELL -->',reactShell);
-  for(const file of ['h5-shell.js','h5-shell.css'])await cp(path.join(projectRoot,'tmp','h5-shell',file),path.join(generated,file));
+  for(const file of await readdir(path.join(projectRoot,'tmp','h5-shell'))){
+    const source=path.join(projectRoot,'tmp','h5-shell',file);
+    if((await stat(source)).isFile())await cp(source,path.join(generated,file));
+  }
   // Start loading the small Dart module as soon as the browser parses the entry.
   const runtimeSlot='<!-- FATE_WASM_RUNTIME_PRELOAD -->';
   if(!index.includes(runtimeSlot))throw Error('Missing Wasm runtime preload slot');
@@ -128,11 +131,9 @@ export async function buildLanding({release=false,noPub=false}={}){
       themes: Object.values(data.jyThemes).map(items => items.map(item => item[lang]))
     };
   }
-  const formScript = await readFile(path.join(flutterRoot,'web','birth-form.js'),'utf8');
   const formStyle = await readFile(path.join(flutterRoot,'web','birth-form.css'),'utf8');
   index=index.replace('<!-- FATE_BIRTH_COPY -->',()=>`<script>window.fateBirthCopies=${JSON.stringify(copies).replaceAll('<','\\u003c')}</script>`)
-    .replace('<link rel="stylesheet" href="birth-form.css">',()=>`<style>${formStyle}</style>`)
-    .replace('<script src="birth-form.js"></script>',()=>`<script>${formScript}</script>`);
+    .replace('<link rel="stylesheet" href="birth-form.css">',()=>`<style>${formStyle}</style>`);
   // The landing form must be interactive without fetching Flutter. Only pages
   // rendered by Flutter receive the Dart module preload.
   await writeFile(indexPath,index.replace(runtimeSlot,''));

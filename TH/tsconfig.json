@@ -14,5 +14,5 @@
     "noUnusedParameters": true,
     "types": ["vite/client", "vitest/globals", "@testing-library/jest-dom"]
   },
-  "include": ["src", "vite.config.ts", "playwright.config.ts", "e2e"]
+  "include": ["src", "backend/tarot_web/react", "vite.config.ts", "vite.tarot.config.ts", "playwright.config.ts", "e2e"]
 }

@@ -1,0 +1,23 @@
+@import '../../style.css';
+@import '../../motion.css';
+@import '../../line-handoff.css';
+@import '../../home-studio.css';
+@import '../../compact-screen.css';
+@import '../../moon-studio.css';
+@import '../../atmosphere.css';
+@import '../../report.css';
+@import '../../value.css';
+@import '../../report-story.css';
+@import '../../report-classic.css';
+
+@tailwind utilities;
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html[data-react-tarot='ready'] #root {
+  contain: layout style;
+}

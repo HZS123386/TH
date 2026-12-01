@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../backend/tarot_web/dist/', import.meta.url));
+const html = await readFile(path.join(root, 'index.html'), 'utf8');
+assert.match(html, /tarot-app-[^"']+\.js/);
+assert.match(html, /tarot-app-[^"']+\.css/);
+assert.doesNotMatch(html, /(?:content|core|motion|app)\.js/);
+
+const runtime = await readFile(path.join(root, 'tarot-runtime.js'), 'utf8');
+for (const contract of ['TarotCore', 'TarotReading', 'TarotAnalytics', 'TarotLine']) {
+  assert.ok(runtime.includes(contract), `missing ${contract} in bundled runtime`);
+}
+assert.ok(runtime.length < 380_000, `tarot runtime is unexpectedly large: ${runtime.length}`);
+assert.ok((await stat(path.join(root, 'tarot-runtime.js.br'))).size < 90_000, 'tarot runtime Brotli is too large');
+
+const files = await readdir(path.join(root, 'assets'));
+assert.ok(files.some(file => /^tarot-app-.*\.js$/.test(file)));
+assert.ok(files.some(file => /^tarot-app-.*\.css$/.test(file)));
+for (const asset of ['mira-mystic-v20-home.webp', 'mira-mystic-v20.webp', 'line-friend-qr.jpg']) {
+  assert.ok((await stat(path.join(root, 'assets', asset))).size > 0, `missing ${asset}`);
+}
+
+console.log('Tarot React/Vite build contract passed');

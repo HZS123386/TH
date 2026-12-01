@@ -706,7 +706,12 @@ def create_app(settings: Settings | None = None):
     if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
         app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
 
-    tarot_site = Path(__file__).resolve().parents[1] / "tarot_web"
+    tarot_source = Path(__file__).resolve().parents[1] / "tarot_web"
+    tarot_build = tarot_source / "dist"
+    # Production and normal local builds use the React/Vite entry. Keep the
+    # source page as a development fallback so the API still starts before a
+    # frontend build has been produced.
+    tarot_site = tarot_build if (tarot_build / "index.html").is_file() else tarot_source
     app.mount("/tarot", LandingStaticFiles(directory=tarot_site, html=True), name="tarot")
 
     dist = Path(__file__).resolve().parents[2] / "dist"

@@ -11,11 +11,13 @@ const browserType = {chromium,firefox,webkit}[browserName];
 if (!browserType) throw Error('Unsupported PLAYWRIGHT_BROWSER: ' + browserName);
 const web = new URL('../web-client/web/',import.meta.url);
 const assets = new URL('../web-client/assets/',import.meta.url);
+const reactShell = new URL('../tmp/h5-shell/',import.meta.url);
 let browser, browserProcess, server, url, index;
 
 before(async () => {
   index = (await readFile(new URL('index.html',web),'utf8'))
     .replace('$FLUTTER_BASE_HREF','/thai-landing/')
+    .replace('<!-- FATE_REACT_SHELL -->','<link rel="stylesheet" href="h5-shell.css"><script type="module" src="h5-shell.js"></script>')
     .replace('{{flutter_bootstrap_js}}','');
   server = createServer(async (request,response) => {
     const address = new URL(request.url,'http://127.0.0.1');
@@ -29,7 +31,8 @@ before(async () => {
       );
       return;
     }
-    const source = new Map([
+    const shellFile = /^\/thai-landing\/(h5-shell\.(?:js|css)|birth-form-[A-Za-z0-9_-]+\.js)$/.exec(address.pathname)?.[1];
+    const source = shellFile ? new URL(shellFile,reactShell) : new Map([
       ['/thai-landing/browser.js',new URL('browser.js',web)],
       ['/thai-landing/birth-form.js',new URL('birth-form.js',web)],
       ['/thai-landing/birth-form.css',new URL('birth-form.css',web)],
