@@ -581,6 +581,7 @@ function bindTarotLookup() {
         <label for="tarot-copy-text">完整塔罗解读</label>
         <textarea id="tarot-copy-text" rows="12" readonly spellcheck="false"></textarea>
         <div class="line-actions"><button type="button" class="button" data-copy-tarot>复制完整解读</button>
+          <button type="button" class="button" data-download-tarot>下载 PDF</button>
           ${receipt.sent_at == null ? `<button type="button" class="button" data-tarot-action>${actionLabel(receipt)}</button>` : ''}
           <span class="stat-hint" data-copy-tarot-status></span></div>`;
       const reportField = output.querySelector('textarea');
@@ -594,6 +595,24 @@ function bindTarotLookup() {
           reportField.focus();
           reportField.select();
           feedback.textContent = '请手动复制已选中的解读。';
+        }
+      };
+      const download = output.querySelector('[data-download-tarot]');
+      download.onclick = async () => {
+        const current = () => download.isConnected && viewing() && state.view === 'line-contacts';
+        if (download.disabled || !current()) return;
+        download.disabled = true;
+        download.textContent = '正在生成 PDF…';
+        try {
+          const { downloadTarotPdf } = await loadReportRuntime();
+          if (!current()) return;
+          const result = await downloadTarotPdf(text, receipt.claim_code, current);
+          if (result === 'downloaded' && current()) toast('PDF 下载已开始，请在浏览器下载列表中查看。');
+        } catch (error) {
+          if (current()) toast(errors[error.message] || 'PDF 生成失败，请稍后重试。');
+        } finally {
+          download.disabled = false;
+          download.textContent = '下载 PDF';
         }
       };
       const delivery = output.querySelector('[data-tarot-delivery]');

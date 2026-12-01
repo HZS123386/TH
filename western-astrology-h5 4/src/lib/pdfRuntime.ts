@@ -1,6 +1,7 @@
 import { isLifeReport, lifeLabels, type LifeReport } from './lifeReport';
 import { reportHtml } from './reading';
 import { saveReportPdf, type ReportPdfOptions } from './reportPdf';
+export { downloadTarotPdf } from './reportPdf';
 
 function readReport(payload: string): LifeReport {
   const report: unknown = JSON.parse(payload);
