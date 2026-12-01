@@ -530,13 +530,13 @@ test('iOS Safari shows generation immediately without loading planet media', asy
   }
 });
 
-test('Facebook Android shows generation immediately before the report request completes', async () => {
+test('Facebook Android shows generation immediately before the report request completes',{timeout:30000},async () => {
   const context = await browser.newContext({
     viewport:{width:412,height:824},hasTouch:true,isMobile:true,
     userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
   });
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
-  const errors = [];
+  const errors = [], requested = [];
   let reportDocuments = 0;
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
@@ -545,6 +545,7 @@ test('Facebook Android shows generation immediately before the report request co
     page.on('pageerror',error => errors.push(error.message));
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
+      requested.push(address.pathname);
       if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
       if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') reportDocuments++;
       if (!address.pathname.startsWith('/api/')) return route.continue();
@@ -561,17 +562,16 @@ test('Facebook Android shows generation immediately before the report request co
         await postGate;
         return reply({...fixture,input});
       }
+      if (address.pathname === '/api/life-reports/' + fixture.id) return reply(fixture);
       return reply({recorded:true});
     });
     await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
     assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'facebook');
-    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
-    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
     const immediate = await page.locator('#birth-submit').evaluate(button => {
       const started = performance.now();
       button.form.requestSubmit();
@@ -580,12 +580,13 @@ test('Facebook Android shows generation immediately before the report request co
     assert.equal(immediate.visible,true);
     assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
-    await expect(page.locator('#fate-birth')).toBeHidden();
-    await expect(page.locator('#fate-flutter')).toBeVisible();
+    await expect(page.locator('#fate-birth')).toBeVisible();
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
+    assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
-    assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
-    assert.equal(reportDocuments,0);
+    await expect.poll(() => reportDocuments).toBe(1);
+    await page.goto('about:blank',{waitUntil:'commit'});
     assert.deepEqual(errors,[]);
   } finally {
     releasePost();

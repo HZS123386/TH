@@ -13,7 +13,7 @@
     : params.get('topic') === 'career' ? 'career' : 'life';
   let career = topic === 'career';
   let copy, place, submitToFlutter, pending, waiting = false, failed = false, outdated = false;
-  let edited = false, searchTimer, locationRequest, offset = 0, total = 0;
+  let edited = false, searchTimer, generationStatusTimer, locationRequest, offset = 0, total = 0;
   let originalProfile, originalPlace, creating = false, acceptedReport;
   let submission, retrySubmission = false;
   let checkedSubmission = false, activePicker, locationTouchActive = false;
@@ -64,10 +64,14 @@
   function showGenerationStatus(visible) {
     const status = byId('fate-generation-status');
     if (!status) return;
+    clearTimeout(generationStatusTimer);
     if (visible) {
       const generation = copy?.generation || labels[language]?.generation || {};
       byId('fate-generation-status-title').textContent = generation.previewTitle || '';
       byId('fate-generation-status-message').textContent = generation.preview || copy?.preparing || '';
+      generationStatusTimer = setTimeout(() => {
+        if (!status.hidden) byId('fate-generation-status-message').textContent = generation.waiting || generation.preview || '';
+      },8000);
     }
     status.hidden = !visible;
   }
@@ -788,7 +792,7 @@
     }
   }
 
-  async function startReport(saved, clickTracking) {
+  async function startReport(saved) {
     const first = !creating;
     const form = byId('birth-form');
     retrySubmission = false;
@@ -840,7 +844,7 @@
       }
       if (history.state?.[submissionKey]?.reportId !== report.id) await saveSubmission(null);
       else submission = null;
-      await Promise.all([generationShown,clickTracking]);
+      await generationShown;
       // Desktop browsers initialize Flutter while the visitor finishes the form
       // and the API accepts the report. Reuse that engine to avoid a second full
       // document boot; the timed fallback preserves navigation if it cannot attach.
@@ -903,7 +907,7 @@
     if (!copy || waiting) return;
     if (outdated) { const url = new URL(location.href); url.searchParams.set('preview','notice-' + Date.now()); location.assign(url.href); return; }
     track('click_generate_report');
-    const clickTracking = topic === 'life' ? window.fateH5.trackViewReadingClick() : null;
+    if (topic === 'life') window.fateH5.trackViewReadingClick();
     const step = progress();
     track('form_progress_' + step);
     if (step !== 'complete') {
@@ -914,7 +918,7 @@
       return;
     }
     window.fateH5.warmReportExperience?.();
-    startReport(undefined,clickTracking);
+    startReport();
   }
 
   function mount() {

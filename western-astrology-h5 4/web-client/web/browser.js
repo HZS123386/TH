@@ -179,6 +179,9 @@ function finishFateBoot(appReady){
   try{sessionStorage.removeItem(fateBootRetryKey);}catch{}
   document.getElementById('fate-startup')?.remove();
   if (appReady && fateOpeningReportId) {
+    document.documentElement.removeAttribute('data-opening-report');
+    const generationStatus=document.getElementById('fate-generation-status');
+    if(generationStatus)generationStatus.hidden=true;
     try {
       const state = {...history.state}, url = new URL(location.href);
       if (state.openingReport === fateOpeningReportId || url.searchParams.has('from_form')) {
@@ -195,7 +198,7 @@ window.fateBoot={
   embedded:fateEmbeddedBrowser,
   openingReportId:fateOpeningReportId,
   compatibility:fateBootRetry?.compatibility===true,
-  stage(stage){if(fateBootFinished||(fateBootFailed&&stage!=='retry'&&stage!=='failed'))return;if(stage==='engine'||stage==='app')fateBootPhase=stage;const startup=document.getElementById('fate-startup');if(startup)startup.dataset.state=stage;const status=document.getElementById('fate-startup-status');if(status)status.textContent=fateBootLabels[stage]||fateBootLabels.app;},
+  stage(stage){if(fateBootFinished||(fateBootFailed&&stage!=='retry'&&stage!=='failed'))return;if(stage==='engine'||stage==='app')fateBootPhase=stage;const label=fateBootLabels[stage]||fateBootLabels.app;const startup=document.getElementById('fate-startup');if(startup)startup.dataset.state=stage;const status=document.getElementById('fate-startup-status');if(status)status.textContent=label;if(fateOpeningReportId){const generation=document.getElementById('fate-generation-status-message');if(generation)generation.textContent=label;}},
   fail(reason = 'runtime_boot_' + fateBootPhase){
     if(fateHttpsUpgrading||fateBootFinished||fateBootFailed)return;
     fateBootFailed=true;clearTimeout(fateBootSlow);clearTimeout(fateBootHtml);clearTimeout(fateBootWatchdog);
@@ -216,6 +219,7 @@ window.fateBoot={
       },700);
       return;
     }
+    if(fateOpeningReportId){document.documentElement.removeAttribute('data-opening-report');const generation=document.getElementById('fate-generation-status');if(generation)generation.hidden=true;}
     window.fateBirthForm?.engineFailed();
     this.stage('failed');const button=document.getElementById('fate-startup-retry');if(button)button.hidden=false;
   },
@@ -589,11 +593,11 @@ window.addEventListener('online', () => {
 try { fateVisitContext(); } catch {}
 let fateReportWarm, fateReportAppStarting = false;
 function warmFateReportExperience() {
-  // Instagram's WebView needs the deliberately lightweight path to protect its
-  // small memory budget. Facebook can safely spend the remaining
-  // form/API time starting Flutter; otherwise its cold report navigation leaves
-  // only the body background visible for several seconds.
-  if (fateReportWarm || fateMetaBrowser === 'instagram') return fateReportWarm;
+  // Meta WebViews have a small, shared UI/renderer budget. Starting Flutter or
+  // CanvasKit while the native form is submitting can block both iOS and
+  // Android Facebook for seconds. Keep the whole submission native and boot
+  // Flutter only after the accepted report navigation.
+  if (fateReportWarm || fateEmbeddedBrowser) return fateReportWarm;
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
   const constrained = connection?.saveData || /(^|-)2g$/i.test(connection?.effectiveType || '');
   const warm = async (path, priority = 'high') => {

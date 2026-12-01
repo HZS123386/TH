@@ -244,13 +244,16 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
     await expect(page).toHaveURL(/report\.html\?id=embedded-accepted-report&lang=zh$/);
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(requested.some(path => path.endsWith('/report-loading-animated.webp')),false);
     await page.evaluate(() => window.fateBoot.ready());
     await expect(page.locator('#accepted-report')).toBeVisible();
+    await expect(page.locator('#fate-generation-status')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(await page.evaluate(() => window.fateBoot.openingReportId),'embedded-accepted-report');
+    assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
     assert.match(owner,/^[0-9a-f]{48}$/);
     assert.equal(popups,0);
   } finally {
