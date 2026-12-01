@@ -1,0 +1,188 @@
+{
+  "810101": {
+    "name": "中西區 Central and Western District",
+    "latitude": 22.2748365,
+    "longitude": 114.1487373,
+    "source": "https://www.openstreetmap.org/relation/2558879"
+  },
+  "810102": {
+    "name": "灣仔區 Wan Chai District",
+    "latitude": 22.273947,
+    "longitude": 114.1817487,
+    "source": "https://www.openstreetmap.org/relation/2558883"
+  },
+  "810103": {
+    "name": "東區 Eastern District",
+    "latitude": 22.2730777,
+    "longitude": 114.2335938,
+    "source": "https://www.openstreetmap.org/relation/2558880"
+  },
+  "810104": {
+    "name": "南區 Southern District",
+    "latitude": 22.219269,
+    "longitude": 114.2252234,
+    "source": "https://www.openstreetmap.org/relation/2558881"
+  },
+  "810105": {
+    "name": "油尖旺區 Yau Tsim Mong District",
+    "latitude": 22.3073175,
+    "longitude": 114.1654808,
+    "source": "https://www.openstreetmap.org/relation/2670978"
+  },
+  "810106": {
+    "name": "深水埗區 Sham Shui Po District",
+    "latitude": 22.331254,
+    "longitude": 114.1593014,
+    "source": "https://www.openstreetmap.org/relation/2800200"
+  },
+  "810107": {
+    "name": "九龍城區 Kowloon City District",
+    "latitude": 22.3216538,
+    "longitude": 114.1887,
+    "source": "https://www.openstreetmap.org/relation/2800201"
+  },
+  "810108": {
+    "name": "黃大仙區 Wong Tai Sin District",
+    "latitude": 22.3447333,
+    "longitude": 114.20201,
+    "source": "https://www.openstreetmap.org/relation/2800277"
+  },
+  "810109": {
+    "name": "觀塘區 Kwun Tong District",
+    "latitude": 22.3086486,
+    "longitude": 114.227661,
+    "source": "https://www.openstreetmap.org/relation/2800276"
+  },
+  "810110": {
+    "name": "北區 North District",
+    "latitude": 22.5169493,
+    "longitude": 114.2135928,
+    "source": "https://www.openstreetmap.org/relation/9159733"
+  },
+  "810111": {
+    "name": "大埔區 Tai Po District",
+    "latitude": 22.4809712,
+    "longitude": 114.3040865,
+    "source": "https://www.openstreetmap.org/relation/9159737"
+  },
+  "810112": {
+    "name": "沙田區 Sha Tin District",
+    "latitude": 22.3915971,
+    "longitude": 114.2081364,
+    "source": "https://www.openstreetmap.org/relation/8477820"
+  },
+  "810113": {
+    "name": "西貢區 Sai Kung District",
+    "latitude": 22.3070096,
+    "longitude": 114.3713299,
+    "source": "https://www.openstreetmap.org/relation/8189562"
+  },
+  "810114": {
+    "name": "荃灣區 Tsuen Wan District",
+    "latitude": 22.364981,
+    "longitude": 114.0776625,
+    "source": "https://www.openstreetmap.org/relation/8368100"
+  },
+  "810115": {
+    "name": "屯門區 Tuen Mun District",
+    "latitude": 22.3788328,
+    "longitude": 113.9528336,
+    "source": "https://www.openstreetmap.org/relation/8480494"
+  },
+  "810116": {
+    "name": "元朗區 Yuen Long District",
+    "latitude": 22.456686,
+    "longitude": 114.0207403,
+    "source": "https://www.openstreetmap.org/relation/8480823"
+  },
+  "810117": {
+    "name": "葵青區 Kwai Tsing District",
+    "latitude": 22.3410054,
+    "longitude": 114.1042653,
+    "source": "https://www.openstreetmap.org/relation/7351646"
+  },
+  "810118": {
+    "name": "離島區 Islands District",
+    "latitude": 22.2281667,
+    "longitude": 113.9876167,
+    "source": "https://www.openstreetmap.org/relation/8191142"
+  },
+  "820101": {
+    "name": "花地瑪堂區 Nossa Senhora de Fátima",
+    "latitude": 22.2103163,
+    "longitude": 113.548344,
+    "source": "https://www.openstreetmap.org/relation/9506156"
+  },
+  "820102": {
+    "name": "花王堂區 Santo António",
+    "latitude": 22.2009189,
+    "longitude": 113.5419828,
+    "source": "https://www.openstreetmap.org/relation/9506168"
+  },
+  "820103": {
+    "name": "大堂區 Sé",
+    "latitude": 22.190888,
+    "longitude": 113.547332,
+    "source": "https://www.openstreetmap.org/relation/12107627"
+  },
+  "820104": {
+    "name": "望德堂區 São Lázaro",
+    "latitude": 22.1998958,
+    "longitude": 113.5489481,
+    "source": "https://www.openstreetmap.org/relation/12107628"
+  },
+  "820105": {
+    "name": "風順堂區 São Lourenço",
+    "latitude": 22.1885104,
+    "longitude": 113.5348815,
+    "source": "https://www.openstreetmap.org/relation/12107629"
+  },
+  "820106": {
+    "name": "嘉模堂區 Nossa Senhora do Carmo",
+    "latitude": 22.1527264,
+    "longitude": 113.5583941,
+    "source": "https://www.openstreetmap.org/relation/5758865"
+  },
+  "820107": {
+    "name": "聖方濟各堂區 São Francisco Xavier",
+    "latitude": 22.1260817,
+    "longitude": 113.5676443,
+    "source": "https://www.openstreetmap.org/relation/5758866"
+  },
+  "820108": {
+    "name": "路氹城 Cotai",
+    "latitude": 22.1418553,
+    "longitude": 113.5660965,
+    "source": "https://www.openstreetmap.org/relation/5407220"
+  },
+  "820109": {
+    "name": "新城A區 Zona A dos Novos Aterros Urbanos",
+    "latitude": 22.200427,
+    "longitude": 113.5673285,
+    "source": "https://www.openstreetmap.org/relation/12127108"
+  },
+  "653132": {
+    "name": "岑岭县 سېنلىڭ ناھىيىسى",
+    "latitude": 36.3981607,
+    "longitude": 76.6589648,
+    "source": "https://www.openstreetmap.org/relation/20378208"
+  },
+  "653228": {
+    "name": "和康县 خېكاڭ (شەيدۇللا) ناھىيىسى",
+    "latitude": 36.3517941,
+    "longitude": 78.0277912,
+    "source": "https://www.openstreetmap.org/relation/18472100"
+  },
+  "653229": {
+    "name": "和安县 خېئەن (قىزىليۇلغۇن) ناھىيىسى",
+    "latitude": 35.9834211,
+    "longitude": 79.1881801,
+    "source": "https://www.openstreetmap.org/relation/18470226"
+  },
+  "659013": {
+    "name": "草湖市",
+    "latitude": 39.2693759,
+    "longitude": 75.9678769,
+    "source": "https://www.openstreetmap.org/relation/20460284"
+  }
+}

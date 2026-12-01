@@ -1,0 +1,132 @@
+.gender-select {
+  margin-top: 1.15rem;
+  max-width: 29rem;
+}
+
+.gender-heading {
+  color: var(--color-cream);
+  font-size: 1rem;
+  font-weight: 550;
+  letter-spacing: .01em;
+}
+
+.gender-option {
+  isolation: isolate;
+  min-height: 10.3rem;
+  padding: .55rem .3rem .85rem;
+  overflow: hidden;
+  border: 1px solid #9e85b132;
+  border-radius: 1.35rem;
+  background: linear-gradient(155deg, #37254365, #1b142b94 70%);
+  color: #e7ceff;
+  -webkit-tap-highlight-color: transparent;
+  transition: border-color .25s, background .25s, box-shadow .25s, transform .25s;
+}
+
+.gender-option[data-gender="male"] { color: #bce6ff; }
+.gender-option[data-gender="nonbinary"] { color: var(--color-acid); }
+
+.gender-aura {
+  position: absolute;
+  z-index: -1;
+  inset: .15rem 0 1.6rem;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, currentColor, transparent 65%);
+  opacity: .12;
+  transition: opacity .3s, transform .5s;
+}
+
+.gender-symbol {
+  width: min(100%, 7.2rem);
+  height: auto;
+  flex: 0 0 auto;
+  overflow: visible;
+  transition: transform .4s;
+}
+
+.gender-symbol-orbit { transform: rotate(-25deg); transform-origin: 54px 54px; }
+.gender-symbol-stars { opacity: .65; }
+.gender-symbol-glyph { filter: drop-shadow(0 0 4px currentColor); }
+
+.gender-label {
+  position: relative;
+  padding-inline: .15rem;
+  color: var(--color-cream);
+  font-size: .95rem;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gender-description {
+  display: block;
+  max-width: 100%;
+  margin-top: .4rem;
+  color: var(--color-mist);
+  font-size: .75rem;
+  font-weight: 400;
+  line-height: 1.6;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+.gender-description > span { display: block; }
+
+.gender-light {
+  position: absolute;
+  bottom: 0;
+  left: 24%;
+  right: 24%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, currentColor, transparent);
+  opacity: .45;
+  box-shadow: 0 -3px 14px currentColor;
+  transition: opacity .3s, transform .3s;
+}
+
+.gender-option[aria-pressed="true"] {
+  border-color: currentColor;
+  background: linear-gradient(155deg, #4932588f, #21172f);
+  box-shadow: inset 0 0 22px #c6a8ed14;
+}
+
+.gender-option:focus-visible { outline-offset: 4px; }
+.gender-option:active { transform: scale(.96); border-color: currentColor; }
+.gender-option:active .gender-aura { opacity: .28; transform: scale(1.25); }
+.gender-option:focus-visible .gender-symbol { transform: translateY(-3px); }
+.gender-option:focus-visible .gender-light { opacity: 1; transform: scaleX(1.35); }
+
+@media (hover: hover) {
+  .gender-option:hover { border-color: currentColor; transform: translateY(-3px); }
+  .gender-option:hover .gender-aura { opacity: .22; transform: scale(1.15); }
+  .gender-option:hover .gender-symbol { transform: translateY(-3px); }
+  .gender-option:hover .gender-light { opacity: 1; transform: scaleX(1.35); }
+  .gender-option:active { transform: scale(.96); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .gender-symbol-orbit { animation: gender-orbit-drift 24s linear infinite; }
+  .gender-option[data-gender="male"] .gender-symbol-orbit { animation-delay: -8s; }
+  .gender-option[data-gender="nonbinary"] .gender-symbol-orbit { animation-delay: -16s; }
+}
+
+@keyframes gender-orbit-drift {
+  from { transform: rotate(-25deg); }
+  to { transform: rotate(335deg); }
+}
+
+@media (max-width: 47.99rem) {
+  .gender-select { margin: 1.05rem auto 0; }
+  .gender-option { min-height: 9.3rem; }
+}
+
+@media (max-width: 360px) {
+  .gender-heading { font-size: .9rem; }
+  .gender-option { min-height: 8.6rem; border-radius: 1.1rem; }
+  .gender-label { font-size: .8rem; }
+  .gender-description { font-size: .72rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gender-option, .gender-aura, .gender-symbol, .gender-light { transition: none; }
+}

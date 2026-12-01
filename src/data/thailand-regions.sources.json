@@ -1,0 +1,81 @@
+{
+  "snapshot": "2026.10.23",
+  "importedAt": "2026-11-27",
+  "counts": {
+    "province": 77,
+    "district": 928,
+    "subdistrict": 7436
+  },
+  "total": 8441,
+  "sharedRegionCodes": [
+    "100905",
+    "100910",
+    "101401",
+    "101406",
+    "102601",
+    "102602",
+    "103401",
+    "103402",
+    "103403",
+    "104401",
+    "104402",
+    "104403",
+    "104702",
+    "104703",
+    "105002",
+    "105003",
+    "105004",
+    "105005"
+  ],
+  "coordinates": "WGS84 representative interior point; centroid where inside, otherwise scanline midpoint of largest polygon",
+  "boundaryVintage": "2022",
+  "dataRevision": "c2acd27908809b14442e3b5fce861448af3d3370",
+  "boundaryRevision": "5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf",
+  "chineseProvinceNameReferences": [
+    "https://www.mingyang.co.th/77changwat",
+    "https://pasajeen.com/province-in-thailand/",
+    "https://www.thailand.go.th/issue-focus-detail/5-hidden-gems-in-lesser-known-cities-in-thailand-await-your-exploration?hl=cn"
+  ],
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/data/c2acd27908809b14442e3b5fce861448af3d3370/json/provinces.json",
+      "sha256": "62399e4f6591d1f80a3255e462ec5a22eb48cfca7788a36e2b83f1d538e194ab"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/boundaries/5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf/provinces.geojson",
+      "sha256": "26741e78228724f03f39c35648027034c75faaeb4fed6db0cb0b44e517a93eac"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/data/c2acd27908809b14442e3b5fce861448af3d3370/json/districts.json",
+      "sha256": "505f01d4c1baf27eab7f15854b52d1b6bccf98ae32434a03b1e5019c843a03de"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/boundaries/5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf/districts.geojson",
+      "sha256": "6c52e6c12bccdb7abeb67216f0dd28d3a6d4342b9d93e270e37b2f546def6d75"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/data/c2acd27908809b14442e3b5fce861448af3d3370/json/subdistricts.json",
+      "sha256": "831cd24e385896288ddc5a0d488364820c84f24544f7c533aab44ddcb15c1189"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/boundaries/5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf/subdistricts.geojson",
+      "sha256": "165f0659e4095775617250f6d75982685be4f0ec44ce589ed3e1b7419f0509f5"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/data/c2acd27908809b14442e3b5fce861448af3d3370/NOTICE",
+      "sha256": "271e74bbb36c38c8e7314fb82c3335ac38aaf0128103002541e3917874521c1e"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/data/c2acd27908809b14442e3b5fce861448af3d3370/LICENSE",
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/boundaries/5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf/NOTICE",
+      "sha256": "cc263642c5a07437e0e725498070889e9a3fa25de86b8435b8ef8e4d487c14df"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/GeoThai/boundaries/5b0fc5e329f562152b2ffa6a3a597dd81d9a6adf/LICENSE",
+      "sha256": "26d9706f1a4fffe751365b249c23f8bcb0bb2aff2c76f57608bc6bffe002001d"
+    }
+  ]
+}

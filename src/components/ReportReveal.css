@@ -1,0 +1,208 @@
+@reference "../index.css";
+
+.report-reveal {
+  max-width: 27.5rem;
+  padding: clamp(.7rem, 2.6vh, 1.6rem) 0 1.75rem;
+  --folio-light: color-mix(in srgb, var(--folio-tint) 41%, #f7dac3);
+}
+
+.folio-card {
+  padding: clamp(1rem, 3.8vw, 1.65rem);
+  border: 1px solid #ae88ad70;
+  border-radius: 1.45rem;
+  background:
+    radial-gradient(ellipse at 50% 35%, color-mix(in srgb, var(--folio-tint) 14%, transparent), transparent 51%),
+    linear-gradient(152deg, #2a1a37, #161327 55%, #21162c);
+  box-shadow: 0 14px 40px #0d07183d;
+}
+.folio-card::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: .38rem;
+  border: 1px solid #d9b8c524;
+  border-radius: 1.12rem;
+  background:
+    radial-gradient(1.4px 1.4px at 17% 14%, #f4d9b3 80%, transparent),
+    radial-gradient(1px 1px at 79% 11%, #e3b3eb 80%, transparent),
+    radial-gradient(1.3px 1.3px at 87% 38%, #cabde9 80%, transparent),
+    radial-gradient(1px 1px at 9% 49%, #c3b2fb 80%, transparent),
+    radial-gradient(1px 1px at 68% 54%, #f4d4ba 80%, transparent);
+}
+.folio-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.38rem, 5.9vw, 1.9rem);
+  font-weight: 710;
+  line-height: 1.32;
+  color: var(--color-cream);
+}
+.folio-title:focus { outline: none; }
+.folio-identity { margin-top: .22rem; color: #d7c9d8; font-size: .87rem; }
+
+.folio-sky {
+  @apply relative isolate grid items-center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr) minmax(0, 1fr);
+  margin: .4rem 0 .7rem;
+}
+.folio-sky::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 50% 15% auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #bd95ba6b 19%, #dcc0a494 50%, #bd95ba6b 81%, transparent);
+}
+.folio-trait {
+  @apply relative flex min-w-0 flex-col items-center text-center;
+  color: var(--folio-light);
+}
+.folio-trait strong { margin-top: .27rem; color: #f5e9df; font-size: .94rem; line-height: 1.45; }
+.folio-trait small, .folio-placement-label { color: #c1b4c9; font-size: .75rem; line-height: 1.45; }
+.folio-portrait {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 10.2rem);
+  aspect-ratio: 1;
+  isolation: isolate;
+}
+.folio-portrait::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -12%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--folio-tint), transparent 67%);
+  opacity: .3;
+  transition: opacity .9s;
+}
+.folio-portrait[data-lit="true"]::before { opacity: .55; }
+.folio-dial { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--folio-light); stroke: currentColor; }
+.folio-dial-orbit { stroke-dasharray: 503; stroke-opacity: .66; animation: folio-trace 1.5s cubic-bezier(.3,.6,.3,1) both; }
+.folio-zodiac {
+  position: absolute;
+  inset: 12%;
+  overflow: hidden;
+  border-radius: 50%;
+  background: radial-gradient(circle at 45% 29%, #3d2949, #161123 75%);
+  box-shadow: 0 0 1rem #110b204f;
+}
+.folio-zodiac .zodiac-emblem {
+  animation: none;
+  opacity: 0;
+  transform: scale(.83);
+  mix-blend-mode: screen;
+  transition: transform 1.35s cubic-bezier(.16,.75,.2,1), opacity .88s;
+}
+.folio-portrait[data-lit="true"] .zodiac-emblem { opacity: 1; transform: scale(1.02); }
+.folio-birthlight {
+  position: absolute;
+  inset: 17%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff3ce, transparent 61%);
+  transform: scale(.3);
+  opacity: .65;
+}
+.folio-portrait[data-lit="true"] .folio-birthlight { animation: folio-flash .88s ease-out both; }
+@keyframes folio-trace { from { stroke-dashoffset: 503; } to { stroke-dashoffset: 0; } }
+@keyframes folio-flash { 23% { transform: scale(.7); opacity: .85; } to { transform: scale(1.15); opacity: 0; } }
+
+.folio-file {
+  border-block: 1px solid #b298c13d;
+  background: #17102075;
+}
+.folio-file-toggle { min-height: 2.75rem; padding: .47rem .65rem; color: #dfd3e5; font-size: .86rem; font-weight: 650; }
+.folio-file-toggle > svg { color: var(--folio-light); }
+.folio-file-toggle:disabled { cursor: default; }
+.folio-file-toggle:not(:disabled):hover { background: #ceb0e10d; }
+.folio-chevron { transition: transform .32s; }
+.folio-file-toggle[aria-expanded="true"] .folio-chevron { transform: rotate(180deg); }
+.folio-file-toggle:disabled .folio-chevron { visibility: hidden; }
+.folio-file-body, .folio-stage-slot { grid-template-rows: 0fr; transition: grid-template-rows .38s cubic-bezier(.26,.68,.27,1); }
+.folio-file-body[data-open="true"], .folio-stage-slot[data-open="true"] { grid-template-rows: 1fr; }
+.folio-facts { padding: 0 .65rem .32rem; }
+.folio-fact {
+  @apply grid items-baseline;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .65rem;
+  border-top: 1px solid #ac91b521;
+  padding: .37rem 0;
+  font-size: .8rem;
+  line-height: 1.48;
+}
+.folio-fact dt { color: #c7b9d1; }
+.folio-fact dt svg { flex-shrink: 0; color: var(--folio-light); }
+.folio-fact dd { text-align: right; color: #f7eff1; overflow-wrap: anywhere; }
+.folio-fact, .folio-placement { transition: opacity .36s, transform .42s, visibility .36s; }
+.folio-fact[data-visible="false"], .folio-placement[data-visible="false"] { visibility: hidden; opacity: 0; transform: translateY(.38rem); }
+.folio-placements {
+  padding: .82rem 0 .15rem;
+}
+.folio-placement { --sign-ink: #ccbaff; text-align: center; }
+.folio-placement[data-kind="sun"] { --sign-ink: #f5c985; border-inline: 1px solid #b695b637; }
+.folio-placement[data-kind="ascendant"] { --sign-ink: #9bd8e5; }
+.folio-placement-label { order: 1; margin-top: auto; padding-top: .14rem; }
+.folio-glyph {
+  display: grid;
+  place-items: center;
+  height: 2.45rem;
+  color: var(--sign-ink);
+  font: 1.95rem/1 "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols", sans-serif;
+  text-shadow: 0 0 15px color-mix(in srgb, var(--sign-ink) 40%, transparent);
+}
+.folio-sign-name { font-size: .92rem; line-height: 1.45; font-weight: 660; }
+.folio-approx { margin-top: .75rem; color: #c6b8cb; font-size: .74rem; line-height: 1.55; text-align: center; text-wrap: pretty; }
+
+.folio-guide { margin: 0 .35rem .7rem; animation: folio-appear .42s ease-out both; }
+.folio-guide-avatar {
+  position: relative;
+  width: 2.8rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid #d4b3b0b3;
+  box-shadow: 0 0 1rem #a480e030;
+  background: #241634;
+}
+.folio-guide-avatar img { position: absolute; width: 201%; max-width: none; left: -50.5%; top: -7%; }
+.folio-guide-bubble {
+  position: relative;
+  border: 1px solid #8f729d70;
+  border-radius: .9rem .9rem .9rem .2rem;
+  padding: .52rem .82rem .6rem;
+  background: linear-gradient(110deg, #352340, #231a31);
+  color: #f6eaf1;
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.folio-guide-name { color: #f3c897; font-size: .69rem; font-weight: 700; margin-bottom: .06rem; }
+.folio-guide-text {
+  mask-image: linear-gradient(#000 41%, transparent 60%);
+  mask-size: 100% 300%;
+  animation: folio-ink .62s ease-out both;
+}
+@keyframes folio-ink { from { mask-position: 0 100%; } to { mask-position: 0 0; } }
+.folio-action { margin-top: .82rem; }
+.folio-continue { width: min(100%, 21rem); animation: folio-appear .33s ease-out both; }
+.folio-skip { display: inline-flex; min-height: 2.75rem; align-items: center; gap: .42rem; color: var(--color-mist); padding-inline: .7rem; font-size: .83rem; }
+.folio-skip:hover { color: var(--color-cream); }
+@keyframes folio-appear { from { opacity: 0; transform: translateY(.4rem); } to { opacity: 1; transform: none; } }
+
+@media (max-height: 730px) and (max-width: 40rem) {
+  .report-reveal { padding-top: .62rem; }
+  .folio-card { padding: .72rem .9rem; }
+  .folio-portrait { max-width: 7rem; }
+  .folio-sky { margin-block: .18rem .4rem; }
+  .folio-placements { padding: .45rem 0 .1rem; }
+  .folio-glyph { height: 1.92rem; font-size: 1.63rem; }
+  .folio-sign-name { font-size: .86rem; }
+  .folio-guide { margin-bottom: .48rem; gap: .54rem; }
+  .folio-guide-avatar { width: 2.45rem; }
+  .folio-guide-bubble { padding: .36rem .66rem .42rem; font-size: .83rem; }
+}
+@media (min-width: 40.01rem) and (max-height: 900px) {
+  .report-reveal { padding-top: .85rem; }
+  .folio-card { padding: .95rem 1.3rem; }
+  .folio-sky { margin-block: .18rem .5rem; }
+  .folio-portrait { max-width: 8.3rem; }
+}

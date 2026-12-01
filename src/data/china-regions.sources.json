@@ -1,0 +1,71 @@
+{
+  "importedAt": "2026-11-27",
+  "counts": {
+    "province": 34,
+    "city": 355,
+    "district": 3244
+  },
+  "total": 3633,
+  "coverage": {
+    "mainlandProvinceLevels": 31,
+    "hongKongDistricts": 18,
+    "macaoSubregions": 9,
+    "taiwanCityCounties": 22,
+    "taiwanDistricts": 368,
+    "extraManagementDistricts": [
+      "232761",
+      "632825"
+    ]
+  },
+  "nameRevision": "a240ac54322fcd65a9c01b306f9c2d886a910199",
+  "coordinateRelease": "2025.251231.260403",
+  "taiwanCoordinateSnapshot": "2016-08-12",
+  "coordinates": "WGS84 representative regional centers; mainland AreaCity GCJ-02 centers approximately inverse-converted to WGS84. Taiwan county/city points are arithmetic means of published district centers; Macau New Town uses its Area A point. These are not address or surveyed points.",
+  "sourceLicenses": {
+    "mumuy/data_location": "MIT, Copyright (c) 2024 Haole Zheng",
+    "xiangyuecn/AreaCity-JsSpider-StatsGov": "MIT, Copyright (c) 2019 xiangyuecn",
+    "ChunghwaPost": "Open Government Data License Taiwan 1.0: https://data.gov.tw/license",
+    "OSM": "OpenStreetMap contributors, ODbL 1.0: https://opendatacommons.org/licenses/odbl/1-0/"
+  },
+  "buildDependencies": {
+    "opencc-python-reimplemented": "0.1.7",
+    "pypinyin": "0.55.0",
+    "py7zr": "1.1.4"
+  },
+  "sources": [
+    {
+      "file": "mumuy-list.json",
+      "url": "https://raw.githubusercontent.com/mumuy/data_location/a240ac54322fcd65a9c01b306f9c2d886a910199/list.json",
+      "sha256": "848d00f6e09ea3d292c666648f763920ab8c94b8c83874971c680bf168cf307a"
+    },
+    {
+      "file": "ok_data_level3-4.csv.7z",
+      "url": "https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/download/2025.251231.260403/ok_data_level3-4.csv.7z",
+      "sha256": "0b181b4105c32b2631b1c8c8654859f10684c3748b188ebe08f342291dec1169"
+    },
+    {
+      "file": "ok_geo.csv.7z",
+      "url": "https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/download/2025.251231.260403/ok_geo.csv.7z",
+      "sha256": "675c3e9b8dec6444994d3ef53259a145304f6a957db8a5e601e55c0b9e61e21a"
+    },
+    {
+      "file": "taiwan-post.xml",
+      "url": "https://www.post.gov.tw/post/download/1050812_%E8%A1%8C%E6%94%BF%E5%8D%80%E7%B6%93%E7%B7%AF%E5%BA%A6%28toPost%29.xml",
+      "sha256": "5bdc716df9170166b3e62183a38b69851ca1d95208964485a3d8cc291316a8d7"
+    }
+  ],
+  "buildInputs": {
+    "mumuy-list.json": "848d00f6e09ea3d292c666648f763920ab8c94b8c83874971c680bf168cf307a",
+    "ok_data_level3.csv": "dd5a1594565b65fa3fea5ce4b9935e0b28908226949ae44f07ebfd533428e8ff",
+    "ok_geo.csv": "ac2641b1cb137d099779f49b21b965919591af9d82a29a911f6270530fef8ed7",
+    "taiwan-post.xml": "5bdc716df9170166b3e62183a38b69851ca1d95208964485a3d8cc291316a8d7"
+  },
+  "osmSupplement": {
+    "file": "scripts/data/china-osm-centers.json",
+    "publicCopy": "/china-osm-centers.json",
+    "retrievedAt": "2026-11-27",
+    "records": 31,
+    "sha256": "ad486bbb037516ed9090ef3866e5f80fc3e521fdc7e44447b9b7625a6fc3a6ec"
+  },
+  "outputSha256": "fb8457832b64397ca4c2e16331616e27102d0fb044ad373770e493337522f263"
+}
