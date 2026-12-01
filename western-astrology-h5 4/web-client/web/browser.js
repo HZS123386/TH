@@ -678,11 +678,20 @@ window.fateH5 = {
     document.body.append(form);form.submit();form.remove();
   },
   pageReady(page) {
-    if(page==='app-ready')requestAnimationFrame(()=>requestAnimationFrame(()=>{
-      rememberFateVisit();
-      window.fateBoot.ready();
-      trackFatePageView();
-    }));
+    if(page==='app-ready'){
+      let completed=false;
+      const complete=()=>{
+        if(completed)return;
+        completed=true;
+        rememberFateVisit();
+        window.fateBoot.ready();
+        trackFatePageView();
+      };
+      // Meta WebViews can suspend animation frames while their browser chrome is
+      // settling. Never make the native-to-Flutter handoff depend on rAF alone.
+      setTimeout(complete,320);
+      requestAnimationFrame(()=>requestAnimationFrame(complete));
+    }
     if(!fatePerfEnabled)return;
     requestAnimationFrame(()=>console.debug('[FATE H5 performance] '+JSON.stringify({page,readyMs:Math.round(performance.now()),resources:performance.getEntriesByType('resource').filter(e=>/api\/|main\.dart|skwasm|canvaskit|fonts\/|astrologer/.test(e.name)).map(e=>({name:new URL(e.name).pathname.replace(/(life-reports\/)\w{8,}/,'$1:id'),startMs:Math.round(e.startTime),endMs:Math.round(e.responseEnd),bytes:e.transferSize}))})));
   }

@@ -116,6 +116,15 @@ export async function buildLanding({release=false,noPub=false}={}){
       marriage: pick(data.marriage[lang],['title','form_hint']),
       generation: pick(data.generation[lang],['storage','busy','retry','previewTitle','preview','waiting','ready']),
       preparing: data.jy[lang].interpretation.steps.basics.status,
+      shell: {
+        title: jy.interpretation.title,
+        basics: jy.interpretation.steps.basics.title,
+        placements: jy.interpretation.steps.placements.title,
+        reading: jy.interpretation.steps.reading.title,
+        complete: jy.interpretation.complete,
+        preparing: jy.interpretation.awaitingContent,
+        birthDate: jy.date
+      },
       themes: Object.values(data.jyThemes).map(items => items.map(item => item[lang]))
     };
   }

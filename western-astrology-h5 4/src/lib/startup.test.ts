@@ -64,11 +64,12 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
       cookie.value = [...jar].map(([key,current]) => `${key}=${current}`).join("; ");
     },
   });
+  const requestAnimationFrame = vi.fn(() => 1);
   const context = {
     window, location, URL, URLSearchParams, Date, Event, setTimeout, clearTimeout, document, history,
     performance: { mark: vi.fn(), now: () => Date.now(), getEntriesByType: () => [{ type: options.navigationType ?? "navigate" }] },
     crypto: webcrypto, TextEncoder, indexedDB: options.indexedDB,
-    AbortController, fetch, console: { error: vi.fn() },
+    AbortController, fetch, console: { error: vi.fn() }, requestAnimationFrame,
     sessionStorage: window.sessionStorage,
     preloadEngineAssets: vi.fn(),
     _flutter: { buildConfig: { engineRevision: "test-engine" }, loader: { load: vi.fn(async (_options: any) => {}) } },
@@ -82,7 +83,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   };
   const emit = (type: string, event = {}) => { for (const listener of listeners.get(type) ?? []) listener(event); };
   const clickRetry = () => document.addEventListener.mock.calls.find(([type]) => type === "click")?.[1]({ target: { closest: () => button } });
-  return { boot: window.fateBoot, h5: window.fateH5, window, document, fetch, location, status, button, startup, storage, local, cookie, startFlutter, emit, clickRetry };
+  return { boot: window.fateBoot, h5: window.fateH5, window, document, fetch, location, status, button, startup, storage, local, cookie, startFlutter, emit, clickRetry, requestAnimationFrame };
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
@@ -94,7 +95,7 @@ it("deduplicates the reading-button conversion across tabs and posts only the la
   const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
   const local = new Map([["astro-life-report-key", owner]]);
   const markers = new Set(["line-claim:" + readingMarker]);
-  const values = new Map([...markers].map(marker => [marker,true]));
+  const values = new Map<string,unknown>([...markers].map(marker => [marker,true]));
   const db = {
     close() {},
     transaction() {
@@ -524,6 +525,18 @@ it.each(["report.html?id=retained-report", "privacy.html", "support.html"])(
     expect(page.location.replace).not.toHaveBeenCalled();
   },
 );
+
+it("finishes the app-ready handoff when an embedded browser suspends animation frames", async () => {
+  const page = openDocument(new Map(), false, { url:"http://127.0.0.1/thai-landing/privacy.html" });
+  page.h5.pageReady("app-ready");
+  expect(page.requestAnimationFrame).toHaveBeenCalledOnce();
+  expect(page.startup.remove).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(319);
+  expect(page.startup.remove).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(page.startup.remove).toHaveBeenCalledOnce();
+  expect(page.window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({type:"fate-app-ready"}));
+});
 
 it("records startup and page errors without exception text, duplicate frame errors, or private visits", () => {
   const page = openDocument();

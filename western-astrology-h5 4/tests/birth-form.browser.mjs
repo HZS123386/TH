@@ -341,7 +341,9 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(await page.evaluate(() => performance.getEntriesByName('fate-app-ready').length),0);
-    assert.equal(reads.length,0);
+    await expect(page.locator('.fate-generation-details')).toBeVisible();
+    assert.ok(reads.length > 0);
+    assert.ok(reads.every(query => query === ''));
     release();
     await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
     assert.equal(generated.input.user_question,undefined);
@@ -351,9 +353,9 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
-    await expect.poll(() => reads.some(query => query.includes('wait_preview=true')),{timeout:15000}).toBe(true);
-    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     releasePreview();
+    await expect.poll(() => reads.length >= 3,{timeout:15000}).toBe(true);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
     const accepted = calls.indexOf('POST /api/landing/consents');
     assert.ok(accepted >= 0 && accepted < calls.indexOf('POST /api/life-reports'));
@@ -522,6 +524,9 @@ test('iOS Safari shows generation immediately without loading planet media', asy
     });
     assert.equal(immediate.visible,true);
     assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('.fate-generation-details')).toHaveCount(1);
+    await expect(page.locator('.fate-generation-progress-card')).toHaveCount(1);
+    await expect(page.getByRole('progressbar',{includeHidden:true})).toHaveCount(1);
     await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
     assert.deepEqual(mediaRequests,[]);
@@ -596,6 +601,55 @@ test('Facebook Android shows generation immediately before the report request co
     assert.deepEqual(errors,[]);
   } finally {
     releasePost();
+    await context.close();
+  }
+});
+
+test('Facebook report entry shows the rich shell, follows server progress, and hands off without refresh',{timeout:60000},async () => {
+  const context = await browser.newContext({
+    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [];
+  let releaseEngine,reads = 0,documents = 0;
+  const engineGate = new Promise(resolve => { releaseEngine = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') documents++;
+      if (address.pathname.endsWith('/main.dart.wasm') || address.pathname.endsWith('/main.dart.js')) await engineGate;
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return route.fulfill({json:{ok:true,accepted_sequences:events.map(event => event.sequence)}});
+      }
+      if (address.pathname === '/api/life-reports/' + fixture.id) {
+        reads++;
+        if (reads === 1) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'queued',preview_generation_progress:{percent:0,completed:0,total:4,phase:'preview',sections:[]}}});
+        if (reads === 2) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'generating',preview_generation_progress:{percent:46,completed:2,total:4,phase:'preview',sections:[]}}});
+        return route.fulfill({json:fixture});
+      }
+      return route.fulfill({json:{recorded:true}});
+    });
+    await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th&from_form=1',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
+    await expect(page.locator('.fate-generation-details')).toBeVisible();
+    await expect(page.locator('.fate-generation-progress-card')).toBeVisible();
+    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow',/^(?:[1-9]|[1-9][0-9]|100)$/,{timeout:5000});
+    await expect(page.getByTestId('generation-percent')).toHaveText('100%',{timeout:15000});
+    assert.ok(reads >= 3);
+    assert.equal(documents,1);
+    releaseEngine();
+    await expect(page.locator('#fate-generation-status')).toBeHidden({timeout:30000});
+    await expect(page.locator('#fate-flutter')).toBeVisible();
+    assert.equal(documents,1);
+    assert.deepEqual(errors,[]);
+  } finally {
+    releaseEngine();
     await context.close();
   }
 });

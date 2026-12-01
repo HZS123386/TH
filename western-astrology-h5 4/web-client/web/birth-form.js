@@ -61,7 +61,7 @@
     document.documentElement.toggleAttribute('data-birth-visible',visible);
   }
 
-  function showGenerationStatus(visible) {
+  function showGenerationStatus(visible, input) {
     const status = byId('fate-generation-status');
     if (!status) return;
     clearTimeout(generationStatusTimer);
@@ -71,7 +71,10 @@
       byId('fate-generation-status-message').textContent = generation.preview || copy?.preparing || '';
       window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{
         title:generation.previewTitle || '',
-        message:generation.preview || copy?.preparing || ''
+        message:generation.preview || copy?.preparing || '',
+        percent:0,
+        target:7,
+        profile:input?.profile
       }}));
       generationStatusTimer = setTimeout(() => {
         if (!status.hidden) {
@@ -723,7 +726,7 @@
     // Paint a dependency-free state in the same tap task. Flutter and the
     // report request can then start asynchronously without leaving a blank
     // frame on cold Safari or embedded WebViews.
-    showGenerationStatus(true);
+    showGenerationStatus(true,input);
     show(true);
     const attached = submitToFlutter ||
       (window.fateH5.reportExperienceStarting?.() && await waitForFlutterAttach());
@@ -844,6 +847,12 @@
       if (typeof report?.id !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(report.id)) throw Error('badResult');
       if (!form.isConnected) return;
       acceptedReport = report;
+      window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{
+        reportId:report.id,
+        profile:report.input?.profile || requestInput.profile,
+        target:Math.max(7,Number(report.preview_generation_progress?.percent) || 0),
+        phase:report.preview_state === 'ready' ? 'ready' : report.preview_state === 'queued' ? 'queued' : 'generating'
+      }}));
       try {
         sessionStorage.setItem('active-preview',report.id);
       } catch {
