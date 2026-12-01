@@ -69,8 +69,16 @@
       const generation = copy?.generation || labels[language]?.generation || {};
       byId('fate-generation-status-title').textContent = generation.previewTitle || '';
       byId('fate-generation-status-message').textContent = generation.preview || copy?.preparing || '';
+      window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{
+        title:generation.previewTitle || '',
+        message:generation.preview || copy?.preparing || ''
+      }}));
       generationStatusTimer = setTimeout(() => {
-        if (!status.hidden) byId('fate-generation-status-message').textContent = generation.waiting || generation.preview || '';
+        if (!status.hidden) {
+          const message = generation.waiting || generation.preview || '';
+          byId('fate-generation-status-message').textContent = message;
+          window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{message}}));
+        }
       },8000);
     }
     status.hidden = !visible;

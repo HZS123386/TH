@@ -1,0 +1,23 @@
+@layer theme, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@source "./generation-shell.tsx";
+
+@keyframes fate-shell-progress {
+  0% { transform:translateX(-120%); }
+  55%,100% { transform:translateX(320%); }
+}
+
+.fate-shell-progress {
+  display:block;
+  width:40px;
+  height:100%;
+  border-radius:999px;
+  background:#efc878;
+  animation:fate-shell-progress 1.35s ease-in-out infinite;
+  will-change:transform;
+}
+
+@media (prefers-reduced-motion:reduce) {
+  .fate-shell-progress { animation-duration:2.8s; will-change:auto; }
+}

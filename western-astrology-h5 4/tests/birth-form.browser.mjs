@@ -442,6 +442,7 @@ test('desktop form shows generation immediately without a planet animation or do
       return reply({recorded:true});
     });
     await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('html')).toHaveAttribute('data-react-h5','ready');
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
@@ -453,10 +454,14 @@ test('desktop form shows generation immediately without a planet animation or do
     const immediate = await page.locator('#birth-submit').evaluate(button => {
       const started = performance.now();
       button.form.requestSubmit();
-      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+      const status = document.getElementById('fate-generation-status');
+      return {elapsed:performance.now() - started,visible:!status.hidden,
+        reactProgress:status.querySelector('.fate-shell-progress')?.getClientRects().length === 1};
     });
     assert.equal(immediate.visible,true);
+    assert.equal(immediate.reactProgress,true);
     assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('#fate-generation-status .fate-shell-progress')).toHaveCount(1);
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
@@ -566,6 +571,7 @@ test('Facebook Android shows generation immediately before the report request co
       return reply({recorded:true});
     });
     await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('html')).toHaveAttribute('data-react-h5','ready');
     assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'facebook');
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');

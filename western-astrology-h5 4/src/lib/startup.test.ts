@@ -88,21 +88,36 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("deduplicates the reading-button conversion across tabs and omits URL parameters", async () => {
+it("deduplicates the reading-button conversion across tabs and posts only the landing path", async () => {
   vi.useRealTimers();
   const owner = "a".repeat(48);
   const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
   const local = new Map([["astro-life-report-key", owner]]);
   const markers = new Set(["line-claim:" + readingMarker]);
+  const values = new Map([...markers].map(marker => [marker,true]));
   const db = {
     close() {},
     transaction() {
       const tx = {
         oncomplete: () => {}, onabort: () => {},
         objectStore: () => ({
-          add(_value: boolean, marker: string) {
-            if (markers.has(marker)) return queueMicrotask(() => tx.onabort());
+          get(marker: string) {
+            const request = { result: undefined as unknown, onsuccess: () => {} };
+            queueMicrotask(() => {
+              request.result = values.get(marker);
+              request.onsuccess();
+              queueMicrotask(() => tx.oncomplete());
+            });
+            return request;
+          },
+          add(value: unknown, marker: string) {
+            if (values.has(marker)) return queueMicrotask(() => tx.onabort());
             markers.add(marker);
+            values.set(marker,value);
+          },
+          put(value: unknown, marker: string) {
+            markers.add(marker);
+            values.set(marker,value);
             queueMicrotask(() => tx.oncomplete());
           },
         }),
@@ -130,14 +145,10 @@ it("deduplicates the reading-button conversion across tabs and omits URL paramet
   expect(fetch).toHaveBeenCalledOnce();
   expect(markers).toContain(readingMarker);
   const [destination, request] = fetch.mock.calls[0];
-  const pixel = new URL(destination);
-  expect(pixel.origin + pixel.pathname).toBe("https://www.facebook.com/tr/");
-  expect(pixel.searchParams.get("ev")).toBe("AddToCart");
-  expect(pixel.searchParams.get("dl")).toBe("https://fate.example/thai-landing/");
-  expect(pixel.searchParams.get("fbp")).toBe("fb.1.123456789.2345");
-  expect(pixel.searchParams.get("fbc")).toBe("fb.1.123456789.adClick");
-  expect([...pixel.searchParams.keys()].sort()).toEqual(["dl", "ev", "fbc", "fbp", "id", "ts"]);
-  expect(request).toMatchObject({ keepalive: true, referrerPolicy: "no-referrer" });
+  expect(new URL(destination,options.url).pathname).toBe("/api/landing/pixel/add-to-cart");
+  expect(request).toMatchObject({ method:"POST", keepalive:true });
+  expect(request.headers).toMatchObject({"Content-Type":"application/json","X-Report-Key":owner});
+  expect(JSON.parse(request.body)).toMatchObject({source_path:"/thai-landing/"});
   const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
   await privatePage.h5.trackViewReadingClick();
   expect(fetch).toHaveBeenCalledOnce();

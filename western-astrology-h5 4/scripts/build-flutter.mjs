@@ -7,6 +7,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
+import { build as viteBuild } from 'vite';
+import { transform as transformJavaScript } from 'esbuild';
 
 export const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 export const flutterRoot=path.join(projectRoot,'web-client');
@@ -53,6 +55,11 @@ export async function pruneSiteBackups(temporary=path.join(projectRoot,'tmp')){
 }
 export async function buildLanding({release=false,noPub=false}={}){
   await import('./prepare-flutter.mjs');
+  await viteBuild({configFile:path.join(projectRoot,'vite.h5.config.ts'),logLevel:'warn'});
+  const shellPath=path.join(projectRoot,'tmp','h5-shell','h5-shell.js');
+  const shellSource=await readFile(shellPath,'utf8');
+  const shellMinified=await transformJavaScript(shellSource,{loader:'js',format:'esm',target:'es2020',minify:true,legalComments:'eof'});
+  await writeFile(shellPath,shellMinified.code);
   const temporary=path.resolve(projectRoot,'tmp'),destination=path.resolve(projectRoot,'site');
   await mkdir(temporary,{recursive:true});
   const generated=await mkdtemp(path.join(temporary,'flutter-site-'));
@@ -74,6 +81,10 @@ export async function buildLanding({release=false,noPub=false}={}){
   const browserSource=await readFile(path.join(flutterRoot,'web','browser.js'),'utf8');
   const indexPath=path.join(generated,'index.html');
   let index=await readFile(indexPath,'utf8');
+  const reactShell='<link rel="stylesheet" href="h5-shell.css"><script type="module" src="h5-shell.js"></script>';
+  if(!index.includes('<!-- FATE_REACT_SHELL -->'))throw Error('Missing React H5 shell slot');
+  index=index.replace('<!-- FATE_REACT_SHELL -->',reactShell);
+  for(const file of ['h5-shell.js','h5-shell.css'])await cp(path.join(projectRoot,'tmp','h5-shell',file),path.join(generated,file));
   // Start loading the small Dart module as soon as the browser parses the entry.
   const runtimeSlot='<!-- FATE_WASM_RUNTIME_PRELOAD -->';
   if(!index.includes(runtimeSlot))throw Error('Missing Wasm runtime preload slot');
@@ -120,7 +131,7 @@ export async function buildLanding({release=false,noPub=false}={}){
   for (const page of ['report.html','privacy.html','support.html']) {
     await writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload));
   }
-  for(const file of ['main.dart.wasm','main.dart.mjs','main.dart.js','browser.js','runtime/report-pdf.js','fonts/pdf/NotoSansThai-Regular.ttf','fonts/pdf/NotoSansSC-Regular.ttf','fonts/pdf/NotoSansMyanmar-Regular.ttf','fonts/pdf/NotoSansKhmer-Regular.ttf','fonts/pdf/NotoSansLao-Regular.ttf','media/report-loading-web.mp4','media/report-loading-inline.mp4'])await stat(path.join(generated,file));
+  for(const file of ['h5-shell.js','h5-shell.css','main.dart.wasm','main.dart.mjs','main.dart.js','browser.js','runtime/report-pdf.js','fonts/pdf/NotoSansThai-Regular.ttf','fonts/pdf/NotoSansSC-Regular.ttf','fonts/pdf/NotoSansMyanmar-Regular.ttf','fonts/pdf/NotoSansKhmer-Regular.ttf','fonts/pdf/NotoSansLao-Regular.ttf','media/report-loading-web.mp4','media/report-loading-inline.mp4'])await stat(path.join(generated,file));
   const compressible=new Set(['.html','.js','.mjs','.css','.json','.svg','.wasm','.ttf','.otf']);
   for(const relative of await readdir(generated,{recursive:true})){
     if(!compressible.has(path.extname(relative)))continue;

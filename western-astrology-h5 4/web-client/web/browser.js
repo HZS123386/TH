@@ -311,7 +311,9 @@ function rememberFateClick(db, marker, initial) {
       const previous = read.result;
       // Preserve legacy markers so visitors previously counted are not sent again.
       if (previous === true || previous === false) return;
-      pending = previous ?? initial;
+      // A fresh click must not resend an event already claimed by another tab.
+      // Background/page-resume retries have no `initial` value and may resume it.
+      pending = previous === undefined ? initial : initial ? undefined : previous;
       if (previous === undefined && initial) store.add(initial, marker);
     };
     transaction.oncomplete = () => resolve(pending);
@@ -328,7 +330,7 @@ async function flushFateReadingClick(initial, recorded) {
   try {
     const event = await rememberFateClick(db, marker, initial);
     recorded();
-    if (!event || !fateTrackingAllowed() || navigator.onLine === false) return false;
+    if (!event || !fateTrackingAllowed() || window.navigator?.onLine === false) return false;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     let response;
@@ -359,7 +361,7 @@ function retryFateReadingClick(initial, recorded = () => {}) {
   fateMetaClickWork = fateMetaClickWork.then(() => flushFateReadingClick(initial, recorded)).catch(() => true).then(retry => {
     recorded();
     if (!retry) fateMetaRetries = 0;
-    if (retry && fateTrackingAllowed() && navigator.onLine !== false && document.visibilityState === 'visible' &&
+    if (retry && fateTrackingAllowed() && window.navigator?.onLine !== false && document.visibilityState === 'visible' &&
         fateMetaRetryTimer === undefined && fateMetaRetries < 3) {
       fateMetaRetryTimer = setTimeout(() => retryFateReadingClick(), 3000 * 2 ** fateMetaRetries++);
     }
@@ -598,7 +600,7 @@ function warmFateReportExperience() {
   // Android Facebook for seconds. Keep the whole submission native and boot
   // Flutter only after the accepted report navigation.
   if (fateReportWarm || fateEmbeddedBrowser) return fateReportWarm;
-  const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  const connection = window.navigator?.connection || window.navigator?.mozConnection || window.navigator?.webkitConnection;
   const constrained = connection?.saveData || /(^|-)2g$/i.test(connection?.effectiveType || '');
   const warm = async (path, priority = 'high') => {
     try {
