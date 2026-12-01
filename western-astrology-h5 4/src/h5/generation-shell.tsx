@@ -1,4 +1,4 @@
-import {useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {Suspense,lazy,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
 import './generation-shell.css';
@@ -27,8 +27,16 @@ type ShellLabels = {
 declare global {
   interface Window {
     fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>}>;
-    fateH5?:{ownerKey?:()=>string; metaBrowser?:string};
+    fateH5?:{
+      ownerKey?:()=>string;
+      metaBrowser?:string;
+      exportDocument?:(payload:string,format:string)=>Promise<string>;
+      trackFailure?:(path:string,code:string,method:string)=>void;
+      reportReady?:()=>void;
+    };
     fateBoot?:{fail?:(reason?:string)=>void};
+    fateWarmReactReport?:()=>Promise<unknown>;
+    fateOpenReactReport?:(reportId:string)=>boolean;
   }
 }
 
@@ -46,6 +54,38 @@ const defaults:Record<string,ShellLabels> = {
 
 const language = document.documentElement.lang || 'th';
 const labels:ShellLabels = {...(defaults[language] || defaults.th),...window.fateBirthCopies?.[language]?.shell};
+const ReportRoute = lazy(() => import('./report-route'));
+window.fateWarmReactReport = () => import('./report-route');
+
+function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
+  const [reportId,setReportId] = useState(reportIdFromLocation());
+  useEffect(() => {
+    if (!reportId) return;
+    const birth = document.getElementById('fate-birth');
+    if (birth) birth.hidden = true;
+    document.documentElement.removeAttribute('data-birth-visible');
+  },[reportId]);
+  useEffect(() => {
+    const open = (event:Event) => {
+      const id = (event as CustomEvent<{reportId?:string}>).detail?.reportId;
+      if (!id || !/^[A-Za-z0-9_-]{8,128}$/u.test(id)) return;
+      host.hidden = false;
+      setReportId(id);
+    };
+    window.addEventListener('fate-react-report-open',open);
+    return () => window.removeEventListener('fate-react-report-open',open);
+  },[host]);
+  return reportId
+    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute reportId={reportId}/></Suspense>
+    : <GenerationShell initial={initial}/>;
+}
+
+window.fateOpenReactReport = reportId => {
+  if (!/^[A-Za-z0-9_-]{8,128}$/u.test(reportId)) return false;
+  if (window.fateBoot) (window.fateBoot as typeof window.fateBoot & {openingReportId?:string}).openingReportId = reportId;
+  window.dispatchEvent(new CustomEvent('fate-react-report-open',{detail:{reportId}}));
+  return true;
+};
 
 function reportIdFromLocation() {
   if (!/\/report\.html$/u.test(location.pathname)) return undefined;
@@ -205,7 +245,9 @@ function BirthFormBridge({host}:{host:HTMLElement}) {
 const host = document.getElementById('fate-generation-status');
 if (host) {
   const initial = currentState(host);
-  createRoot(host).render(<GenerationShell initial={initial}/>);
+  const reportId = reportIdFromLocation();
+  if (reportId) host.hidden = false;
+  createRoot(host).render(<H5Root host={host} initial={initial}/>);
   document.documentElement.dataset.reactH5 = 'ready';
   performance.mark?.('fate-react-h5-ready');
 }

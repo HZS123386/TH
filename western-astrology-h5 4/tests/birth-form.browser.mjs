@@ -206,7 +206,11 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','refres
         releaseEngine();
       }
       releaseResponse();
-      await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
+      if (scenario === 'refresh-with-accepted-history-receipt') {
+        await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
+      } else {
+        await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
+      }
       assert.equal(jobs,1);
       assert.equal(posts.length,scenario === 'refresh-before-delivery' ? 2 : 1);
       assert.equal(new Set(posts).size,1);
@@ -354,13 +358,13 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
     releasePreview();
-    await expect.poll(() => reads.length >= 3,{timeout:15000}).toBe(true);
+    await expect.poll(() => reads.length >= 2,{timeout:15000}).toBe(true);
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
     const accepted = calls.indexOf('POST /api/landing/consents');
     assert.ok(accepted >= 0 && accepted < calls.indexOf('POST /api/life-reports'));
     await expect(page.locator('#fate-birth')).toBeHidden();
-    await expect(page.locator('#fate-flutter')).toBeVisible();
+    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible();
     await expect.poll(() => [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action').length).toBe(3);
     const failures = [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action');
     assert.deepEqual(failures.map(e => [e.page,e.failure_path,e.failure_code]).sort(),[
@@ -402,7 +406,7 @@ test('Instagram Android generation does not create a planet animation', async ()
       return route.fulfill({json:{recorded:true}});
     });
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th',{waitUntil:'domcontentloaded'});
-    await expect(page.locator('#fate-flutter')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
     await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
@@ -448,11 +452,10 @@ test('desktop form shows generation immediately without a planet animation or do
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
-    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
-    assert.equal(await page.evaluate(() => window.fateStartFlutter()),true);
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
+    await expect(page.locator('#birth-form')).toBeVisible();
     const immediate = await page.locator('#birth-submit').evaluate(button => {
       const started = performance.now();
       button.form.requestSubmit();
@@ -513,10 +516,10 @@ test('iOS Safari shows generation immediately without loading planet media', asy
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
-    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
+    await expect(page.locator('#birth-form')).toBeVisible();
     const immediate = await page.locator('#birth-submit').evaluate(button => {
       const started = performance.now();
       button.form.requestSubmit();
@@ -596,7 +599,7 @@ test('Facebook Android shows generation immediately before the report request co
     assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
-    await expect.poll(() => reportDocuments).toBe(1);
+    await expect.poll(() => reportDocuments).toBe(0);
     await page.goto('about:blank',{waitUntil:'commit'});
     assert.deepEqual(errors,[]);
   } finally {
@@ -612,7 +615,7 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
   });
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
   const errors = [];
-  let releaseEngine,reads = 0,documents = 0;
+  let releaseEngine,reads = 0,documents = 0,flutterRuntimeRequests = 0;
   const engineGate = new Promise(resolve => { releaseEngine = resolve; });
   try {
     const page = await context.newPage();
@@ -621,7 +624,7 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
       const request = route.request(), address = new URL(request.url());
       if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
       if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') documents++;
-      if (address.pathname.endsWith('/main.dart.wasm') || address.pathname.endsWith('/main.dart.js')) await engineGate;
+      if (address.pathname.endsWith('/main.dart.wasm') || address.pathname.endsWith('/main.dart.js')) { flutterRuntimeRequests++; await engineGate; }
       if (!address.pathname.startsWith('/api/')) return route.continue();
       if (address.pathname === '/api/landing/visits') {
         const events = request.postDataJSON()?.events || [];
@@ -644,9 +647,10 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     assert.ok(reads >= 3);
     assert.equal(documents,1);
     releaseEngine();
-    await expect(page.locator('#fate-generation-status')).toBeHidden({timeout:30000});
-    await expect(page.locator('#fate-flutter')).toBeVisible();
+    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
+    await expect(page.locator('#fate-flutter')).toBeHidden();
     assert.equal(documents,1);
+    assert.equal(flutterRuntimeRequests,0);
     assert.deepEqual(errors,[]);
   } finally {
     releaseEngine();
@@ -676,7 +680,7 @@ test('desktop handoff renders generation without any legacy or planet animation'
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    await expect(page.locator('#fate-flutter')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {

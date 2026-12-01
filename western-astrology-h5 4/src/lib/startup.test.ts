@@ -26,7 +26,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   const window = { dispatchEvent: vi.fn(), addEventListener: vi.fn((type: string, listener: (event: any) => void) => {
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   }) } as any;
-  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/report.html?lang=zh&id=retained-report");
+  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/privacy.html?lang=zh");
   const location = { href: url.href, host: url.host, hostname: url.hostname, pathname: url.pathname, protocol: url.protocol, search: url.search, reload: vi.fn(), replace: vi.fn() };
   const local = options.local ?? new Map<string, string>();
   const cookie = options.cookie ?? { value: "" };
@@ -514,10 +514,17 @@ it("keeps the landing form independent from Flutter startup", () => {
 
 it("preloads the Dart runtime on Flutter pages but not on the native landing entry", () => {
   expect(buildSource).toContain("writeFile(indexPath,index.replace(runtimeSlot,''))");
+  expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index.replace(runtimeSlot,''))");
   expect(buildSource).toContain("writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload))");
 });
 
-it.each(["report.html?id=retained-report", "privacy.html", "support.html"])(
+it("keeps report.html on the React route without starting Flutter", () => {
+  const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/report.html?id=retained-report" });
+  expect(page.startFlutter()).not.toHaveBeenCalled();
+  expect(page.startup.remove).toHaveBeenCalledOnce();
+});
+
+it.each(["privacy.html", "support.html"])(
   "starts Flutter immediately for %s and retains the original URL", (route) => {
     const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/" + route });
     expect(page.startFlutter()).toHaveBeenCalledOnce();
@@ -571,7 +578,7 @@ it("recovers a failed startup once and leaves persistent failures retryable", ()
   expect(first.status.textContent).toContain("正在重新加载");
   vi.advanceTimersByTime(700);
   expect(first.location.reload).toHaveBeenCalledTimes(1);
-  expect(first.location.search).toBe("?lang=zh&id=retained-report");
+  expect(first.location.search).toBe("?lang=zh");
   const second = openDocument(first.storage);
   expect(second.boot.compatibility).toBe(true);
   second.boot.fail();
@@ -653,7 +660,7 @@ it("shows the app when the official JS fallback succeeds after a Wasm import fai
 });
 
 it.each(["entrypoint", "engine", "runApp"])("retries a %s failure once and limits renderer fallback to entrypoint/engine failures", async (failure) => {
-  const first = openDocument(new Map(), false, { url: "https://fate.example/thai-landing/report.html?lang=zh&id=retained-report#section" });
+  const first = openDocument(new Map(), false, { url: "https://fate.example/thai-landing/privacy.html?lang=zh#section" });
   const load = first.startFlutter(vi.fn(async (options: any) => {
     if (failure === "entrypoint") throw Error("Wasm import failed");
     await options.onEntrypointLoaded({ initializeEngine: async () => {
@@ -665,7 +672,7 @@ it.each(["entrypoint", "engine", "runApp"])("retries a %s failure once and limit
   expect(load.mock.calls[0][0].config.renderer).toBeUndefined();
   await vi.advanceTimersByTimeAsync(700);
   expect(first.location.reload).toHaveBeenCalledOnce();
-  expect(first.location.href).toBe("https://fate.example/thai-landing/report.html?lang=zh&id=retained-report#section");
+  expect(first.location.href).toBe("https://fate.example/thai-landing/privacy.html?lang=zh#section");
 
   const second = openDocument(first.storage, false, { url: first.location.href });
   const initializeEngine = vi.fn(async (_config: any) => { throw Error("JS engine failed too"); });

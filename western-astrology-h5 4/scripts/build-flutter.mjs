@@ -137,8 +137,10 @@ export async function buildLanding({release=false,noPub=false}={}){
   // The landing form must be interactive without fetching Flutter. Only pages
   // rendered by Flutter receive the Dart module preload.
   await writeFile(indexPath,index.replace(runtimeSlot,''));
-  // Preserve the existing report.html deep links, including saved report IDs.
-  for (const page of ['report.html','privacy.html','support.html']) {
+  // The React report route needs no Flutter runtime preload. Keep Flutter only
+  // for the two informational compatibility routes that have not migrated.
+  await writeFile(path.join(generated,'report.html'),index.replace(runtimeSlot,''));
+  for (const page of ['privacy.html','support.html']) {
     await writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload));
   }
   for(const file of ['h5-shell.js','h5-shell.css','main.dart.wasm','main.dart.mjs','main.dart.js','browser.js','runtime/report-pdf.js','fonts/pdf/NotoSansThai-Regular.ttf','fonts/pdf/NotoSansSC-Regular.ttf','fonts/pdf/NotoSansMyanmar-Regular.ttf','fonts/pdf/NotoSansKhmer-Regular.ttf','fonts/pdf/NotoSansLao-Regular.ttf','media/report-loading-web.mp4','media/report-loading-inline.mp4'])await stat(path.join(generated,file));

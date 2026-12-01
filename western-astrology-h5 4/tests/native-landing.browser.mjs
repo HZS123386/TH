@@ -31,7 +31,7 @@ before(async () => {
       );
       return;
     }
-    const shellFile = /^\/thai-landing\/(h5-shell\.(?:js|css)|birth-form-[A-Za-z0-9_-]+\.js)$/.exec(address.pathname)?.[1];
+    const shellFile = /^\/thai-landing\/(h5-shell\.(?:js|css)|(?:birth-form|generation-shell|report-route)-[A-Za-z0-9_-]+\.js)$/.exec(address.pathname)?.[1];
     const source = shellFile ? new URL(shellFile,reactShell) : new Map([
       ['/thai-landing/browser.js',new URL('browser.js',web)],
       ['/thai-landing/birth-form.js',new URL('birth-form.js',web)],
@@ -158,14 +158,14 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page.locator('#birth-form')).toBeVisible();
     await expect(page.locator('#birth-submit')).toBeDisabled();
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
-    await expect.poll(() => requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path))).toBe(true);
+    assert.equal(requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path)),false);
     assert.equal(requests.some(path => /report-loading-(?:poster|inline|web|animated)/.test(path)),false);
     releasePost();
     await expect(page).toHaveURL(/report\.html\?id=native-accepted-report&lang=zh$/);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    await page.evaluate(() => window.fateBoot.ready());
-    await expect(page.locator('#accepted-report')).toBeVisible();
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(conversions.length,3);
     assert.equal(posts.length,2);
@@ -251,9 +251,8 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(requested.some(path => path.endsWith('/report-loading-animated.webp')),false);
-    await page.evaluate(() => window.fateBoot.ready());
-    await expect(page.locator('#accepted-report')).toBeVisible();
-    await expect(page.locator('#fate-generation-status')).toBeHidden();
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(await page.evaluate(() => window.fateBoot.openingReportId),'embedded-accepted-report');
     assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);

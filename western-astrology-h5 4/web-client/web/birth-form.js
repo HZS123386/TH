@@ -631,6 +631,7 @@
       location.replace(url);
       return;
     }
+    if (window.fateOpenReactReport?.(id)) return;
     location.reload();
   }
 

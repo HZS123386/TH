@@ -8,6 +8,7 @@ const fateFlutterConfig = {
 };
 const fateBasePath = new URL('.', document.baseURI).pathname;
 const fateLandingPath = location.pathname === fateBasePath || location.pathname === fateBasePath + 'index.html';
+const fateReactReportPath = location.pathname === fateBasePath + 'report.html';
 // The official loader selects the shipped JavaScript build for this one recovery document.
 if(window.fateBoot.compatibility||window.fateBoot.embedded)fateFlutterConfig.renderer='canvaskit';
 // Instagram's Android WebView is sensitive to the number of GPU/platform-view
@@ -50,9 +51,9 @@ function startFateFlutter() {
   return fateFlutterStart;
 }
 window.fateStartFlutter = startFateFlutter;
-if (!window.fateBoot.upgrading && fateLandingPath) {
-  // The native form is the complete landing experience. Do not make it compete
-  // with Flutter's engine, Wasm and fonts before the visitor can enter details.
+if (!window.fateBoot.upgrading && (fateLandingPath || fateReactReportPath)) {
+  // React owns the landing and report routes. Do not make either compete with
+  // Flutter's engine, Wasm and fonts before their first useful paint.
   window.fateBoot.landingReady();
 } else if (!window.fateBoot.upgrading) {
   void startFateFlutter();

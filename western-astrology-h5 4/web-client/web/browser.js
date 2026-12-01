@@ -595,29 +595,14 @@ window.addEventListener('online', () => {
 try { fateVisitContext(); } catch {}
 let fateReportWarm, fateReportAppStarting = false;
 function warmFateReportExperience() {
-  // Meta WebViews have a small, shared UI/renderer budget. Starting Flutter or
-  // CanvasKit while the native form is submitting can block both iOS and
-  // Android Facebook for seconds. Keep the whole submission native and boot
-  // Flutter only after the accepted report navigation.
-  if (fateReportWarm || fateEmbeddedBrowser) return fateReportWarm;
+  // The report is a React route. Warm only its split chunk; starting Flutter,
+  // CanvasKit or Wasm here was the source of the multi-second black frame.
+  if (fateReportWarm) return fateReportWarm;
   const connection = window.navigator?.connection || window.navigator?.mozConnection || window.navigator?.webkitConnection;
   const constrained = connection?.saveData || /(^|-)2g$/i.test(connection?.effectiveType || '');
-  const warm = async (path, priority = 'high') => {
-    try {
-      const response = await fetch(new URL(path, document.baseURI), {
-        cache: 'force-cache', credentials: 'same-origin', priority
-      });
-      if (response.ok) await response.arrayBuffer();
-    } catch { /* Navigation can cancel an optional warmup without affecting the report. */ }
-  };
-  const appStart = constrained ? null : window.fateStartFlutter?.();
-  fateReportAppStarting = !!appStart;
-  const runtime = appStart ? [] : window._flutter?.supportsDart2Wasm === true
-    ? ['main.dart.mjs','main.dart.wasm'] : ['main.dart.js'];
-  const core = constrained ? [] : runtime;
-  fateReportWarm = Promise.allSettled([
-    ...core.map(path => warm(path)),
-    ...(appStart ? [Promise.resolve(appStart)] : [])
+  fateReportAppStarting = false;
+  fateReportWarm = constrained ? Promise.resolve([]) : Promise.allSettled([
+    Promise.resolve().then(() => window.fateWarmReactReport?.())
   ]);
   return fateReportWarm;
 }
@@ -634,6 +619,11 @@ window.fateH5 = {
   trackFailure(path, code, method) {
     recordFateActivity('action', fateState(), 'request_failed', { failure_path: path, failure_code: code, failure_method: method });
     if (fateActivity) fateActivity.activity = { ...fateActivity.activity, action: 'request_failed' };
+  },
+  reportReady() {
+    if (!fateActivity) return;
+    fateActivity.activity = { ...fateActivity.activity, page: 'report' };
+    recordFateActivity('action', fateState(), 'report_ready');
   },
   trackActivity(payload, key, endpoint) {
     if (!fateTrackingAllowed()) { clearFateActivity(); return; }
