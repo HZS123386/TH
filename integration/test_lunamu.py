@@ -51,14 +51,16 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
         portrait = report["natal"]["preview"][0]["lunamu_voice"]
         assert report["natal"]["preview"][0]["paragraphs"][:2] == [portrait["lead"], portrait["text"]]
         if known:
-            first, basis, last, _ = portrait["lead"].split("。")
-            assert first.startswith("这份星盘展现出你") and first.endswith("的性格")
-            assert "1992年4月15日（07:15，Bangkok）" in basis and "太阳" in basis
-            assert portrait["features"][0]["subject"] in last and "尤其" in last
+            scene, sky, configuration, personality, _ = portrait["lead"].split("。")
+            assert "1992年4月15日清晨七点十五分" in scene and "在Bangkok的天空下" in scene
+            assert "太阳" in sky and sky.startswith("那一刻")
+            assert portrait["features"][0]["subject"] in configuration and "尤其" in configuration
+            assert personality.startswith("这份星盘展现出你") and personality.endswith("的性格")
         else:
-            assert portrait["lead"].startswith("ดวงกำเนิดนี้สะท้อนว่า")
-            assert portrait["lead"].endswith("จุดที่เด่นเป็นพิเศษคือ" + portrait["features"][0]["subject"])
-            assert "15 มิถุนายน พ.ศ. 2443" in portrait["lead"]
+            sky, personality = portrait["lead"].split(" ดวงกำเนิดนี้สะท้อนว่าคุณเป็นคน")
+            assert sky.startswith("วันที่ 15 มิถุนายน พ.ศ. 2443 คุณลืมตาดูโลก") and personality.strip()
+            assert "ประมาณตำแหน่งดาว" in sky
+            assert sky.endswith("จุดที่เด่นเป็นพิเศษคือ" + portrait["features"][0]["subject"])
             assert all(w not in portrait["lead"] for w in ("กรุงเทพ", "เที่ยง", "ดวงจันทร์"))
         assert portrait["title"] == report["natal"]["preview"][0]["title"]
         assert ("timing" in passages) == known
@@ -69,7 +71,7 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
         store = http.app.state.life_reports.store
         with store.connect() as db:
             saved = json.loads(db.execute("SELECT preview FROM life_reports WHERE id=%s", (report["id"],)).fetchone()["preview"])
-            saved["sections"][0]["lunamu_voice"].update(revision=3, lead="old opening")
+            saved["sections"][0]["lunamu_voice"].update(revision=4, lead="old opening")
             saved["lunamu_highlight"] = "old behavioral guide"
             db.execute("UPDATE life_reports SET preview=%s WHERE id=%s", (json.dumps(saved), report["id"]))
         assert http.post(guide, headers={"X-Report-Key": "another-private-owner-" + uuid4().hex}).status_code == 404
@@ -133,22 +135,25 @@ def test_birth_opening_uses_actual_cluster_and_owns_its_local_clock():
     assert lead.startswith("在1993年12月28日清晨的沧州运河区上空") and "摩羯座的群星" in lead and "巨蟹座的月亮" in lead
     preview = birth_opening({**profile, "birth_time": "06:04"}, points, group, "zh", False,
                             preview_feature={"kind": "cluster", "subject": "摩羯座的群星能量"})
-    assert preview.startswith("这份星盘展现出你坚韧务实、沉着自持的性格。")
-    assert "1993年12月28日（06:04，河北省沧州市运河区）" in preview and preview.endswith("摩羯座的群星能量尤其集中。")
-    for clock, word in (("00:00", "凌晨"), ("12:00", "中午"), (None, "日期")):
+    assert preview.startswith("1993年12月28日清晨六点零四分，你在沧州运河区的天空下与这个世界初次相遇。")
+    assert "太阳落在摩羯座，月亮位于巨蟹座，土象的沉稳与水象的细腻" in preview
+    assert preview.endswith("摩羯座的群星能量尤其集中。这份星盘展现出你坚韧务实、沉着自持的性格。")
+    for clock, period, spoken in (("00:00", "凌晨", "零点整"), ("12:00", "中午", "十二点整"),
+                                  ("14:30", "午后", "两点半"), (None, "", "")):
         line = birth_opening({**profile, "birth_time": clock, "birthplace": ""}, {"sun": points["sun"]}, group[:1], "zh", True)
         assert "估算" in line and "沧州" not in line and "月亮" not in line and "群星" not in line
-        if clock:
-            assert word in line
-        else:
-            assert "28日的天空中" in line and "中午" not in line
+        assert f"28日{period}的天空中" in line
         free = birth_opening({**profile, "birth_time": clock, "birthplace": ""}, {"sun": points["sun"]}, group[:1], "zh", True,
                              preview_feature={"kind": "placement", "subject": "摩羯座的太阳"})
         assert "估算" in free and "月亮" not in free and "沧州" not in free
-        if clock:
-            assert f"（{clock}）" in free
-        else:
-            assert "12:00" not in free and "（）" not in free
+        assert free.startswith(f"1993年12月28日{period}{spoken}，你与这个世界初次相遇。")
+
+    thai_sun = planet("sun", "อาทิตย์", "มังกร", 9)
+    thai_moon = planet("moon", "จันทร์", "กันย์", 5)
+    thai = birth_opening({**profile, "birthplace": "ประเทศไทย · เชียงใหม่"}, {"sun": thai_sun, "moon": thai_moon},
+                         [thai_sun], "th", False, preview_feature={"kind": "placement", "subject": "ดวงอาทิตย์ในราศีมังกร"})
+    assert thai.startswith("ช่วงเช้าตรู่ของวันที่ 28 ธันวาคม พ.ศ. 2536 เวลา 06:30 น. คุณลืมตาดูโลกที่เชียงใหม่")
+    assert "ดาวทั้งสองสะท้อนความหนักแน่นของธาตุดิน" in thai and thai.count("ธาตุดิน") == 1
 
 
 def test_highlight_describes_only_the_two_verified_chart_configurations():

@@ -8,7 +8,7 @@ from .bazi_reports import InvalidBaziReport, language_matches
 from .lunamu import COLORS, ELEMENTS, GOALS, GOAL_ACTIONS, LENSES, RELATIONSHIPS
 
 
-VOICE_REVISION = 4
+VOICE_REVISION = 5
 HIGHLIGHT_REVISION = 2
 # Each pair is authored for its own language. The order follows the tropical zodiac.
 PORTRAITS = (
@@ -159,6 +159,11 @@ SIGN_INSTINCTS = (
 DAYPARTS = ((5, "凌晨", "ช่วงก่อนรุ่งสาง"), (8, "清晨", "ช่วงเช้าตรู่"), (11, "上午", "ช่วงสาย"),
             (13, "中午", "ช่วงเที่ยง"), (17, "午后", "ช่วงบ่าย"), (19, "傍晚", "ช่วงเย็น"),
             (22, "夜晚", "ช่วงค่ำ"), (24, "深夜", "ช่วงดึก"))
+# Zodiac order begins with Aries, Taurus, Gemini and Cancer, then the elements repeat.
+ZODIAC_ELEMENT_TONES = (
+    ("火象的热烈", "ความร้อนแรงของธาตุไฟ"), ("土象的沉稳", "ความหนักแน่นของธาตุดิน"),
+    ("风象的轻盈", "ความพลิ้วไหวของธาตุลม"), ("水象的细腻", "ความละเอียดอ่อนของธาตุน้ำ"),
+)
 MOTIVES = {
     "sun": ("自己拿主意", "เป็นคนตัดสินใจเอง"), "moon": ("先安顿好感受", "ดูแลความรู้สึกให้เข้าที่"),
     "mercury": ("把想法说清楚", "อธิบายความคิดให้ชัด"), "venus": ("让彼此都感到被珍惜", "ทำให้ทั้งคู่รู้สึกว่ามีคุณค่า"),
@@ -207,6 +212,19 @@ def chart_features(answers, points, group, aspects, aspect_names, language):
     return features
 
 
+def chinese_birth_clock(clock):
+    hour, minute = map(int, clock.split(":"))
+    hours = ("零", "一", "两", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
+    spoken_hour = hours[hour - 12 if hour > 12 else hour] + "点"
+    if minute == 0:
+        return spoken_hour + "整"
+    if minute == 30:
+        return spoken_hour + "半"
+    tens, ones = divmod(minute, 10)
+    prefix = ("零", "十", "二十", "三十", "四十", "五十")[tens]
+    return spoken_hour + prefix + ("零一二三四五六七八九"[ones] if ones else "") + "分"
+
+
 def birth_opening(profile, points, group, language, estimated, *, preview_feature=None):
     zh = language == "zh"
     column = 0 if zh else 1
@@ -216,37 +234,42 @@ def birth_opening(profile, points, group, language, estimated, *, preview_featur
     if zh and len(path) >= 2 and place.endswith(("区", "县", "旗")) and path[-2].endswith(("市", "州", "盟")):
         place = path[-2].removesuffix("市") + place
     clock = profile.get("birth_time")
+    part = next(p[column + 1] for p in DAYPARTS if int(clock[:2]) < p[0]) if clock else ""
     cluster = len(group) >= 3 and any(p["id"] in PERSONAL for p in group)
     sun = points["sun"]
     primary = group[0] if cluster else sun
     if preview_feature:
-        # Use the entered local clock, never the calculator's noon or default location.
-        regions = path[1:] if len(path) > 1 and path[0] in ("中国", "泰国", "จีน", "ประเทศไทย") else path
-        region = ("" if zh and path[:1] == ["中国"] else " · ").join(dict.fromkeys(regions))
         subject = preview_feature["subject"]
         quality = SIGN_CHARACTER[primary["sign_index"]][column]
         other = points.get("moon") or points.get("mercury")
+        sun_tone = ZODIAC_ELEMENT_TONES[sun["sign_index"] % 4][column]
+        other_tone = ZODIAC_ELEMENT_TONES[other["sign_index"] % 4][column] if other else ""
         if zh:
             stamp = f"{day.year}年{day.month}月{day.day}日"
-            details = "，".join(value for value in (clock, region) if value)
-            birth = stamp + (f"（{details}）" if details else "")
+            when = stamp + part + (chinese_birth_clock(clock) if clock else "")
+            where = f"在{place}的天空下" if place else ""
+            scene = f"{when}，你{where}与这个世界初次相遇。"
             sky = f"太阳落在{sun['sign_name']}"
             if other:
                 sky = (f"太阳与{other['label']}同在{sun['sign_name']}" if other["sign_index"] == sun["sign_index"]
                        else f"{sky}，{other['label']}位于{other['sign_name']}")
+                sky += (f"，两个落点都带着{sun_tone}" if other_tone == sun_tone
+                        else f"，{sun_tone}与{other_tone}在你的星盘里交织")
             emphasis = {"cluster": "集中", "aspect": "紧密", "placement": "醒目"}[preview_feature["kind"]]
-            basis = f"按{birth}的出生资料估算，" if estimated else f"你出生于{birth}，当时"
-            return f"这份星盘展现出你{quality}的性格。{basis}{sky}。其中，{subject}尤其{emphasis}。"
+            basis = "按当天的星历估算，" if estimated else "那一刻，"
+            return f"{scene}{basis}{sky}。其中，{subject}尤其{emphasis}。这份星盘展现出你{quality}的性格。"
         stamp = f"วันที่ {day.day} {THAI_MONTHS[day.month - 1]} พ.ศ. {day.year + 543}"
-        details = " ".join(value for value in (f"เวลา {clock} น." if clock else "", f"ที่{region}" if region else "") if value)
-        birth = stamp + (f" ({details})" if details else "")
+        when = f"{part}ของ{stamp} เวลา {clock} น." if clock else stamp
+        where = f"ที่{place}" if place else ""
+        scene = f"{when} คุณลืมตาดูโลก{where}"
         sky = f"ดวงอาทิตย์อยู่ในราศี{sun['sign_name']}"
         if other:
             sky = (f"ดวงอาทิตย์และ{thai_planet(other)}อยู่ในราศี{sun['sign_name']}เหมือนกัน" if other["sign_index"] == sun["sign_index"]
                    else f"{sky} ส่วน{thai_planet(other)}อยู่ในราศี{other['sign_name']}")
-        basis = "เมื่อประมาณตำแหน่งดาวจากข้อมูลเกิด" if estimated else "เมื่อผูกดวงจากข้อมูลเกิด"
-        return f"ดวงกำเนิดนี้สะท้อนว่าคุณเป็นคน{quality} {basis}{birth} พบว่า{sky} จุดที่เด่นเป็นพิเศษคือ{subject}"
-    part = next(p[column + 1] for p in DAYPARTS if int(clock[:2]) < p[0]) if clock else ""
+            sky += (f" ดาวทั้งสองสะท้อน{sun_tone}" if other_tone == sun_tone
+                    else f" {sun_tone}ผสานกับ{other_tone}ในดวงกำเนิดของคุณ")
+        basis = "หากประมาณตำแหน่งดาวบนท้องฟ้าในวันนั้น" if estimated else "บนท้องฟ้าในเวลานั้น"
+        return f"{scene} {basis} {sky} จุดที่เด่นเป็นพิเศษคือ{subject} ดวงกำเนิดนี้สะท้อนว่าคุณเป็นคน{quality}"
     if zh:
         stamp = f"{day.year}年{day.month}月{day.day}日{part}"
         setting = f"在{stamp}的{place}上空，" if place else f"在{stamp}的天空中，"

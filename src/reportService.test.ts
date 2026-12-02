@@ -46,7 +46,7 @@ describe('shared report contract', () => {
     expect(() => publishedReading({ ...response, natal: { preview: preview.slice(0, 1), full: null } }, 'zh')).toThrow();
   });
   it('keeps the birthday opening and saved guide separate from the chart evidence', () => {
-    const portrait = { lead: '这份星盘展现出你好奇敏锐的性格。按出生资料排盘，太阳落在双子座。水星尤其醒目。', title: '你的好奇心', text: '你总能听出不同之处。' };
+    const portrait = { lead: '1992年6月15日清晨七点半，你在曼谷的天空下与这个世界初次相遇。那一刻，太阳落在双子座。其中，巨蟹座的水星尤其醒目。这份星盘展现出你好奇敏锐的性格。', title: '你的好奇心', text: '你总能听出不同之处。' };
     const highlight = '双子座的太阳格外鲜明，巨蟹座的水星也很醒目。';
     const first = { ...preview[0], lunamu_voice: portrait, paragraphs: [portrait.lead, portrait.text, '星盘依据'] };
     const fullPortrait = { ...portrait, lead: '在你出生那天的曼谷上空，太阳落在双子座。' };
