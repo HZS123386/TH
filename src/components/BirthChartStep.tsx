@@ -1,5 +1,6 @@
 import { Brain, Compass, Eclipse, Heart, Moon, Mountain, Orbit, Sun, Sunrise, Zap } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
+import { observeMedia } from '../browser';
 import type { CSSProperties } from 'react';
 import type { BirthChartSnapshot } from '../birthChart';
 import { planetArtwork } from '../artwork';
@@ -85,11 +86,11 @@ export function BirthChartStep({ language, chart, complete, onComplete, onBack, 
       window.setTimeout(() => setVisibleStages(index + 1), revealTime(index, stageCount, beats)));
     const finish = window.setTimeout(onComplete, DURATION);
     const onMotionChange = () => { if (reducedMotion.matches) onComplete(); };
-    reducedMotion.addEventListener('change', onMotionChange);
+    const stopObserving = observeMedia(reducedMotion, onMotionChange);
     return () => {
       stageTimers.forEach((timer) => window.clearTimeout(timer));
       window.clearTimeout(finish);
-      reducedMotion.removeEventListener('change', onMotionChange);
+      stopObserving();
     };
   }, [complete, onComplete, stageCount, beats]);
 

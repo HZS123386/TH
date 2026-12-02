@@ -38,7 +38,7 @@ function GoalConstellation({ value, language }: Pick<Props, 'value' | 'language'
   const id = useId();
   // Connect in sky order so removing a middle goal joins its neighbours without crossing paths.
   const route = FUTURE_GOAL_IDS.filter((goal) => value.includes(goal));
-  const latest = value.at(-1);
+  const latest = value[value.length - 1];
   return (
     <svg className="future-constellation" viewBox="0 0 400 176" aria-hidden="true" focusable="false">
       <defs>
@@ -122,7 +122,7 @@ export function FutureGoalsStep({ language, value, onToggle, onBack, onNext }: P
             const Indicator = checked ? Check : Plus;
             return (
               <label key={goal} className="future-goal-chip relative inline-flex cursor-pointer items-center justify-center rounded-full"
-                data-selected={checked} style={{ '--goal-tint': tint } as CSSProperties}>
+                data-selected={checked} data-disabled={!checked && value.length >= MAX_FUTURE_GOALS} style={{ '--goal-tint': tint } as CSSProperties}>
                 <input type="checkbox" name="futureGoal" className="sr-only" value={goal} checked={checked}
                   disabled={!checked && value.length >= MAX_FUTURE_GOALS} onChange={() => onToggle(goal)} />
                 <Icon size={20} strokeWidth={1.65} className="future-goal-icon shrink-0" aria-hidden="true" />

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { observeMedia } from '../browser';
 
 type Point = readonly [number, number];
 type Constellation = {
@@ -231,14 +232,14 @@ export function CosmicBackground() {
     window.addEventListener('resize', resize);
     window.visualViewport?.addEventListener('resize', resize);
     document.addEventListener('visibilitychange', syncAnimation);
-    motion.addEventListener('change', syncAnimation);
+    const stopObserving = observeMedia(motion, syncAnimation);
 
     return () => {
       if (frame !== null) window.cancelAnimationFrame(frame);
       window.removeEventListener('resize', resize);
       window.visualViewport?.removeEventListener('resize', resize);
       document.removeEventListener('visibilitychange', syncAnimation);
-      motion.removeEventListener('change', syncAnimation);
+      stopObserving();
     };
   }, []);
 

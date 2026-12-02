@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { ASTRO_COPY } from '../astrology';
 import { COPY } from '../language';
 import type { Language } from '../language';
+import { deliveryCopy } from '../reportService';
 import { getNatureElement, NATURE_ELEMENT_IDS, type ElementId } from '../natureElements';
 
 const ELEMENT_ICONS = { earth: MountainSnow, water: Droplet, fire: Flame, air: Wind } satisfies Record<ElementId, LucideIcon>;
@@ -45,7 +46,7 @@ export function FocusStep({ language, value, onSelect, onBack }: Props) {
       </header>
 
       <div className="mx-auto w-full max-w-md">
-        <fieldset className="focus-options grid min-w-0 gap-2" aria-describedby="focus-hint">
+        <fieldset className="focus-options grid min-w-0 gap-2" aria-describedby="focus-hint focus-consent">
           <legend className="sr-only">{copy.focus.options}</legend>
           {NATURE_ELEMENT_IDS.map((id) => {
             const { label, tint } = getNatureElement(id, language);
@@ -61,6 +62,11 @@ export function FocusStep({ language, value, onSelect, onBack }: Props) {
             );
           })}
         </fieldset>
+        <p id="focus-consent" className="mt-3 text-center text-xs leading-relaxed text-mist">
+          {deliveryCopy[language].consent}{' '}
+          <a className="underline" href={'/thai-landing/privacy.html?lang=' + (language === 'th' ? 'th' : 'zh')}
+            target="_blank" rel="noopener noreferrer">{deliveryCopy[language].policy}</a>
+        </p>
         <div className="journey-actions justify-center">
           <button type="button" onClick={onBack} className="button button--quiet">{copy.back}</button>
         </div>

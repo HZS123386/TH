@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { publishedReading, reportChart, reportInput, type Answers } from './reportService';
+import { getBirthChart } from './birthChart';
+import { getCity } from './regions';
+
+const answers: Answers = { gender: 'nonbinary', relationship: 'engaged', goals: ['travel', 'education'], color: 'green', element: 'water' };
+const preview = [
+  { key: 'chart_overview', title: '星盘', paragraphs: ['双子座太阳'] },
+  { key: 'core_configurations', title: '核心', paragraphs: [], lunamu: [
+    { key: 'relationship', title: '已订婚', text: '土星落点' },
+    { key: 'color', title: '绿色', text: '绿色偏好' }, { key: 'element', title: '水', text: '月亮落点' },
+  ] },
+];
+const response = { id: 'ZXtest-id01', claim_code: '10345', access: 'preview', preview_state: 'ready', full_state: 'not_started',
+  format: 'roxy-natal', method: { name: 'RoxyAPI Western Astrology' }, input: { profile: { language: 'zh' } }, natal: { preview, full: preview },
+  chart: { precision: 'estimated', planets: [{ id: 'sun', sign_index: 3, longitude: 91 }] } };
+
+describe('shared report contract', () => {
+  it('preserves local birth date, midnight, city timezone and all preferences', () => {
+    const value = reportInput(new Date(Date.UTC(1990, 5, 15)), 0, getCity('bangkok')!, answers, 'th', 2026);
+    expect(value.profile).toMatchObject({ birth_date: '1990-06-15', birth_time: '00:00', language: 'th', timezone: 'Asia/Bangkok',
+      latitude: expect.any(Number), country_code: 'TH', gender: null });
+    expect(value.lunamu).toEqual({ ...answers, goals: ['education', 'travel'] });
+    expect(answers.goals).toEqual(['travel', 'education']);
+  });
+  it('retains skipped fields, the lower date limit and the selected language', () => {
+    const value = reportInput(new Date(Date.UTC(1900, 0, 1)), null, null, answers, 'zh-CN', 2026);
+    expect(value.profile).toMatchObject({ birth_date: '1900-01-01', birth_time: null, birthplace: '', country_code: null,
+      latitude: null, longitude: null, language: 'zh' });
+  });
+  it('only exposes full content after backend authorization', () => {
+    expect(publishedReading(response, 'zh')).toMatchObject({ full: null, claim: '10345', passages: { relationship: '土星落点' } });
+    expect(publishedReading({ ...response, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
+  });
+  it('rejects the wrong language, legacy fallback and incomplete provider responses', () => {
+    expect(() => publishedReading(response, 'th')).toThrow();
+    expect(() => publishedReading({ ...response, method: { name: 'local' } }, 'zh')).toThrow();
+    expect(() => publishedReading({ ...response, natal: { preview: preview.slice(0, 1), full: null } }, 'zh')).toThrow();
+  });
+  it('uses the returned solar placement for the animated zodiac portrait and reading', () => {
+    const local = getBirthChart(new Date(Date.UTC(1990, 5, 15)), null, null);
+    const chart = reportChart(local, publishedReading(response, 'zh').points);
+    expect(chart.sun).toEqual({ signIndex: 3, longitude: 91 });
+    expect(chart.ascendant).toBeNull();
+    expect(chart.approximate).toBe(true);
+    expect(chart.planets.find((p) => p.id === 'sun')?.longitude).toBe(91);
+  });
+});

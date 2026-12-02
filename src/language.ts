@@ -1,3 +1,5 @@
+import { readEntry, saveEntry } from './session';
+
 export const LANGUAGE_OPTIONS = [
   { code: 'th', label: 'ไทย' },
   { code: 'zh-CN', label: '中文' },
@@ -10,20 +12,31 @@ export const DEFAULT_LANGUAGE: Language = 'th';
 const STORAGE_KEY = 'lunamu-language';
 
 export function loadLanguage(): Language {
+  const supported = (value: string | null | undefined) => LANGUAGE_OPTIONS.find(({ code }) => code === value)?.code;
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    return LANGUAGE_OPTIONS.find(({ code }) => code === saved)?.code ?? DEFAULT_LANGUAGE;
-  } catch {
-    return DEFAULT_LANGUAGE;
-  }
+    const saved = supported(window.localStorage.getItem(STORAGE_KEY));
+    if (saved) return saved;
+  } catch { /* Embedded browser storage */ }
+  try {
+    const saved = supported(document.cookie.split('; ').find((c) => c.startsWith(STORAGE_KEY + '='))?.split('=')[1]);
+    if (saved) return saved;
+  } catch { /* Cookies are optional. */ }
+  const current = supported(readEntry<string>(STORAGE_KEY));
+  if (current) return current;
+  if (typeof location === 'undefined') return DEFAULT_LANGUAGE;
+  const campaign = new URLSearchParams(location.search).get('lang');
+  return campaign === 'zh' || campaign === 'zh-CN' ? 'zh-CN' : DEFAULT_LANGUAGE;
 }
 
 export function saveLanguage(language: Language) {
+  saveEntry(STORAGE_KEY, language);
   try {
     window.localStorage.setItem(STORAGE_KEY, language);
-  } catch {
-    // Keep the current selection usable when browser storage is unavailable.
-  }
+  } catch { /* Current entry still works. */ }
+  try {
+    document.cookie = STORAGE_KEY + '=' + language + '; Path=/; SameSite=Lax; Max-Age=31536000' +
+      (location.protocol === 'https:' ? '; Secure' : '');
+  } catch { /* Current entry still works. */ }
 }
 
 const thai = {

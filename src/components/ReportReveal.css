@@ -7,6 +7,7 @@
 }
 
 .folio-card {
+  background-color: #21162c;
   padding: clamp(1rem, 3.8vw, 1.65rem);
   border: 1px solid #ae88ad70;
   border-radius: 1.45rem;
@@ -14,6 +15,9 @@
     radial-gradient(ellipse at 50% 35%, color-mix(in srgb, var(--folio-tint) 14%, transparent), transparent 51%),
     linear-gradient(152deg, #2a1a37, #161327 55%, #21162c);
   box-shadow: 0 14px 40px #0d07183d;
+}
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .report-reveal { --folio-light: #eedacb; }
 }
 .folio-card::before {
   content: "";

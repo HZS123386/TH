@@ -127,6 +127,16 @@
   background: linear-gradient(180deg, #110d1d00, #110d1deb 30%, #110d1d);
 }
 .astro-origin-footer .journey-actions { margin-top: 0; }
+.astro-origin-footer { bottom: var(--city-keyboard, 0px); }
+@supports not (aspect-ratio: 1) {
+  .astro-clock-figure::after, .natal-scene::after, .folio-portrait::after,
+  .celestial-art[data-zodiac="true"]::after, .astro-map::after {
+    content: ""; display: block; width: 100%; padding-top: 100%; pointer-events: none;
+  }
+  .astro-map::after { padding-top: 90%; }
+  .folio-guide-avatar { height: 2.8rem; }
+  .planet-orb { height: var(--planet-size, clamp(3.6rem, 9.5vw, 6.5rem)); }
+}
 .astro-origin-step .step-title {
   margin-top: 0;
   font-size: clamp(1.5rem, 6.5vw, 2.2rem);
@@ -388,10 +398,14 @@
   @apply absolute inset-0 overflow-hidden rounded-full;
   isolation: isolate;
   z-index: 1;
+  background: radial-gradient(circle at 32% 27%, #fff6dc, var(--planet-tint) 46%, #151528 86%);
   background: radial-gradient(circle at 32% 27%, color-mix(in srgb, var(--planet-tint) 58%, #fff6dc), var(--planet-tint) 46%, color-mix(in srgb, var(--planet-tint) 55%, #151528) 82%);
   box-shadow: 0 0 .9rem color-mix(in srgb, var(--planet-tint) 25%, transparent);
 }
 .color-planet-surface::before, .color-planet-surface::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+@supports not (height: 1svh) {
+  .astro-map-planet { --planet-size: clamp(2.25rem, min(12vw, 8vh), 3.6rem); }
+}
 .color-planet-surface::before {
   background: var(--surface-image) center / var(--surface-scale) no-repeat;
   filter: grayscale(1) contrast(1.3);

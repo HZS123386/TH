@@ -26,6 +26,25 @@ export function DateWheel({ label, value, options, onChange }: Props) {
     }
   }, [selectedIndex]);
 
+  useLayoutEffect(() => {
+    const wheel = wheelRef.current;
+    if (!wheel) return;
+    let height = wheel.clientHeight;
+    const align = () => {
+      if (!wheel.clientHeight || height === wheel.clientHeight) return;
+      height = wheel.clientHeight;
+      snapRequested.current = true;
+      wheel.scrollTop = Math.max(0, indexAtCenter.current) * rowHeight(wheel);
+    };
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(align);
+      observer.observe(wheel);
+      return () => observer.disconnect();
+    }
+    window.addEventListener('resize', align);
+    return () => window.removeEventListener('resize', align);
+  }, []);
+
   function updateSelection(index: number) {
     if (index === indexAtCenter.current) return;
     indexAtCenter.current = index;
@@ -46,6 +65,7 @@ export function DateWheel({ label, value, options, onChange }: Props) {
   function readScroll(event: UIEvent<HTMLDivElement>) {
     const wheel = event.currentTarget;
     const height = rowHeight(wheel);
+    if (!height) return;
     const visibleIndex = limitIndex(Math.round(wheel.scrollTop / height));
     // A previous native wheel gesture can still emit scroll events after a fixed selection.
     if (snapRequested.current) {

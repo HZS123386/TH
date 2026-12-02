@@ -1,10 +1,10 @@
 import { Sparkle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { artwork, astrologerPortrait } from './artwork';
-import { getSkyPreview } from './astrology';
+import { getCity, getSkyPreview, loadRegions } from './astrology';
 import type { CityId } from './astrology';
 import { getBirthChart } from './birthChart';
-import type { ColorPlanet } from './colorPlanets';
+import { COLOR_PLANETS, type ColorPlanet } from './colorPlanets';
 import { ColorStep, OriginStep, TimeStep } from './components/AstrologySteps';
 import { BirthChartStep } from './components/BirthChartStep';
 import { BirthStep } from './components/BirthStep';
@@ -25,29 +25,37 @@ import { createReading, EMPTY_BIRTH, getBirthDate, getThaiToday } from './readin
 import type { ElementId } from './natureElements';
 import type { RelationshipStatus } from './relationship';
 import { MAX_FUTURE_GOALS, type FutureGoalId } from './futureGoals';
+import { track, trackGenerateClick, trackReport } from './campaign';
+import { clearReportJob, reportChart, reportInput } from './reportService';
+import { readReportSession } from './reportSession';
+import { saveEntry } from './session';
+import { useRemoteReport } from './useRemoteReport';
 
 type Page = 'home' | JourneyStep | 'reveal' | 'report';
 
 export function App() {
   const [language, setLanguage] = useState(loadLanguage);
-  const [page, setPage] = useState<Page>('home');
-  const [gender, setGender] = useState<GenderId | null>(null);
-  const [birth, setBirth] = useState(EMPTY_BIRTH);
-  const [time, setTime] = useState<number | null>();
-  const [city, setCity] = useState<CityId | null>();
-  const [confirmedChart, setConfirmedChart] = useState('');
-  const [relationship, setRelationship] = useState<RelationshipStatus | null>(null);
-  const [futureGoals, setFutureGoals] = useState<FutureGoalId[]>([]);
-  const [favoriteColor, setFavoriteColor] = useState<ColorPlanet | null>(null);
-  const [favoriteElement, setFavoriteElement] = useState<ElementId | null>(null);
+  const [resume] = useState(readReportSession);
+  const [page, setPage] = useState<Page>(resume?.page ?? 'home');
+  const [gender, setGender] = useState<GenderId | null>(resume?.gender ?? null);
+  const [birth, setBirth] = useState(resume?.birth ?? EMPTY_BIRTH);
+  const [time, setTime] = useState<number | null | undefined>(resume?.time);
+  const [city, setCity] = useState<CityId | null | undefined>(resume?.city);
+  const [regionsReady, setRegionsReady] = useState(!resume?.city || !!getCity(resume.city));
+  const [confirmedChart, setConfirmedChart] = useState(() => resume
+    ? JSON.stringify([getBirthDate(resume.birth, getThaiToday())!.getTime(), resume.time, resume.city]) : '');
+  const [relationship, setRelationship] = useState<RelationshipStatus | null>(resume?.relationship ?? null);
+  const [futureGoals, setFutureGoals] = useState<FutureGoalId[]>(() => [...(resume?.goals ?? [])]);
+  const [favoriteColor, setFavoriteColor] = useState<ColorPlanet | null>(() => COLOR_PLANETS.find((c) => c.id === resume?.color) ?? null);
+  const [favoriteElement, setFavoriteElement] = useState<ElementId | null>(resume?.element ?? null);
   const [today] = useState(getThaiToday);
   const previousPage = useRef<Page>('home');
   const copy = COPY[language];
   const birthDate = getBirthDate(birth, today);
   const birthTimestamp = birthDate?.getTime();
   const chartDoneKey = JSON.stringify([birthTimestamp, time, city]);
-  const chart = useMemo(() => birthTimestamp !== undefined && time !== undefined && city !== undefined
-    ? getBirthChart(new Date(birthTimestamp), time, city) : null, [birthTimestamp, time, city]);
+  const chart = useMemo(() => regionsReady && birthTimestamp !== undefined && time !== undefined && city !== undefined
+    ? getBirthChart(new Date(birthTimestamp), time, city) : null, [birthTimestamp, time, city, regionsReady]);
   const path = ASTROLOGY_STEPS;
   const done: Record<JourneyStep, boolean> = {
     birth: birthDate !== null, time: time !== undefined, origin: city !== undefined,
@@ -61,10 +69,49 @@ export function App() {
   const needsReading = (page === 'reveal' || page === 'report') && firstIncomplete === -1;
   const sky = birthDate && needsReading
     ? getSkyPreview(birthDate, time, city) : null;
-  const astrologyReading = needsReading && favoriteElement && birthDate && favoriteColor && chart && gender
+  const answers = gender && relationship && favoriteColor && favoriteElement ? {
+    gender, relationship, goals: futureGoals, color: favoriteColor.id, element: favoriteElement,
+  } : null;
+  const signature = needsReading && regionsReady && birthDate && answers && time !== undefined
+    ? JSON.stringify(reportInput(birthDate, time, getCity(city) ?? null, answers, language, today.getUTCFullYear())) : null;
+  const remote = useRemoteReport(signature);
+  const natal = chart && remote.reading ? reportChart(chart, remote.reading.points) : chart;
+  const astrologyReading = needsReading && favoriteElement && birthDate && favoriteColor && natal && gender
     ? createReading({
-      mode: 'astrology', birthDate, chart, gender, favoriteElement, color: favoriteColor, relationship, futureGoals,
+      mode: 'astrology', birthDate, chart: natal, gender, favoriteElement, color: favoriteColor, relationship, futureGoals,
     }, language) : null;
+
+  useEffect(() => {
+    if (regionsReady || !resume?.city) return;
+    let active = true;
+    const restored = () => {
+      if (!active) return;
+      if (!getCity(resume.city)) { setCity(undefined); setPage('origin'); }
+      setRegionsReady(true);
+    };
+    void loadRegions().then(restored, restored);
+    return () => { active = false; };
+  }, [regionsReady, resume]);
+
+  useEffect(() => {
+    if ((page === 'reveal' || page === 'report') && gender && relationship && favoriteColor && favoriteElement) {
+      saveEntry('lunamu-survey', { page, birth, time, city, gender, relationship, goals: futureGoals, color: favoriteColor.id, element: favoriteElement });
+    } else saveEntry('lunamu-survey', null);
+  }, [page, birth, time, city, gender, relationship, futureGoals, favoriteColor, favoriteElement]);
+
+  useEffect(() => {
+    if (page === 'report') track('preview_report');
+    else if (page === 'home') track('welcome');
+    else if (page === 'reveal') track('generating_preview', 'generate');
+    else track('birth_form');
+  }, [page]);
+  const reportId = remote.reading?.id;
+  const full = !!remote.reading?.full;
+  useEffect(() => {
+    if (page !== 'report') return;
+    if (reportId) { track(full ? 'full_report' : 'preview_report', 'report_ready'); trackReport(reportId, 'seen'); }
+    else if (remote.failed) track('generating_preview', 'generation_failed');
+  }, [page, reportId, full, remote.failed]);
 
   useLayoutEffect(() => {
     document.documentElement.lang = language;
@@ -85,6 +132,7 @@ export function App() {
   }
 
   function startReading(nextGender: GenderId) {
+    track('welcome', 'click_welcome_start');
     setGender(nextGender);
     new Image().src = astrologerPortrait;
     setPage('birth');
@@ -95,6 +143,10 @@ export function App() {
   }
 
   function goForward() {
+    if (page === 'birth') track('birth_form', 'select_birth_date');
+    if (page === 'time') track('birth_form', 'select_birth_time');
+    if (page === 'origin') track('birth_form', 'select_birthplace');
+    if (page === 'focus') trackGenerateClick();
     setPage(path[currentStep + 1] ?? 'reveal');
   }
 
@@ -107,6 +159,7 @@ export function App() {
   }
 
   function restart() {
+    clearReportJob();
     setGender(null);
     setBirth(EMPTY_BIRTH);
     setTime(undefined);
@@ -179,12 +232,12 @@ export function App() {
             onSelect={(color) => { setFavoriteColor(color); goForward(); }} />}
           {page === 'focus' && <FocusStep language={language} value={favoriteElement}
             onSelect={(element) => { setFavoriteElement(element); goForward(); }} onBack={goBack} />}
-          {page === 'reveal' && astrologyReading && sky && chart && gender && (
-            <ReportReveal language={language} reading={astrologyReading} sky={sky} chart={chart}
-              gender={gender} onContinue={() => setPage('report')} />
+          {page === 'reveal' && astrologyReading && sky && natal && gender && (
+            <ReportReveal language={language} reading={astrologyReading} sky={sky} chart={natal}
+              gender={gender} reportStatus={remote.reading ? 'ready' : remote.failed ? 'failed' : 'loading'} onContinue={() => setPage('report')} />
           )}
           {page === 'report' && astrologyReading && sky && (
-            <Report language={language} reading={astrologyReading} sky={sky}
+            <Report language={language} reading={astrologyReading} sky={sky} remote={remote}
               onBack={() => setPage('focus')} onReset={restart} />
           )}
         </main>

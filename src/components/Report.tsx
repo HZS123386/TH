@@ -6,6 +6,10 @@ import type { SkyPreview } from '../astrology';
 import { COPY } from '../language';
 import type { Language } from '../language';
 import type { Reading } from '../reading';
+import { track, trackReport } from '../campaign';
+import lineQr from '../assets/line-contact.jpg';
+import { deliveryCopy, LINE_CONTACT } from '../reportService';
+import type { useRemoteReport } from '../useRemoteReport';
 import { SkyReadout } from './AstrologySteps';
 import { CelestialArtwork } from './CelestialArtwork';
 import { ReportActions } from './ReportActions';
@@ -15,13 +19,17 @@ type Props = {
   language: Language;
   reading: Reading;
   sky: SkyPreview;
+  remote: ReturnType<typeof useRemoteReport>;
   onBack: () => void;
   onReset: () => void;
 };
 
-export function Report({ language, reading, sky, onBack, onReset }: Props) {
+export function Report({ language, reading, sky, remote, onBack, onReset }: Props) {
   const [questionOpen, setQuestionOpen] = useState(false);
-  const [fullReportOpen, setFullReportOpen] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'copy' | 'copied' | 'select'>('copy');
+  const online = remote.reading;
+  const fullReportOpen = !!online?.full;
+  const delivery = deliveryCopy[language];
   const fullContent = useRef<HTMLDivElement>(null);
   const fullContentId = useId();
   const questionId = useId();
@@ -38,20 +46,20 @@ export function Report({ language, reading, sky, onBack, onReset }: Props) {
   const insights = [
     ...(reading.relationship ? [{
       id: 'relationship', label: COPY[language].reveal.relationship, title: reading.relationship.label,
-      text: reading.relationship.reading,
+      text: reading.relationship.reading, placement: online?.passages.relationship,
     }] : []),
     {
       id: 'focus',
       label: reading.favoriteElement ? labels.favoriteElement + ' · ' + reading.focus.label : reading.focus.label,
       title: reading.focus.headline,
-      text: reading.focus.reading,
+      text: reading.focus.reading, placement: online?.passages.element,
       advice: reading.focusAdvice,
     },
     {
       id: 'planet',
       label: labels.energyPlanet + ' · ' + reading.planet.label,
       title: reading.planet.energy,
-      text: reading.planet.reading,
+      text: reading.planet.reading, placement: online?.passages.color,
     },
   ];
 
@@ -69,6 +77,18 @@ export function Report({ language, reading, sky, onBack, onReset }: Props) {
       heading.scrollIntoView({ block: 'start', behavior: reducedMotion ? 'auto' : 'smooth' });
     }
   }, [fullReportOpen]);
+
+  function contact() {
+    if (!online) return;
+    track('preview_report', 'click_line');
+    trackReport(online.id, 'line_contact');
+  }
+
+  async function copyClaim() {
+    if (!online) return;
+    try { await navigator.clipboard.writeText(online.claim); setCopyStatus('copied'); }
+    catch { setCopyStatus('select'); }
+  }
 
   return <>
     <section className="report route-enter" data-mode={reading.mode} aria-labelledby="page-title">
@@ -100,15 +120,17 @@ export function Report({ language, reading, sky, onBack, onReset }: Props) {
               </h2>
               <p className="reading-body mt-2">{reading.zodiac.reading}</p>
               {reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
+              {online && <p className="reading-body mt-2">{online.overview}</p>}
             </header>
             <dl className="space-y-3.5">
-              {insights.map(({ id, label, title, text, advice }) => (
+              {insights.map(({ id, label, title, text, advice, placement }) => (
                 <div key={id}>
                   <dt className="flex flex-wrap items-baseline gap-x-2">
                     <span className="reading-kicker">{label}</span>
                     <strong>{title}</strong>
                   </dt>
                   <dd className="reading-body mt-1">{text}</dd>
+                  {placement && <dd className="reading-body mt-1">{placement}</dd>}
                   {advice && (
                     <dd className="mt-2 border-s-2 border-(--reading-tint) ps-3 text-sm leading-relaxed text-mist">
                       <strong className="me-2 text-cream">{labels.advice}</strong>{advice}
@@ -125,6 +147,8 @@ export function Report({ language, reading, sky, onBack, onReset }: Props) {
             <Telescope size={19} aria-hidden="true" /> {astro.reportSky}
           </h3>
           <SkyReadout sky={sky} language={language} planet={reading.planet.id} />
+          {online && Object.entries(online.passages).filter(([key]) => key.startsWith('lens_')).map(([key, text]) =>
+            <p key={key} className="reading-body mt-2 text-sm">{text}</p>)}
           {reading.natal?.rising && <p className="reading-body mt-2 text-sm">{reading.natal.rising}</p>}
         </section>
 
@@ -136,22 +160,50 @@ export function Report({ language, reading, sky, onBack, onReset }: Props) {
           <div id={questionId} className="report-question-content" hidden={!questionOpen}>
             <h3 className="mb-1 font-bold">{reading.question.prompt}</h3>
             <p>{reading.question.guidance}</p>
+            {reading.futureGoals.map((goal) => online?.passages['goal_' + goal.id] &&
+              <p key={goal.id} className="mt-2"><strong>{goal.label}</strong> · {online.passages['goal_' + goal.id]}</p>)}
           </div>
         </div>
       </article>
 
       <div id={fullContentId} ref={fullContent} className="report-full-content flow-root" aria-hidden={fullReportOpen ? undefined : true}>
-        <ReportDetails language={language} reading={reading} sky={sky} />
-        <ReportActions language={language} backLabel={astro.focusReturn} shareText={shareText} onBack={onBack} onReset={onReset} />
-        <p className="report-footnote">{labels.footnote}</p>
+        <fieldset disabled={!fullReportOpen} className="min-w-0">
+          <ReportDetails language={language} reading={reading} sky={sky} />
+          {online?.full?.filter((section) => section.key === 'planet_details').map((section) =>
+            <section key={section.key} className="report-detail-section">
+              <h2 className="report-detail-title">{section.title}</h2>
+              {section.paragraphs.slice(0, section.planet_paragraph_count).map((text, index) =>
+                <p key={index} className="reading-body mt-2 whitespace-pre-line">{text}</p>)}
+            </section>)}
+          <ReportActions language={language} backLabel={astro.focusReturn} shareText={shareText} onBack={onBack} onReset={onReset} />
+          <p className="report-footnote">{labels.footnote}</p>
+        </fieldset>
       </div>
     </section>
     {!fullReportOpen && (
-      <div className="report-preview-footer pointer-events-none flex justify-center">
-        <button type="button" className="button button--primary pointer-events-auto w-full max-w-sm"
-          aria-controls={fullContentId} onClick={() => setFullReportOpen(true)}>
-          <BookOpen size={18} aria-hidden="true" />{labels.viewFull}
-        </button>
+      <div className="report-preview-footer pointer-events-none flex flex-col items-center gap-1.5">
+        {online ? <>
+          <div className="pointer-events-auto flex items-center gap-2 text-sm text-cream">
+            <span>{delivery.claim}</span><strong className="select-all font-display">{online.claim}</strong>
+            <button className="text-gold underline" type="button" onClick={copyClaim} aria-live="polite">{delivery[copyStatus]}</button>
+            <details onToggle={(e) => { if (e.currentTarget.open) track('preview_report', 'line_qr_shown'); }}>
+              <summary className="cursor-pointer text-gold">{delivery.qr}</summary>
+              <div className="absolute inset-x-0 bottom-full mx-auto w-48 rounded-xl bg-ink p-2 text-center">
+                <img src={lineQr} width="232" height="232" alt={delivery.qr} className="mx-auto w-full rounded-lg" />
+                <p className="mt-1 text-xs">{delivery.scan}</p>
+              </div>
+            </details>
+          </div>
+          <a className="button button--primary pointer-events-auto w-full max-w-sm" href={LINE_CONTACT} onClick={contact}>
+            <BookOpen size={18} aria-hidden="true" />{labels.viewFull}
+          </a>
+        </> : <>
+          <p role="status" className="text-center text-sm text-mist">{remote.failed ? delivery.failed : delivery.loading}</p>
+          <button type="button" disabled={!remote.failed} className="button button--primary pointer-events-auto w-full max-w-sm"
+            onClick={() => { track('generating_preview', 'retry_generation'); remote.retry(); }}>
+            <BookOpen size={18} aria-hidden="true" />{remote.failed ? delivery.retry : labels.viewFull}
+          </button>
+        </>}
       </div>
     )}
   </>;

@@ -41,6 +41,7 @@ button:disabled { cursor: not-allowed; }
 .site {
   position: relative;
   isolation: isolate;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   min-height: 100svh;
   overflow: clip;
   background: var(--color-ink);
@@ -713,6 +714,7 @@ button:disabled { cursor: not-allowed; }
 
 .nature-step .step-title { margin-top: 0; font-size: clamp(1.45rem, 5.9vw, 2.6rem); line-height: 1.35; }
 .focus-option {
+  background: #281e34;
   @apply relative flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl px-4;
   min-height: clamp(3.35rem, 7.7svh, 4.15rem);
   border: 1px solid color-mix(in srgb, var(--choice-tint) 18%, #33273f);
@@ -755,7 +757,7 @@ button:disabled { cursor: not-allowed; }
   @apply pointer-events-none select-none;
   filter: blur(6px);
   opacity: .68;
-  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
 }
 
 .profile-name { color: var(--color-acid); }
@@ -773,6 +775,7 @@ button:disabled { cursor: not-allowed; }
 .report[data-mode="astrology"] .reading-chip { border: 0; }
 .birth-date { color: var(--color-mist); font-size: .9rem; margin-inline-start: .3rem; }
 .report-surface {
+  background-color: #1a1325;
   @apply rounded-2xl px-4 pt-4 pb-1 sm:px-6 sm:pt-6 lg:px-8;
   background: radial-gradient(ellipse at 20% 8%, color-mix(in srgb, var(--reading-tint) 12%, transparent), transparent 58%), #1a1325;
 }

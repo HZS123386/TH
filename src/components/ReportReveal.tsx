@@ -1,11 +1,13 @@
 import { ArrowRight, CalendarDays, ChevronDown, CircleDashed, Crosshair, Eclipse, Heart, MapPin, Orbit, Sparkles, Stars, Telescope } from 'lucide-react';
 import { useEffect, useId, useState, type CSSProperties } from 'react';
+import { observeMedia } from '../browser';
 import { astrologerPortrait } from '../artwork';
 import { ASTRO_COPY, formatBirthTime, getRegionPath, type SkyPreview } from '../astrology';
 import type { BirthChartSnapshot } from '../birthChart';
 import { BIRTH_CHART_COPY } from '../birthChartCopy';
 import { COPY, type GenderId, type Language } from '../language';
 import { getZodiacByIndex, type Reading } from '../reading';
+import { deliveryCopy } from '../reportService';
 import { ZodiacEmblem } from './ZodiacEmblem';
 import './ReportReveal.css';
 
@@ -22,6 +24,7 @@ type Props = {
   sky: SkyPreview;
   chart: BirthChartSnapshot;
   gender: GenderId;
+  reportStatus: 'loading' | 'failed' | 'ready';
   onContinue: () => void;
 };
 
@@ -42,7 +45,7 @@ function ZodiacPortrait({ glyph, lit }: { glyph: string; lit: boolean }) {
   );
 }
 
-export function ReportReveal({ language, reading, sky, chart, gender, onContinue }: Props) {
+export function ReportReveal({ language, reading, sky, chart, gender, reportStatus, onContinue }: Props) {
   const copy = COPY[language].reveal;
   const chartCopy = BIRTH_CHART_COPY[language];
   const detailsId = useId();
@@ -62,13 +65,13 @@ export function ReportReveal({ language, reading, sky, chart, gender, onContinue
       return;
     }
     const onMotionChange = (event: MediaQueryListEvent) => { if (event.matches) finish(); };
-    preference.addEventListener('change', onMotionChange);
+    const stopObserving = observeMedia(preference, onMotionChange);
     const timers = Object.values(BEATS).map((at) => window.setTimeout(() => {
       setElapsed((previous) => Math.max(previous, at));
     }, at));
     return () => {
       timers.forEach((timer) => window.clearTimeout(timer));
-      preference.removeEventListener('change', onMotionChange);
+      stopObserving();
     };
   }, [ready]);
 
@@ -83,7 +86,8 @@ export function ReportReveal({ language, reading, sky, chart, gender, onContinue
   const sun = reading.zodiac;
   const polarity = sun.element === 'fire' || sun.element === 'air' ? copy.yang : copy.yin;
   const moonIntro = chart.approximate ? '' : copy.moonIn(getZodiacByIndex(chart.moon.signIndex, language).label);
-  const status = ready ? copy.ready : showingSigns ? copy.unveiling : copy.gathering;
+  const status = ready ? (reportStatus === 'ready' ? copy.ready : deliveryCopy[language][reportStatus])
+    : showingSigns ? copy.unveiling : copy.gathering;
 
   return (
     <section className="report-reveal route-enter mx-auto w-full" aria-labelledby="page-title"

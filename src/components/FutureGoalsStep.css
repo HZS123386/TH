@@ -34,7 +34,7 @@
 }
 .future-goal-chip[data-selected="true"] .future-goal-indicator { color: var(--goal-tint); }
 .future-goal-chip:has(input:focus-visible) { outline: 2px solid var(--color-acid); outline-offset: 3px; }
-.future-goal-chip:has(input:disabled) { @apply cursor-not-allowed opacity-55; }
+.future-goal-chip[data-disabled="true"] { @apply cursor-not-allowed opacity-55; }
 @media (hover: hover) {
   .future-goal-chip:hover:has(input:enabled) { border-color: var(--goal-tint); }
 }

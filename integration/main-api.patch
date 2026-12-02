@@ -1,0 +1,256 @@
+diff --git a/TH/backend/app/astrology.py b/TH/backend/app/astrology.py
+index 67a100e..6b21087 100644
+--- a/TH/backend/app/astrology.py
++++ b/TH/backend/app/astrology.py
+@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
+ from . import thai
+ from .bazi import localize
+ from .roxy import RoxyClient, RoxyError, finite_number, validate_json
++from .lunamu import personalized_passages
+ from .report_languages import REGIONAL_LANGUAGES
+ 
+ VERSION = "roxy-western-compact-1"
+@@ -350,6 +351,9 @@ class RoxyAstrology(RoxyClient):
+         points = {point["id"]: point for point in view["planets"]}
+         planet_rows = {point_id(planet["name"]): planet for planet in raw["planets"]}
+         _, overview_title, core_title, details_title, estimate = NATAL_REPORT_COPY[language]
++        if chart.get("lunamu_unknown_place"):
++            estimate = ("出生地已跳过，行星位置按曼谷时区估算。" if language == "zh" else
++                        "คุณข้ามสถานที่เกิด จึงประมาณตำแหน่งดาวโดยใช้เขตเวลากรุงเทพฯ")
+         copy = NATAL_READING[language]
+ 
+         def placement(point):
+@@ -455,6 +459,11 @@ class RoxyAstrology(RoxyClient):
+             {"key": NATAL_REPORT_KEYS[0], "title": overview_title, "paragraphs": overview},
+             {"key": NATAL_REPORT_KEYS[1], "title": core_title, "paragraphs": [f"• {text}" for text in core]},
+         ]
++        if preferences := chart.get("lunamu"):
++            passages = personalized_passages(preferences, language, points, placement, planet_reading)
++            # The web client uses the keys; the existing LINE renderer reads the same stored paragraphs.
++            sections[1]["lunamu"] = passages
++            sections[1]["paragraphs"].extend(f"{item['title']} · {item['text']}" for item in passages)
+         if full:
+             details = []
+             for key, planet in points.items():
+diff --git a/TH/backend/app/landing_features.py b/TH/backend/app/landing_features.py
+index b9ab4e9..cb4d095 100644
+--- a/TH/backend/app/landing_features.py
++++ b/TH/backend/app/landing_features.py
+@@ -103,7 +103,7 @@ class ConsentInput(Input):
+ 
+ class AstroMetaClick(Input):
+     event_time: int = Field(strict=True, gt=0)
+-    source_path: Literal["/", "/index.html", "/thai-landing/", "/thai-landing/index.html"]
++    source_path: Literal["/", "/index.html", "/thai-landing/", "/thai-landing/index.html", "/zx/", "/zx/index.html"]
+ 
+ 
+ def record_visit(db, body, owner, *, device_type=None):
+diff --git a/TH/backend/app/life_reports.py b/TH/backend/app/life_reports.py
+index a4baf36..7aad0dc 100644
+--- a/TH/backend/app/life_reports.py
++++ b/TH/backend/app/life_reports.py
+@@ -28,6 +28,7 @@ from .astrology import (
+ from .bazi_reports import preview_review_deadline_context, report_progress_context, report_usage_context
+ from .roxy import RoxyError
+ from .landing_features import VisitInput, device_from_headers, record_submission, record_visit
++from .lunamu import LunamuPreferences, full_questionnaire_sections
+ from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT, LifeCardPayments
+ from .life_report_content import (
+     CAREER_COPY, CAREER_VERSION, CHAPTERS, FORTUNE_CHAPTERS, FORTUNE_TOPICS, FORTUNE_VERSION,
+@@ -81,6 +82,7 @@ class CareerInput(Input):
+ 
+ 
+ class LifeProfile(ProfileInput):
++    minimum_birth_year = 1900
+     language: Literal["zh", "th", "en", "vi", "my", "km", "lo", "ms", "id"] = "zh"
+ 
+ 
+@@ -99,10 +101,16 @@ class LifeInput(Input):
+     career_question: CareerInput | None = None
+     user_question: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
+     relationship: RelationshipInput | None = None
++    lunamu: LunamuPreferences | None = None
+     landing_visit: VisitInput | None = Field(default=None, exclude=True)
+ 
+     @model_validator(mode="after")
+     def supported_input(self):
++        if self.profile.birth_date.year < 1901 and self.lunamu is None:
++            raise ValueError("date_range")
++        if self.lunamu and (self.report_kind != "fortune" or self.profile.language not in ("zh", "th")
++                            or self.career or self.career_question or self.user_question or self.relationship):
++            raise ValueError("lunamu_input_conflict")
+         # The separate legacy transit-decision flow retains its original languages.
+         if (self.career or self.career_question) and self.profile.language not in ("zh", "th"):
+             raise ValueError("language_invalid")
+@@ -386,9 +394,13 @@ class LifeReports:
+             snapshot.pop("user_question")
+         if body.relationship is None:
+             snapshot.pop("relationship")
++        if body.lunamu is None:
++            snapshot.pop("lunamu")
+         if body.career and body.career.focus is None:
+             snapshot["career"].pop("focus")
+         roxy_selected = self.settings.life_astrology_provider == "roxy"
++        if body.lunamu and not (roxy_selected and self.adapters["astrology"].enabled):
++            raise HTTPException(503, "roxy_unconfigured")
+         is_natal = (roxy_selected and body.report_kind in ("marriage", "fortune")
+                     and not (body.career or body.career_question or body.relationship or body.user_question))
+         is_marriage = body.report_kind == "marriage" and not is_natal
+@@ -487,6 +499,8 @@ class LifeReports:
+                 except psycopg.Error:
+                     logger.warning("H5 recovery statistics were unavailable during report creation")
+         if saved:
++            if body.lunamu and saved["preview_state"] in ("failed", "unavailable"):
++                return await self.start_preview_generation(saved, body, owner, network, wait=wait)
+             return await self.preview_result(saved, owner, wait=wait)
+         row = self.row(report_id, owner)
+         if existing and row["preview"]:
+@@ -647,9 +661,19 @@ class LifeReports:
+                 use_roxy = western(chart)
+                 async with self.chart_slots if use_roxy else self.calculation_slots:
+                     if is_natal:
++                        source_profile = body.profile
++                        unknown_place = bool(body.lunamu and source_profile.latitude is None
++                                             and not source_profile.birthplace and not source_profile.location_id)
++                        if unknown_place:
++                            # Roxy requires coordinates even for geocentric signs. Exclude all local angles/houses.
++                            source_profile = source_profile.model_copy(update={"latitude": 13.7563, "longitude": 100.5018})
+                         chart = await self.adapters["astrology"].calculate(
+-                            body.profile, owner, network, native_report=True,
++                            source_profile, owner, network, native_report=True,
+                         )
++                        if body.lunamu:
++                            chart["lunamu"] = body.lunamu.model_dump(mode="json")
++                        if unknown_place:
++                            chart.update(time_known=False, location=None, lunamu_unknown_place=True)
+                     elif is_marriage:
+                         reference = date.fromisoformat(chart["reference_date"])
+                         chart = await asyncio.to_thread(thai.marriage_preview_chart, profile, reference)
+@@ -1011,7 +1035,7 @@ class LifeReports:
+                        else "western-compact" if is_western else "legacy"),
+             "chart": (self.chart_view(chart, bool(body["profile"].get("birth_time")), language)
+                       if chart.get("status") == "ready" and (not is_marriage or chart["time_known"]) else None),
+-            "time_accuracy": {"mode": "exact" if body["profile"]["birth_time"] else "estimated",
++            "time_accuracy": {"mode": "exact" if body["profile"]["birth_time"] and not chart.get("lunamu_unknown_place") else "estimated",
+                               "assumed_local_time": None if body["profile"]["birth_time"] or is_marriage else "12:00"},
+             "price": {"amount": amount, "currency": "THB", "display": f"฿{amount // 100}",
+                       "mode": "sunlands_order_only" if self.card_payments.order_only else
+@@ -1294,6 +1318,13 @@ class LifeReports:
+             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
+             if natal_report(chart):
+                 sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True)
++                if chart.get("lunamu"):
++                    # The deployed LINE/PDF reader validates the three native section keys in order.
++                    details = sections[-1]
++                    details["planet_paragraph_count"] = len(details["paragraphs"])
++                    for extra in await asyncio.to_thread(full_questionnaire_sections, chart, body.profile):
++                        first, *rest = extra["paragraphs"]
++                        details["paragraphs"].extend([extra["title"] + "\n" + first, *rest])
+                 self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),
+                             full_state="ready", lease="", lease_until=0)
+                 return
+diff --git a/TH/backend/app/main.py b/TH/backend/app/main.py
+index 44afa41..ce8cb79 100644
+--- a/TH/backend/app/main.py
++++ b/TH/backend/app/main.py
+@@ -703,6 +703,9 @@ def create_app(settings: Settings | None = None):
+         )
+ 
+     # Serve the landing build alongside its existing calculation API, on one origin.
++    lunamu_site = Path(__file__).resolve().parents[1] / "lunamu_web"
++    if (lunamu_site / "index.html").is_file():
++        app.mount("/zx", LandingStaticFiles(directory=lunamu_site, html=True), name="lunamu")
+     if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
+         app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
+ 
+diff --git a/TH/backend/app/schemas.py b/TH/backend/app/schemas.py
+index bf6720b..c44f16e 100644
+--- a/TH/backend/app/schemas.py
++++ b/TH/backend/app/schemas.py
+@@ -1,5 +1,5 @@
+ from datetime import date, datetime
+-from typing import Annotated, Literal
++from typing import Annotated, ClassVar, Literal
+ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+@@ -12,6 +12,7 @@ class Input(BaseModel):
+ 
+ 
+ class ProfileInput(Input):
++    minimum_birth_year: ClassVar[int] = 1901
+     display_name: str = Field(default="", max_length=60)
+     gender: Literal["female", "male"] | None = None
+     birth_date: date
+@@ -37,7 +38,7 @@ class ProfileInput(Input):
+     def valid_date(self):
+         if (self.latitude is None) != (self.longitude is None):
+             raise ValueError("validation_failed")
+-        if not 1901 <= self.birth_date.year <= 2099:
++        if not self.minimum_birth_year <= self.birth_date.year <= 2099:
+             raise ValueError("date_range")
+         if self.birth_date > datetime.now(ZoneInfo(self.timezone)).date():
+             raise ValueError("future_birthdate")
+diff --git a/TH/backend/app/storage.py b/TH/backend/app/storage.py
+index 0cb8bc9..5ad0d91 100644
+--- a/TH/backend/app/storage.py
++++ b/TH/backend/app/storage.py
+@@ -35,7 +35,7 @@ class Storage:
+                 version = db.execute("SELECT version_num FROM alembic_version").fetchone()
+         except psycopg.Error:
+             raise RuntimeError("PostgreSQL is unavailable or the FATE schema has not been installed.") from None
+-        if version is None or version["version_num"] != "20261129_astro_meta_click":
++        if version is None or version["version_num"] != "20261202_lunamu_click":
+             raise RuntimeError("Apply the FATE PostgreSQL migrations before starting the backend.")
+ 
+     def login(self, hours: int):
+diff --git a/TH/backend/tests/test_life_reports.py b/TH/backend/tests/test_life_reports.py
+index d4d86f1..d084592 100644
+--- a/TH/backend/tests/test_life_reports.py
++++ b/TH/backend/tests/test_life_reports.py
+@@ -1237,7 +1237,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
+     store.verify_schema()
+     with store.connect() as db:
+         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+-            {"version_num": "20261129_astro_meta_click"}
++            {"version_num": "20261202_lunamu_click"}
+         ]
+         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
+         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999
+diff --git a/western-astrology-h5 4/deploy/Caddyfile.domain b/western-astrology-h5 4/deploy/Caddyfile.domain
+index 767a341..26dde29 100644
+--- a/western-astrology-h5 4/deploy/Caddyfile.domain	
++++ b/western-astrology-h5 4/deploy/Caddyfile.domain	
+@@ -1,5 +1,5 @@
+     # BEGIN FATE landing routes
+-    @fateLanding path /thai-landing /thai-landing/*
++    @fateLanding path /thai-landing /thai-landing/* /zx /zx/*
+     @fateEngine {
+         path_regexp fateEngine ^/thai-landing/engine/[a-f0-9]{40}/
+         not path /thai-landing/engine/*/skwasm.wasm
+diff --git a/western-astrology-h5 4/deploy/Caddyfile.fatehoro b/western-astrology-h5 4/deploy/Caddyfile.fatehoro
+index 87e06f5..f6a92b1 100644
+--- a/western-astrology-h5 4/deploy/Caddyfile.fatehoro	
++++ b/western-astrology-h5 4/deploy/Caddyfile.fatehoro	
+@@ -12,7 +12,7 @@ fatehoro.top {
+         }
+ 
+         # Keep astrology and existing report links under their own landing path.
+-        @fateAstrologyBackend path /thai-landing /thai-landing/* /api/* /health
++        @fateAstrologyBackend path /thai-landing /thai-landing/* /zx /zx/* /api/* /health
+         handle @fateAstrologyBackend {
+             import astro_landing_routes
+         }
+diff --git a/western-astrology-h5 4/deploy/Caddyfile.ip b/western-astrology-h5 4/deploy/Caddyfile.ip
+index 418a6d0..60133f1 100644
+--- a/western-astrology-h5 4/deploy/Caddyfile.ip	
++++ b/western-astrology-h5 4/deploy/Caddyfile.ip	
+@@ -15,7 +15,7 @@
+     }
+     redir / /thai-landing/?lang=zh 302
+ 
+-    @landing path /thai-landing /thai-landing/*
++    @landing path /thai-landing /thai-landing/* /zx /zx/*
+     @engineAssets {
+         path_regexp engine ^/thai-landing/engine/[a-f0-9]{40}/
+         not path /thai-landing/engine/*/skwasm.wasm

@@ -1,5 +1,6 @@
 import { Check, LoaderCircle, MapPin, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { followCityKeyboard } from '../browser';
 import type { CSSProperties } from 'react';
 import { ASTRO_COPY, getCity, getSkyProfile, searchCities } from '../astrology';
 import type { CityId, SkyPreview } from '../astrology';
@@ -74,6 +75,7 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [attempt, setAttempt] = useState(0);
   const [visibleCount, setVisibleCount] = useState(40);
+  useEffect(followCityKeyboard, []);
   useEffect(() => {
     let active = true;
     setCatalogStatus('loading');
@@ -114,7 +116,9 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
                   const fullName = `${getRegionPath(option, language)} · ${option.name[language]}`;
                   return (
                     <button key={option.id} type="button" className="astro-region-option" data-region-id={option.id} aria-pressed={selected === option.id}
-                      title={fullName} onClick={() => { setSelected(option.id); setQuery(null); setSearchOpen(false); }}>
+                      title={fullName} onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => { setSelected(option.id); setQuery(null); setSearchOpen(false);
+                        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur(); }}>
                       <MapPin size={17} aria-hidden="true" />
                       <span className="astro-region-name">{fullName}</span>
                       {selected === option.id && <Check size={16} className="shrink-0" aria-hidden="true" />}

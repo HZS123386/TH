@@ -16,8 +16,8 @@ export const FIRST_BIRTH_YEAR = 1900;
 const INITIAL_BIRTH_PICKER = { year: 1990, month: 6, day: 15 };
 
 const birthDateFormatters: Localized<Intl.DateTimeFormat> = {
-  th: new Intl.DateTimeFormat('th-TH-u-ca-buddhist', { dateStyle: 'long', timeZone: 'UTC' }),
-  'zh-CN': new Intl.DateTimeFormat('zh-CN-u-ca-gregory', { dateStyle: 'long', timeZone: 'UTC' }),
+  th: new Intl.DateTimeFormat('th-TH-u-ca-buddhist', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }),
+  'zh-CN': new Intl.DateTimeFormat('zh-CN-u-ca-gregory', { year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' }),
 };
 const bangkokDateFormatter = new Intl.DateTimeFormat('en-CA-u-ca-gregory', {
   day: 'numeric', month: 'numeric', year: 'numeric', timeZone: 'Asia/Bangkok',
@@ -436,7 +436,9 @@ export function createReading(selection: ReadingSelection, language: Language = 
     : getZodiacByIndex(sunIndex, language);
   const futureGoals = FUTURE_GOAL_IDS.filter((id) => selection.futureGoals?.includes(id))
     .map((id) => ({ id, ...FUTURE_GOALS_COPY[language].options[id] }));
-  const goalList = new Intl.ListFormat(language).format(futureGoals.map(({ label }) => label));
+  const goalNames = futureGoals.map(({ label }) => label);
+  const goalList = typeof Intl.ListFormat === 'function' ? new Intl.ListFormat(language).format(goalNames)
+    : goalNames.join(language === 'th' ? ' และ ' : '、');
   const status = selection.relationship ? RELATIONSHIP_COPY[language].options[selection.relationship] : null;
   const { color } = selection;
   const planet = getPlanet(color ? color.readingPlanet : selection.planetId, language);

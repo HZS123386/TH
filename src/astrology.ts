@@ -13,14 +13,13 @@ export function formatBirthTime(minutes: number) {
 
 export function localTimeAt(birthday: Date, minutes: number, zone: string) {
   const wallTime = birthday.getTime() + minutes * 60_000;
-  const formatter = new Intl.DateTimeFormat('en-GB', { timeZone: zone, timeZoneName: 'longOffset' });
+  const formatter = new Intl.DateTimeFormat('en-GB-u-ca-gregory-nu-latn', { timeZone: zone, hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   let instant = wallTime;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const zoneName = formatter.formatToParts(instant).find((part) => part.type === 'timeZoneName')?.value ?? '';
-    const offset = /^GMT([+-])(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(zoneName);
-    if (!offset) break;
-    const seconds = Number(offset[2]) * 3600 + Number(offset[3]) * 60 + Number(offset[4] ?? 0);
-    const corrected = wallTime - (offset[1] === '+' ? seconds : -seconds) * 1000;
+    const p = Object.fromEntries(formatter.formatToParts(instant).map(({ type, value }) => [type, Number(value)]));
+    const local = Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute, p.second);
+    const corrected = instant + wallTime - local;
     if (corrected === instant) break;
     instant = corrected;
   }
