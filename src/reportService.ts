@@ -61,7 +61,8 @@ export function publishedReading(record: ResponseReport, language: string): Onli
       record.preview_state !== 'ready' || record.input?.profile?.language !== language || !/^\d+$/.test(record.claim_code)) {
     throw Error('invalid_report');
   }
-  const opening = record.natal?.preview?.find((s) => s.key === 'chart_overview');
+  const full = record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null;
+  const opening = full?.find((s) => s.key === 'chart_overview') ?? record.natal?.preview?.find((s) => s.key === 'chart_overview');
   const overview = opening?.paragraphs;
   const items = record.natal?.preview?.find((s) => s.key === 'core_configurations')?.lunamu;
   if (!Array.isArray(overview) || !overview.length || !overview.every((p) => typeof p === 'string' && p.trim()) ||
@@ -81,7 +82,7 @@ export function publishedReading(record: ResponseReport, language: string): Onli
     highlight: typeof highlight === 'string' && highlight.trim() ? highlight.trim() : undefined,
     headings: Object.fromEntries(items.map((p) => [p.key, p.title])),
     passages: Object.fromEntries(items.map((p) => [p.key, p.text])),
-    full: record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null };
+    full };
 }
 
 export function reportChart(local: BirthChartSnapshot, points: ProviderPoint[]): BirthChartSnapshot {
