@@ -35,6 +35,19 @@ describe('shared report contract', () => {
     expect(publishedReading(gemini, 'zh').full).toBeNull();
     expect(publishedReading({ ...gemini, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
   });
+  it('reads a short preview and switches to expanded passages only for a delivered report', () => {
+    const portrait = { lead: '在你出生的那天，太阳落在巨蟹座。', title: '月亮的呼应', text: '你的星盘把目光拉回到亲密关系。' };
+    const focus = { key: 'current_focus', title: '新的约定', text: '决定共同生活时，你希望先商量好什么？' };
+    const brief = [{ ...preview[0], paragraphs: [portrait.lead, portrait.text], lunamu_voice: portrait },
+      { ...preview[1], lunamu: [focus] }];
+    const record = { ...response, method: { name: 'Gemini 4 Hydrogen' }, natal: { preview: brief, full: preview } };
+    expect(publishedReading(record, 'zh')).toMatchObject({ brief: true, portrait, passages: { current_focus: focus.text }, full: null });
+    expect(publishedReading(record, 'zh').passages.relationship).toBeUndefined();
+    expect(publishedReading({ ...record, access: 'full', full_state: 'ready' }, 'zh')).toMatchObject({
+      brief: false, passages: { relationship: '土星落点' }, full: preview,
+    });
+    expect(() => publishedReading({ ...record, natal: { preview: [preview[0], brief[1]], full: null } }, 'zh')).toThrow();
+  });
   it('uses the same portrait and choice-specific headings the LINE reader receives', () => {
     const portrait = { title: '你留意到的停顿', text: '一次对话里的细节。' };
     const first = { ...preview[0], title: portrait.title, paragraphs: [portrait.text, '出生星盘依据'], lunamu_voice: portrait };

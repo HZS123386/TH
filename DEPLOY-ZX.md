@@ -44,7 +44,7 @@ python -m uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 
 
 构建版位于 `http://127.0.0.1:8019/zx/`。开发时在 ZX 目录运行 `pnpm dev`，Vite 默认把 API 请求代理到 8019。需要连接其他预发布服务时，在 ZX 的 `.env.local` 设置 `FATE_API_UPSTREAM`。本地预览默认关闭真实 Meta 转化，使用 HTTPS 测试域名时可在构建时设置 `VITE_META_TRACKING=false`。
 
-ZX 本地报告可用 Gemini 4 Hydrogen 接管。后端虚拟环境安装 `python -m pip install pysweph==2.10.3.6`，在项目根目录的 `.env.gemini.local` 设置 `LUNAMU_REPORT_PROVIDER=gemini` 和 `LUNAMU_GEMINI_API_KEY`。从上面的服务端启动命令用 `--env-file` 指向这个文件。该文件归本机使用，Git 会忽略它。新报告用本地 Swiss Ephemeris 计算行星、相位和宫位，服务端向 Google 的 `gemini-4-hydrogen` 请求预览、寄语和已领取的完整报告。切回原服务可将 `LUNAMU_REPORT_PROVIDER` 设为 `roxy` 并重启后端。切换开关只影响 ZX。
+ZX 本地报告可用 Gemini 4 Hydrogen 接管。后端虚拟环境安装 `python -m pip install pysweph==2.10.3.6 regex==2026.11.30`，在项目根目录的 `.env.gemini.local` 设置 `LUNAMU_REPORT_PROVIDER=gemini` 和 `LUNAMU_GEMINI_API_KEY`。从上面的服务端启动命令用 `--env-file` 指向这个文件。该文件归本机使用，Git 会忽略它。新报告用本地 Swiss Ephemeris 计算行星、相位和宫位，服务端向 Google 的 `gemini-4-hydrogen` 请求预览、寄语和已领取的完整报告。切回原服务可将 `LUNAMU_REPORT_PROVIDER` 设为 `roxy` 并重启后端。切换开关只影响 ZX。
 
 ## 报告与领取
 
@@ -52,7 +52,7 @@ ZX 本地报告可用 Gemini 4 Hydrogen 接管。后端虚拟环境安装 `pytho
 
 用户点选最后一个自然元素时提交资料。出生日期、当地时间、地点坐标及时区用于西洋本命盘计算。感情状态、性别解读视角、未来目标、颜色和自然元素用于个性化解读。跳过时间时使用当地正午估算，跳过地点时使用曼谷时区参考。后台对资料不完整的报告省略需要准确时间地点的上升、宫位等解读。
 
-Gemini 根据出生资料、星盘和问卷直接撰写中泰文报告，自行决定用词、篇幅与段落写法。返回的结构对应页面展示区域。个性画像、关系、目标、元素、颜色和寄语随预览一次保存。领取后再撰写完整画像、四个生活面向、每周计划及行星解读。H5 和 LINE 共用已保存的结果。Google 暂时不可用时，按原领取码和提交记录重试。原先已生成的历史报告仍可读取。
+Gemini 根据出生资料、星盘和问卷撰写中泰文报告。免费预览包含 80–100 个可见字符的出生画像、一项星盘特征，以及和读者当前处境相关的一段解读。动画中的占星师寄语随预览一并保存。客服确认 LINE 领取后，完整报告沿用这段开头，回答预览留下的问题，并展开感情、目标、颜色和元素偏好、四个生活面向、每周计划及行星解读。Google 暂时不可用时，按原领取码和提交记录重试。已生成的历史报告仍可读取。
 
 报告页沿用星座动画、互动和预览遮罩。用户可复制领取码，点击吸底按钮添加 LINE 好友，或打开同一账号的二维码。客服在主站 LINE 后台用该码确认后生成并交付完整报告。刷新、重复提交、从 LINE 返回和手动重试会复用该次提交。
 

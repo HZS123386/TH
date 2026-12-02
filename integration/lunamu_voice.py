@@ -212,14 +212,19 @@ def chart_features(answers, points, group, aspects, aspect_names, language):
     return features
 
 
+def opening_place(birthplace, language):
+    path = [p.strip() for p in (birthplace or "").split(" · ") if p.strip()]
+    place = path[-1] if path else ""
+    if language == "zh" and len(path) >= 2 and place.endswith(("区", "县", "旗")) and path[-2].endswith(("市", "州", "盟")):
+        place = path[-2].removesuffix("市") + place
+    return place
+
+
 def birth_opening(profile, points, group, language, estimated, *, preview_feature=None):
     zh = language == "zh"
     column = 0 if zh else 1
     day = date.fromisoformat(profile["birth_date"])
-    path = [p.strip() for p in (profile.get("birthplace") or "").split(" · ") if p.strip()]
-    place = path[-1] if path else ""
-    if zh and len(path) >= 2 and place.endswith(("区", "县", "旗")) and path[-2].endswith(("市", "州", "盟")):
-        place = path[-2].removesuffix("市") + place
+    place = opening_place(profile.get("birthplace"), language)
     clock = profile.get("birth_time")
     part = next(p[column + 1] for p in DAYPARTS if int(clock[:2]) < p[0]) if clock else ""
     cluster = len(group) >= 3 and any(p["id"] in PERSONAL for p in group)

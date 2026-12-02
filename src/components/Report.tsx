@@ -29,6 +29,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
   const [copyStatus, setCopyStatus] = useState<'copy' | 'copied' | 'select'>('copy');
   const online = remote.reading;
   const portrait = online?.portrait;
+  const brief = !online || online.brief;
   const fullReportOpen = !!online?.full;
   const delivery = deliveryCopy[language];
   const fullContent = useRef<HTMLDivElement>(null);
@@ -47,7 +48,9 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
     question,
     advice,
   ].join('\n');
-  const insights = [
+  const insights: { id: string; label: string; title: string; text: string; advice?: string; placement?: string | false }[] = brief
+    ? online ? [{ id: 'current_focus', label: delivery.currentFocus, title: online.headings.current_focus, text: online.passages.current_focus }] : []
+    : [
     ...(reading.relationship ? [{
       id: 'relationship', label: portrait ? COPY[language].reveal.relationship + ' · ' + reading.relationship.label : COPY[language].reveal.relationship,
       title: portrait ? online.headings.relationship : reading.relationship.label,
@@ -121,17 +124,18 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
 
       <article className="report-surface" aria-labelledby="report-reading-title" style={{ '--reading-tint': color?.tint ?? reading.element.tint } as CSSProperties}>
         <div className="grid items-center gap-x-8 gap-y-3 md:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
-          <CelestialArtwork language={language} variant="report" zodiacGlyph={reading.zodiac.glyph}
-            tint={reading.element.tint} prompt={labels.elementPrompt(reading.element.label)} note={online?.passages.element_note ?? reading.element.message} />
+          <CelestialArtwork language={language} variant="report" zodiacGlyph={reading.zodiac.glyph} tint={reading.element.tint}
+            prompt={brief ? COPY[language].reveal.guide : labels.elementPrompt(reading.element.label)}
+            note={brief ? online?.highlight : online?.passages.element_note ?? reading.element.message} />
           <div className="min-w-0 space-y-4">
             {portrait?.lead && <p className="reading-body font-medium text-cream">{portrait.lead}</p>}
             <header>
-              <p className="reading-kicker">{labels.zodiac} · {reading.zodiac.label}</p>
+              <p className="reading-kicker">{brief ? delivery.chartSignal : labels.zodiac + ' · ' + reading.zodiac.label}</p>
               <h2 id="report-reading-title" className="mt-1 text-[clamp(1.55rem,3.2vw,2.4rem)] leading-tight font-bold text-balance">
                 {portrait?.title ?? reading.zodiac.headline}
               </h2>
               <p className="reading-body mt-2">{online ? portrait?.text ?? reading.zodiac.reading : remote.failed ? delivery.failed : delivery.loading}</p>
-              {online?.highlight && <p className="mt-3 border-s-2 border-(--reading-tint) ps-3 font-medium text-cream">{online.highlight}</p>}
+              {!brief && online?.highlight && <p className="mt-3 border-s-2 border-(--reading-tint) ps-3 font-medium text-cream">{online.highlight}</p>}
               {remote.highlightFailed && <button type="button" className="mt-2 text-sm underline" onClick={remote.retry}>{COPY[language].reveal.retryGuide}</button>}
               {online && !portrait && reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
               {!portrait && online && <p className="reading-body mt-2">{online.overview}</p>}
@@ -160,7 +164,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
           </div>
         </div>
 
-        <section className="report-astronomy mt-5 border-t border-white/10 pt-4" aria-labelledby="report-sky-title">
+        {!brief && <section className="report-astronomy mt-5 border-t border-white/10 pt-4" aria-labelledby="report-sky-title">
           <h3 id="report-sky-title" className="flex items-center gap-2 font-bold text-[#cde5fd]">
             <Telescope size={19} aria-hidden="true" /> {astro.reportSky}
           </h3>
@@ -169,9 +173,9 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
           {online && Object.entries(online.passages).filter(([key]) => key.startsWith('lens_')).map(([key, text]) =>
             <p key={key} className="reading-body mt-2 text-sm">{text}</p>)}
           {reading.natal?.rising && <p className="reading-body mt-2 text-sm">{online?.passages.rising ?? reading.natal.rising}</p>}
-        </section>
+        </section>}
 
-        <div className="report-question mt-3 border-t border-white/10" data-expanded={questionOpen}>
+        {!brief && <div className="report-question mt-3 border-t border-white/10" data-expanded={questionOpen}>
           <button className="report-question-toggle" type="button" aria-expanded={questionOpen} aria-controls={questionId}
             onClick={() => setQuestionOpen((open) => !open)}>
             <MessageCircle size={19} aria-hidden="true" /> <span>{labels.questionTitle}</span> <Plus size={18} aria-hidden="true" />
@@ -182,7 +186,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
             {reading.futureGoals.map((goal) => online?.passages['goal_' + goal.id] &&
               <p key={goal.id} className="mt-2"><strong>{goal.label}</strong> · {online.passages['goal_' + goal.id]}</p>)}
           </div>
-        </div>
+        </div>}
       </article>
 
       <div id={fullContentId} ref={fullContent} className="report-full-content flow-root" aria-hidden={fullReportOpen ? undefined : true}>

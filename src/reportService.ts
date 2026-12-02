@@ -16,12 +16,14 @@ export const deliveryCopy = {
     consent: '选择元素即同意使用出生资料和问卷选择计算并解读星盘。', policy: '隐私政策',
     loading: '正在读取你的专属星盘解读…', failed: '专属解读暂时未能载入，你的选择已保留。', retry: '重新生成',
     claim: 'LINE 领取码', copy: '复制', copied: '已复制', select: '长按领取码可复制', qr: '二维码', scan: '用 LINE 扫码添加好友，将领取码发给对方。',
+    chartSignal: '星盘中最鲜明的信号', currentFocus: '与你当下的关联',
   },
   th: {
     consent: 'เมื่อเลือกธาตุ คุณยินยอมให้ใช้ข้อมูลเกิดและคำตอบเพื่อคำนวณและอ่านดวงของคุณ', policy: 'นโยบายความเป็นส่วนตัว',
     loading: 'กำลังโหลดคำอ่านดวงเฉพาะคุณ…', failed: 'ยังโหลดคำอ่านไม่ได้ เราเก็บคำตอบของคุณไว้แล้ว', retry: 'ลองอีกครั้ง',
     claim: 'รหัสรับรายงานทาง LINE', copy: 'คัดลอก', copied: 'คัดลอกแล้ว', select: 'แตะรหัสค้างไว้เพื่อคัดลอก',
     qr: 'QR', scan: 'สแกนด้วย LINE เพื่อเพิ่มเพื่อน แล้วส่งรหัสรับรายงานในแชต',
+    chartSignal: 'จุดเด่นในดวงกำเนิด', currentFocus: 'เรื่องที่คุณกำลังให้ความสำคัญ',
   },
 };
 
@@ -59,7 +61,7 @@ type ResponseReport = {
   natal?: { preview: Section[] | null; full: Section[] | null; highlight?: string };
   chart?: { planets: ProviderPoint[]; precision: string };
 };
-export type OnlineReading = { id: string; claim: string; overview: string; passages: Record<string, string>;
+export type OnlineReading = { id: string; claim: string; brief: boolean; overview: string; passages: Record<string, string>;
   portrait?: Portrait; highlight?: string; headings: Record<string, string>;
   points: ProviderPoint[]; full: Section[] | null };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
@@ -72,20 +74,23 @@ export function publishedReading(record: ResponseReport, language: string): Onli
   const full = record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null;
   const opening = full?.find((s) => s.key === 'chart_overview') ?? record.natal?.preview?.find((s) => s.key === 'chart_overview');
   const overview = opening?.paragraphs;
-  const items = record.natal?.preview?.find((s) => s.key === 'core_configurations')?.lunamu;
+  const items = full?.find((s) => s.key === 'core_configurations')?.lunamu
+    ?? record.natal?.preview?.find((s) => s.key === 'core_configurations')?.lunamu;
+  const portrait = opening?.lunamu_voice;
+  const hasPortrait = typeof portrait?.title === 'string' && !!portrait.title.trim() && typeof portrait.text === 'string' && !!portrait.text.trim();
+  const lead = typeof portrait?.lead === 'string' ? portrait.lead.trim() : '';
+  const brief = items?.length === 1 && items[0].key === 'current_focus';
   if (!Array.isArray(overview) || !overview.length || !overview.every((p) => typeof p === 'string' && p.trim()) ||
-      !Array.isArray(items) || !items.some((p) => p.key === 'relationship') || !items.some((p) => p.key === 'element') ||
-      !items.some((p) => p.key === 'color') || !items.every((p) => typeof p.text === 'string' && p.text.trim())) {
+      !Array.isArray(items) || !(brief ? hasPortrait && lead && items[0].title?.trim() :
+        ['relationship', 'element', 'color'].every((key) => items.some((p) => p.key === key))) ||
+      !items.every((p) => typeof p.text === 'string' && p.text.trim())) {
     throw Error('incomplete_report');
   }
   const points = record.chart?.planets;
   if (!Array.isArray(points) || !points.some((p) => p.id === 'sun') || !points.every((p) =>
     Number.isInteger(p.sign_index) && p.sign_index >= 0 && p.sign_index < 12 && Number.isFinite(p.longitude))) throw Error('missing_chart');
-  const portrait = opening?.lunamu_voice;
-  const hasPortrait = typeof portrait?.title === 'string' && !!portrait.title.trim() && typeof portrait.text === 'string' && !!portrait.text.trim();
-  const lead = typeof portrait?.lead === 'string' ? portrait.lead.trim() : '';
   const highlight = record.natal?.highlight;
-  return { id: record.id, claim: record.claim_code, overview: (hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview).join(' '), points,
+  return { id: record.id, claim: record.claim_code, brief, overview: (hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview).join(' '), points,
     portrait: hasPortrait ? { title: portrait.title, text: portrait.text, ...(lead && { lead }) } : undefined,
     highlight: typeof highlight === 'string' && highlight.trim() ? highlight.trim() : undefined,
     headings: Object.fromEntries(items.map((p) => [p.key, p.title])),

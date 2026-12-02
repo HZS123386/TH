@@ -1,3 +1,4 @@
+import asyncio
 from uuid import uuid4
 import json
 import time
@@ -10,6 +11,7 @@ from backend.app.main import create_app
 from backend.app import landing_features
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.life_report_content import LifeWriter
+from backend.app.lunamu_gemini import GeminiReports, opening_length
 from backend.app.lunamu_voice import birth_opening, editorial_reading, highlight_bundle, validate_highlight
 from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings, transport  # shared Roxy transport fixture
 
@@ -20,6 +22,7 @@ ANSWERS = {"gender": "nonbinary", "relationship": "engaged", "goals": ["educatio
 
 def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypatch):
     pytest.importorskip("swisseph", reason="The ZX Gemini provider uses the optional Swiss Ephemeris bindings")
+    pytest.importorskip("regex")
     config = settings(postgres_url)
     config.roxy_enabled = False
     config.life_astrology_provider = "thai"
@@ -42,8 +45,15 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
         if len(calls) == 1:
             return httpx.Response(503, request=req)
         schema = json["generationConfig"]["responseJsonSchema"]
+        document = fill(schema)
+        if "lead" in document["portrait"]:
+            document["portrait"]["lead"] = {
+                "scene": "在[birth]的[place]，你的故事从这一刻开始。",
+                "sky": {"brief": "太阳落在白羊座，把本命盘的火象底色照得格外鲜明。",
+                        "rich": "白羊座的太阳是盘中明亮的一笔，也让同为火象的落点彼此呼应。"},
+                "character": {"brief": "你的热忱里带着主见。", "rich": "你有一种干脆的勇气，心里有了方向，就很难被别人的犹豫牵住。"}}
         return httpx.Response(200, request=req, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
-            {"text": "private reasoning", "thought": True}, {"text": encoded(fill(schema))}]}}],
+            {"text": "private reasoning", "thought": True}, {"text": encoded(document)}]}}],
             "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 30}})
 
     encoded = json.dumps
@@ -58,6 +68,11 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
         assert fresh["id"] == first["id"] and fresh["claim_code"] == first["claim_code"] and fresh["preview_state"] == "ready"
         assert fresh["method"]["model"] == "gemini-4-hydrogen" and fresh["chart"]["engine"] == "Swiss Ephemeris"
         assert fresh["natal"]["highlight"] == prose and fresh["natal"]["full"] is None
+        free, core = fresh["natal"]["preview"]
+        lead = free["lunamu_voice"]["lead"]
+        assert lead == free["paragraphs"][0] and 80 <= opening_length(lead) <= 100 and "Bangkok" in lead
+        assert [entry["key"] for entry in core["lunamu"]] == ["current_focus"]
+        assert set(calls[1]["generationConfig"]["responseJsonSchema"]["properties"]) == {"portrait", "highlight", "current_focus"}
         context = json.loads(calls[1]["contents"][0]["parts"][0]["text"])
         assert set(context["answers"]["goals"]) == set(ANSWERS["goals"]) and "7点15分" in context["birth"]["date_time"]
         assert len(fresh["chart"]["houses"]) == 12
@@ -72,6 +87,11 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
                 break
             time.sleep(.05)
         delivered = admin.line_contact_report(fresh["id"])
+        complete, expanded, _ = delivered["natal"]["full"]
+        assert complete["paragraphs"][0] == complete["lunamu_voice"]["lead"] == lead
+        assert {"relationship", "color", "element", "goal_education", "lens_sun", "rising"} <= {item["key"] for item in expanded["lunamu"]}
+        full_context = json.loads(calls[2]["contents"][0]["parts"][0]["text"])
+        assert full_context["free_question"] == core["lunamu"][0]
         detail = delivered["natal"]["full"][2]["lunamu_detail"]
         assert set(detail["areas"]) == {"love", "work", "money", "self"} and detail["week"]["act"] == prose
         assert set(detail["goals"]) == set(ANSWERS["goals"]) and len(calls) == 3
@@ -80,6 +100,28 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
             rows = db.execute("SELECT phase,validated,model FROM report_model_usage WHERE report_id=%s ORDER BY id", (fresh["id"],)).fetchall()
         assert [(r["phase"], r["validated"]) for r in rows] == [("preview", 0), ("preview", 1), ("full", 1)]
         assert all(r["model"] == "gemini-4-hydrogen" for r in rows)
+
+
+def test_gemini_revises_only_an_out_of_range_thai_opening(monkeypatch):
+    pytest.importorskip("regex")
+    writer = GeminiReports(None, None, None)
+    calls = []
+    sky = {"brief": "ดวงอาทิตย์และดาวพุธอยู่ในราศีสิงห์", "rich": "ดวงอาทิตย์และดาวพุธอยู่ในราศีสิงห์"}
+    traits = {"brief": "คุณจึงกล้าบอกความคิดของตัวเอง", "rich": "คุณเปล่งประกายเมื่อได้ถ่ายทอดสิ่งที่เชื่อให้คนใกล้ตัวฟัง"}
+    async def write(stage, context, purpose, schema, lang):
+        calls.append(stage)
+        if stage == "opening":
+            assert min(context["measured_lengths"]) > 100 and "passages" not in context
+            return {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": sky, "character": traits}
+        draft = {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": dict.fromkeys(sky, sky["brief"] * 7), "character": traits}
+        return {"portrait": {"lead": draft, "title": "ดวงกำเนิด", "text": "เนื้อหาเดิม"}, "highlight": "ข้อความเดิม"}
+    monkeypatch.setattr(writer, "write", write)
+    birth = {"date_time": "วันที่ 19 สิงหาคม พ.ศ. 2535", "place": None}
+    out = asyncio.run(writer.write_report("preview", {"birth": birth, "answers": {}, "chart": {}}, "", {}, "th"))
+    lead = out["portrait"]["lead"]
+    assert calls == ["preview", "opening"] and opening_length("กี้ กี้") == 2
+    assert opening_length(lead) == 84 and birth["date_time"] in lead and lead.endswith(traits["brief"])
+    assert out["highlight"] == "ข้อความเดิม" and out["portrait"]["text"] == "เนื้อหาเดิม"
 
 
 @pytest.mark.parametrize("language, known", [("zh", True), ("th", False)])
