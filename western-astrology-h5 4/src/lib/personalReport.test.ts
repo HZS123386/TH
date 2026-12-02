@@ -94,6 +94,12 @@ it("renders four Swiss reading excerpts and exports the stored edition after unl
   const unlocked: LifeReport = {...report, access: "full", full_state: "ready", progress: {completed: 4,total: 4}, natal: {preview,full}};
   expect(isLifeReport(unlocked)).toBe(true);
   expect(reportHtml(unlocked, lifeLabels(unlocked))).toContain("Private third sentence");
+  const withOpening = {...report, version: "swiss-gemini-natal-2"};
+  const openingHtml = reportHtml(withOpening, lifeLabels(withOpening));
+  expect(openingHtml).toContain("<p>First identity. Second sentence.</p><section><h2>tensions</h2>");
+  expect(openingHtml.match(/First identity\./g)).toHaveLength(1);
+  expect(openingHtml).not.toContain("<h2>identity</h2>");
+  expect(reportHtml({...unlocked, version: withOpening.version}, lifeLabels(unlocked))).toContain("<h2>identity</h2>");
 });
 
 describe("personal Western report contract and export", () => {

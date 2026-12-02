@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from backend.app import thai
+from backend.app import gemini_natal, swiss_natal, thai
 from backend.app.astrology import ASPECTS, CHAPTERS, MAJOR_PLANETS, NATAL_REPORT_KEYS, VERSION, RoxyAstrology, validate_natal
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
@@ -374,20 +374,25 @@ def test_h5_roxy_natal_uses_one_chart_for_both_editions(postgres_url, monkeypatc
                     and pair["planet1"] in MAJOR_PLANETS and pair["planet2"] in MAJOR_PLANETS), key=lambda pair: pair["orb"])
     monkeypatch.setitem(tightest, "aspectInterpretation", {"summary": aspect_reading})
     monkeypatch.setattr(LifeWriter, "generate", forbidden)
+    monkeypatch.setattr(swiss_natal, "calculate", forbidden)
+    monkeypatch.setattr(gemini_natal.GeminiNatalWriter, "reading", forbidden)
     monkeypatch.setattr(RoxyAstrology, "forecast", forbidden)
     monkeypatch.setattr(thai, "natal", forbidden)
     monkeypatch.setattr(thai, "marriage_preview_chart", forbidden)
     monkeypatch.setattr(thai, "_run", index_only)
     config = settings(postgres_url)
+    config.h5_gemini_api_key = "synthetic-gemini-key"
     with TestClient(create_app(config)) as client:
         profile = {**PROFILE, "birth_time": PROFILE["birth_time"] if known else None,
                    "location_id": "geonames:1609350", "latitude": None, "longitude": None}
-        body = {"profile": profile, "year": 2026, "report_kind": kind}
+        body = {"profile": profile, "year": 2026, "report_kind": kind,
+                "focus": "relationship" if kind == "marriage" else "career"}
         response = client.post("/api/life-reports", json=body, headers=HEADERS)
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["preview_state"] == "ready", report
-        assert report["format"] == "roxy-natal" and report["method"]["house_system"] == "placidus"
+        assert report["format"] == "roxy-natal" and report["method"]["name"] == "RoxyAPI Western Astrology"
+        assert report["method"]["house_system"] == "placidus"
         assert report["natal"]["full"] is None and report["chapters"] == []
         sections = report["natal"]["preview"]
         assert [section["key"] for section in sections] == list(NATAL_REPORT_KEYS[:2])
@@ -467,7 +472,10 @@ def test_roxy_failure_does_not_fall_back_to_thai_or_call_writer(postgres_url, mo
     async def forbidden(*args, **kwargs):
         pytest.fail("the writer must not run without calculated evidence")
     monkeypatch.setattr(LifeWriter, "write", forbidden)
-    with TestClient(create_app(settings(postgres_url))) as client:
+    monkeypatch.setattr(gemini_natal.GeminiNatalWriter, "reading", forbidden)
+    config = settings(postgres_url)
+    config.h5_gemini_api_key = "synthetic-gemini-key"
+    with TestClient(create_app(config)) as client:
         response = client.post("/api/life-reports", json={"profile": PROFILE, "year": 2026, "report_kind": kind}, headers=HEADERS)
         assert response.status_code == 503 and "roxy_unavailable" in response.text
 

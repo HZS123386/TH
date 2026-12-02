@@ -41,7 +41,7 @@ class Settings:
     roxy_enabled: bool = False
     life_astrology_provider: str = "thai"
     h5_gemini_api_key: str = field(default="", repr=False)
-    h5_gemini_model: str = "gemini-3.8-flash"
+    h5_gemini_model: str = "gemini-4-hydrogen"
     life_requests_per_minute: int = 30
     life_generation_concurrency: int = 4
     life_chart_concurrency: int = 4
@@ -120,7 +120,7 @@ class Settings:
             roxy_enabled=os.getenv("ROXY_ENABLED", "false").lower() == "true",
             life_astrology_provider=os.getenv("LIFE_ASTROLOGY_PROVIDER", "thai").lower(),
             h5_gemini_api_key=os.getenv("H5_GEMINI_API_KEY", "").strip(),
-            h5_gemini_model=os.getenv("H5_GEMINI_MODEL", "gemini-3.8-flash").strip(),
+            h5_gemini_model=os.getenv("H5_GEMINI_MODEL", cls.h5_gemini_model).strip(),
             life_requests_per_minute=max(1, int(os.getenv("LIFE_REQUESTS_PER_MINUTE", "30"))),
             life_generation_concurrency=max(1, min(128, int(os.getenv("LIFE_GENERATION_CONCURRENCY", "4")))),
             life_chart_concurrency=max(1, min(32, int(os.getenv("LIFE_CHART_CONCURRENCY", "4")))),

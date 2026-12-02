@@ -103,7 +103,7 @@ export async function buildLanding({release=false,noPub=false}={}){
       jy: pick(jy,formKeys),
       ui: pick(data.ui[lang],['invalidDate','timeRequired','invalidPlace','network','badResult','noCity','morePlaces','confirm','close']),
       marriage: pick(data.marriage[lang],['title','form_hint']),
-      generation: pick(data.generation[lang],['storage','busy','retry','previewTitle','preview','waiting','ready']),
+      generation: pick(data.generation[lang],['storage','busy','retry','previewTitle','preview','waiting','ready','previewFailed','queryError','back']),
       preparing: data.jy[lang].interpretation.steps.basics.status,
       shell: {
         title: jy.interpretation.title,
@@ -112,6 +112,9 @@ export async function buildLanding({release=false,noPub=false}={}){
         reading: jy.interpretation.steps.reading.title,
         complete: jy.interpretation.complete,
         preparing: jy.interpretation.awaitingContent,
+        calculating: jy.interpretation.preparing,
+        writing: jy.interpretation.steps.reading.status,
+        validating: jy.interpretation.validating,
         birthDate: jy.date
       },
       themes: Object.values(data.jyThemes).map(items => items.map(item => item[lang]))
