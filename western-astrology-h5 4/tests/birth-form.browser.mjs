@@ -321,6 +321,8 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await expect(page.locator('#birth-question, #birth-custom')).toHaveCount(0);
+    await expect(page.locator('#birth-focus')).toHaveValue('career');
+    await page.locator('#birth-focus').selectOption('wealth');
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-message')).toHaveText(/\S/);
     assert.equal(generated,undefined);
@@ -345,6 +347,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(generated.input.user_question,undefined);
     assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
+    assert.equal(generated.input.focus,'wealth');
     assert.equal(generated.input.profile.location_id,bangkok.id);
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
     assert.equal(generated.input.profile.birth_time,'09:30');

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
-from . import marriage_report, thai
+from . import gemini_natal, marriage_report, swiss_natal, thai
 from .astrology import (
     CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, NATAL_REPORT_COPY, NATAL_REPORT_FORMAT, NATAL_REPORT_KEYS,
     NATAL_REPORT_VERSION, NATAL_TEXT_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION,
@@ -95,6 +95,7 @@ class LifeInput(Input):
     profile: LifeProfile
     year: int = Field(ge=1901, le=2100)
     report_kind: Literal["life", "fortune", "marriage"] = "life"
+    focus: Literal["general", "relationship", "career", "wealth"] | None = None
     career: CareerInput | None = None
     career_question: CareerInput | None = None
     user_question: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
@@ -249,6 +250,7 @@ class LifeReports:
             raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
         # Domain adapters own calculations/evidence; report access and generation remain here.
         self.adapters = {"astrology": RoxyAstrology(settings, store)}
+        self.gemini = gemini_natal.GeminiNatalWriter(store, settings, model_slots)
         self.writer = LifeWriter(store, settings, model_slots)
         self.fast_preview_writer = self.writer
         primary = settings.providers.get(settings.fortune_provider)
@@ -386,11 +388,14 @@ class LifeReports:
             snapshot.pop("user_question")
         if body.relationship is None:
             snapshot.pop("relationship")
+        if body.focus is None:
+            snapshot.pop("focus")
         if body.career and body.career.focus is None:
             snapshot["career"].pop("focus")
         roxy_selected = self.settings.life_astrology_provider == "roxy"
-        is_natal = (roxy_selected and body.report_kind in ("marriage", "fortune")
+        is_natal = ((roxy_selected or bool(self.settings.h5_gemini_api_key)) and body.report_kind in ("marriage", "fortune")
                     and not (body.career or body.career_question or body.relationship or body.user_question))
+        use_gemini = is_natal and bool(self.settings.h5_gemini_api_key)
         is_marriage = body.report_kind == "marriage" and not is_natal
         use_roxy = roxy_selected and not body.career and not is_marriage
         marriage_date = datetime.now(ZoneInfo("Asia/Bangkok")).date().isoformat() if is_marriage else None
@@ -398,10 +403,13 @@ class LifeReports:
             raise HTTPException(503, "life_astrology_unavailable")
         # New writing settings create a fresh report; saved report IDs retain their original content.
         writing = RELATIONSHIP_WRITING_VERSION if body.relationship else PERSONAL_WRITING_VERSION
-        version = (NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
+        version = (swiss_natal.VERSION if use_gemini else NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
                    else f"{WESTERN_VERSION}:{writing}" if use_roxy
                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
         identity = [version, snapshot]
+        if use_gemini:
+            reference_date = datetime.now(timezone.utc).date().isoformat()
+            identity.extend([reference_date, self.settings.h5_gemini_model])
         if is_marriage:
             identity.extend([thai.ENGINE_VERSION, marriage_date])
         if use_roxy and not is_natal:
@@ -426,6 +434,8 @@ class LifeReports:
                 if saved and json.loads(saved["input"]) != snapshot:
                     raise HTTPException(409, "life_submission_input_changed")
             if not saved:
+                if body.focus and not use_gemini:
+                    raise HTTPException(503, "natal_reading_unconfigured")
                 existing = db.execute("SELECT id FROM life_reports WHERE owner=%s AND fingerprint=%s", (owner, fingerprint)).fetchone()
                 visit_id, attribution = None, {}
                 if body.landing_visit is not None:
@@ -448,6 +458,8 @@ class LifeReports:
                              "domain": "astrology", "version": version}
                     if is_natal:
                         chart["presentation"] = NATAL_REPORT_FORMAT
+                        if use_gemini:
+                            chart.update(provider="swiss", reference_date=reference_date, model=self.settings.h5_gemini_model)
                     elif is_marriage:
                         chart["reference_date"] = marriage_date
                     # Reuse concurrent submissions and retry a colliding claim code.
@@ -646,7 +658,16 @@ class LifeReports:
                 profile = body.profile.model_dump(mode="json")
                 use_roxy = western(chart)
                 async with self.chart_slots if use_roxy else self.calculation_slots:
-                    if is_natal:
+                    if chart.get("provider") == "swiss":
+                        model = chart["model"]
+                        try:
+                            chart = await asyncio.to_thread(swiss_natal.calculate, body.profile, date.fromisoformat(chart["reference_date"]))
+                        except ValueError as error:
+                            if str(error) not in ("birth_time_invalid", "natal_birthplace_invalid"):
+                                raise
+                            raise HTTPException(422, str(error)) from None
+                        chart["model"] = model
+                    elif is_natal:
                         chart = await self.adapters["astrology"].calculate(
                             body.profile, owner, network, native_report=True,
                         )
@@ -666,7 +687,9 @@ class LifeReports:
                         return
                     raise ValueError("chart_unavailable")
                 if is_natal:
-                    chart.update(presentation=NATAL_REPORT_FORMAT, version=NATAL_REPORT_VERSION)
+                    chart["presentation"] = NATAL_REPORT_FORMAT
+                    if chart["provider"] == "roxy":
+                        chart["version"] = NATAL_REPORT_VERSION
                 elif use_roxy:
                     chart["presentation"] = "western-relationship" if body.relationship else "western-personal"
                 if not profile["birth_time"] and not use_roxy and not is_marriage:
@@ -712,6 +735,16 @@ class LifeReports:
 
     async def write_preview(self, row, body, owner, network, lease):
         chart = json.loads(row["chart"])
+        if chart.get("provider") == "swiss":
+            if not self.gemini.reserve_run(owner, network):
+                self.update(row["id"], expected_lease=lease, preview_state="limited", lease="", lease_until=0)
+                return
+            focus = body.focus or ("relationship" if body.report_kind == "marriage" else "career")
+            bundle = gemini_natal.contract(chart, body.profile.language, focus)
+            free, full = await self.gemini.reading(bundle, chart["model"])
+            self.update(row["id"], expected_lease=lease, preview=encoded({"sections": free}),
+                        chapters=encoded({"natal": full}), preview_state="ready", lease="", lease_until=0)
+            return
         if natal_report(chart):
             sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language)
             self.update(row["id"], expected_lease=lease, preview=encoded({"sections": sections, "text_version": NATAL_TEXT_VERSION}),
@@ -955,6 +988,8 @@ class LifeReports:
         if is_natal:
             title, *titles, _ = NATAL_REPORT_COPY[language]
             chapter_keys = NATAL_REPORT_KEYS
+            if chart["provider"] == "swiss":
+                titles, chapter_keys = gemini_natal.TITLES[language], gemini_natal.LAYERS
             questions = [[] for _ in chapter_keys]
             ready = full_state == "ready" and "natal" in records
             completed = len(chapter_keys) if ready else 0
@@ -1043,7 +1078,11 @@ class LifeReports:
         if is_natal:
             free_sections = preview["sections"] if preview else None
             full_sections = records["natal"] if ready else None
-            if preview and preview.get("text_version", 1) < NATAL_TEXT_VERSION and chart.get("status") == "ready":
+            if chart["provider"] == "swiss":
+                result["method"] = {"name": swiss_natal.ENGINE, "version": chart.get("engine_version", ""),
+                                    "house_system": chart.get("house_system") or "unavailable", "zodiac": "tropical",
+                                    "ephemeris": "Moshier", "source": swiss_natal.SOURCE}
+            elif preview and preview.get("text_version", 1) < NATAL_TEXT_VERSION and chart.get("status") == "ready":
                 # Earlier previews sometimes saved only labels. Reuse the original chart and the same access gate.
                 rendered = self.adapters["astrology"].natal_report_sections(chart, language, full=ready)
                 free_sections = rendered[:2]
@@ -1292,6 +1331,11 @@ class LifeReports:
                             full_state="ready", lease="", lease_until=0)
                 return
             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
+            if chart.get("provider") == "swiss":
+                if not json.loads(row["chapters"]).get("natal"):
+                    raise ValueError("missing_persisted_natal_reading")
+                self.update(report_id, expected_lease=lease, full_state="ready", lease="", lease_until=0)
+                return
             if natal_report(chart):
                 sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True)
                 self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),

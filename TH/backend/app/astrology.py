@@ -111,11 +111,22 @@ def house_label(number, language):
 
 
 def western(chart):
-    return chart.get("provider") == "roxy" and chart.get("domain") == "astrology"
+    return chart.get("provider") in ("roxy", "swiss") and chart.get("domain") == "astrology"
 
 
 def natal_report(chart):
     return western(chart) and chart.get("presentation") == NATAL_REPORT_FORMAT
+
+
+def natal_birthplace(profile):
+    """Resolve exact coordinates locally for the H5 birth form, independently of its chart engine."""
+    if profile.latitude is not None:
+        return {"latitude": profile.latitude, "longitude": profile.longitude, "timeZone": profile.timezone,
+                "nameEnglish": profile.birthplace, "country": profile.country_code}
+    place = thai.indexed_birthplace(profile.country_code or "", profile.location_id or "", profile.birthplace)
+    if not place or (place.get("timeZone") or profile.timezone) != profile.timezone:
+        raise ValueError("natal_birthplace_invalid")
+    return place
 
 
 def natal_prose(value, language):
@@ -271,18 +282,16 @@ class RoxyAstrology(RoxyClient):
                                  key=lambda row: (-row["significance"], row["datetime"], row["body"], row["target"]))}
 
     async def resolve_place(self, profile, *, native_report=False):
-        if profile.latitude is not None:
-            place = {"latitude": profile.latitude, "longitude": profile.longitude, "timeZone": profile.timezone,
-                     "nameEnglish": profile.birthplace, "country": profile.country_code}
-        elif native_report:
-            place = await asyncio.to_thread(thai.indexed_birthplace, profile.country_code or "",
-                                            profile.location_id or "", profile.birthplace)
-        else:
-            # Reuse the existing geographic directory, without calling the Thai chart engine.
-            result = await asyncio.to_thread(thai.locations, profile.country_code or "",
-                                             profile.location_id or profile.birthplace, 0,
-                                             "detail" if profile.location_id else "auto")
-            place = result.get("resolved")
+        if native_report or profile.latitude is not None:
+            try:
+                return await asyncio.to_thread(natal_birthplace, profile)
+            except ValueError:
+                raise RoxyError("roxy_input_rejected") from None
+        # Reuse the existing geographic directory, without calling the Thai chart engine.
+        result = await asyncio.to_thread(thai.locations, profile.country_code or "",
+                                         profile.location_id or profile.birthplace, 0,
+                                         "detail" if profile.location_id else "auto")
+        place = result.get("resolved")
         if not place:
             raise RoxyError("roxy_input_rejected")
         zone = place.get("timeZone") or profile.timezone
@@ -335,7 +344,7 @@ class RoxyAstrology(RoxyClient):
         planets = [point(row) for row in raw["planets"] if known or row["name"] != "Moon"]
         if known:
             planets.extend((point(raw["ascendant"], "Ascendant"), point(raw["midheaven"], "Midheaven")))
-        return {"precision": "exact" if known else "estimated", "engine": "RoxyAPI Western Astrology",
+        return {"precision": "exact" if known else "estimated", "engine": chart.get("engine", "RoxyAPI Western Astrology"),
                 "relationship_model": "degree-orb", "planets": planets,
                 "houses": [{"number": row["number"], "longitude": row["longitude"]} for row in raw["houses"]] if known else [],
                 "aspects": [{"planet1": point_id(row["planet1"]), "planet2": point_id(row["planet2"]),
