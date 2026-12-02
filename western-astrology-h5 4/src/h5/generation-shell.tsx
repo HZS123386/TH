@@ -32,6 +32,8 @@ declare global {
       metaBrowser?:string;
       exportDocument?:(payload:string,format:string)=>Promise<string>;
       trackFailure?:(path:string,code:string,method:string)=>void;
+      visitContext?:()=>string;
+      trackActivity?:(payload:string,key:string,endpoint:string)=>void;
       reportReady?:()=>void;
     };
     fateBoot?:{fail?:(reason?:string)=>void};
@@ -76,7 +78,7 @@ function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
     return () => window.removeEventListener('fate-react-report-open',open);
   },[host]);
   return reportId
-    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute reportId={reportId}/></Suspense>
+    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute key={reportId} reportId={reportId}/></Suspense>
     : <GenerationShell initial={initial}/>;
 }
 

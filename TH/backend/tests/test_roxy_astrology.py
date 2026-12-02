@@ -2,6 +2,7 @@
 import asyncio
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+import hashlib
 import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -10,7 +11,8 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from backend.app.astrology import CHAPTERS, VERSION, RoxyAstrology, validate_natal
+from backend.app import thai
+from backend.app.astrology import ASPECTS, CHAPTERS, MAJOR_PLANETS, NATAL_REPORT_KEYS, VERSION, RoxyAstrology, validate_natal
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_report_content import LifeWriter, writing_progress
@@ -198,7 +200,7 @@ def test_openai_stream_writes_free_preview_and_all_six_roxy_topics_with_usage(po
                                                 reasoning_effort="low", proxy_url="http://synthetic-user:synthetic-password@127.0.0.1:18080")
     calls, calculations, mode = openai_transport
     with TestClient(create_app(config)) as client:
-        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": PROFILE, "year": 2026}
         response = client.post("/api/life-reports", json=body, headers=HEADERS)
         assert response.status_code == 200, response.text
         preview = response.json()
@@ -320,7 +322,7 @@ def test_report_unlock_contains_all_six_topics_without_recalculating(postgres_ur
     monkeypatch.setattr(LifeWriter, "write", write)
     config = settings(postgres_url)
     with TestClient(create_app(config)) as client:
-        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": PROFILE, "year": 2026}
         response = client.post("/api/life-reports", json=body, headers=HEADERS)
         assert response.status_code == 200, response.text
         preview = response.json()
@@ -354,13 +356,119 @@ def test_report_unlock_contains_all_six_topics_without_recalculating(postgres_ur
                 assert 90 <= writing_progress(json.dumps(draft(b), ensure_ascii=False), "chapter", compact=True) < 100
 
 
-def test_roxy_failure_does_not_fall_back_to_thai_or_call_writer(postgres_url, monkeypatch, transport):
+@pytest.mark.parametrize(("kind", "known"), [("marriage", True), ("fortune", False)])
+def test_h5_roxy_natal_uses_one_chart_for_both_editions(postgres_url, monkeypatch, transport, kind, known):
+    opening = "这张星盘的本命特征以出生时的实际配置为基础。"
+    aspect_reading = "两颗行星的组合容易表现在做决定的节奏上。"
+    run = thai._run
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A Roxy natal report must use its saved Roxy chart")
+
+    def index_only(payload, *, script="thai-engine.mjs"):
+        assert script == "birth-locations.mjs"
+        return run(payload, script=script)
+
+    monkeypatch.setitem(GOLDEN, "interpretation", {"opening": opening})
+    tightest = min((pair for pair in GOLDEN["aspects"] if pair["type"] in ASPECTS
+                    and pair["planet1"] in MAJOR_PLANETS and pair["planet2"] in MAJOR_PLANETS), key=lambda pair: pair["orb"])
+    monkeypatch.setitem(tightest, "aspectInterpretation", {"summary": aspect_reading})
+    monkeypatch.setattr(LifeWriter, "generate", forbidden)
+    monkeypatch.setattr(RoxyAstrology, "forecast", forbidden)
+    monkeypatch.setattr(thai, "natal", forbidden)
+    monkeypatch.setattr(thai, "marriage_preview_chart", forbidden)
+    monkeypatch.setattr(thai, "_run", index_only)
+    config = settings(postgres_url)
+    with TestClient(create_app(config)) as client:
+        profile = {**PROFILE, "birth_time": PROFILE["birth_time"] if known else None,
+                   "location_id": "geonames:1609350", "latitude": None, "longitude": None}
+        body = {"profile": profile, "year": 2026, "report_kind": kind}
+        response = client.post("/api/life-reports", json=body, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["preview_state"] == "ready", report
+        assert report["format"] == "roxy-natal" and report["method"]["house_system"] == "placidus"
+        assert report["natal"]["full"] is None and report["chapters"] == []
+        sections = report["natal"]["preview"]
+        assert [section["key"] for section in sections] == list(NATAL_REPORT_KEYS[:2])
+        assert sections[1]["title"] == "核心配置解读"
+        free_text = json.dumps(sections, ensure_ascii=False)
+        if known:
+            assert opening in free_text and "上升星座" in free_text
+            assert aspect_reading in free_text
+        else:
+            assert opening not in free_text and "上升星座" not in free_text and "正午估算" in free_text
+            assert aspect_reading not in free_text
+            assert report["time_accuracy"]["assumed_local_time"] == "12:00"
+            assert report["chart"]["houses"] == [] and report["chart"]["aspects"] == []
+
+        path = "/api/life-reports/" + report["id"]
+        assert client.get(path, headers={**HEADERS, "X-Report-Key": "unrelated-synthetic-report-owner"}).status_code == 404
+        # A previously saved, label-only preview must acquire the same prose on an ordinary GET.
+        service = client.app.state.life_reports
+        stale = [{"key": section["key"], "title": section["title"], "paragraphs": ["旧版标签"]} for section in sections]
+        service.update(report["id"], preview=json.dumps({"sections": stale}))
+        reopened = client.get(path, headers=HEADERS).json()
+        assert reopened["id"] == report["id"] and reopened["natal"] == {"preview": sections, "full": None}
+        unlock_after_simulated_payment(client, path)
+
+        async def finish():
+            service = client.app.state.life_reports
+            owner = "life:" + hashlib.sha256(HEADERS["X-Report-Key"].encode()).hexdigest()
+            for _ in range(100):
+                if report["id"] in service.tasks:
+                    await service.tasks[report["id"]]
+                    return
+                if service.row(report["id"], owner)["full_state"] == "ready":
+                    return
+                await asyncio.sleep(.02)
+
+        client.portal.call(finish)
+        full = client.get(path, headers=HEADERS).json()
+        assert full["full_state"] == "ready", full
+        assert full["natal"]["full"][:2] == sections
+        assert full["natal"]["full"][-1]["key"] == "planet_details"
+        assert full["progress"] == {"completed": 3, "total": 3}
+        again = client.post("/api/life-reports", json=body, headers=HEADERS).json()
+        assert again["id"] == report["id"] and len(transport[0]) == 1
+        service.update(report["id"], chapters=json.dumps({"natal": stale}))
+        assert client.get(path, headers=HEADERS).json()["natal"] == full["natal"]
+
+
+@pytest.mark.parametrize("language", ["zh", "en", "th", "vi", *REGIONAL_LANGUAGES])
+def test_natal_renders_prose_when_roxy_returns_english_or_no_interpretation(language):
+    raw = deepcopy(GOLDEN)
+    mixed = "Your planets form a major aspect which highlights themes of intensity、expression和focus."
+    for pair in raw["aspects"]:
+        pair["aspectInterpretation"] = {"summary": mixed}
+    chart = {"raw": raw, "time_known": True}
+    overview, core, details = RoxyAstrology.natal_report_sections(chart, language, full=True)
+    for line in core["paragraphs"] + details["paragraphs"]:
+        label, description = line.split("\n", 1)
+        assert label and len(description.strip()) > 10
+    whole = " ".join(overview["paragraphs"] + core["paragraphs"] + details["paragraphs"])
+    assert "{" not in whole and "None" not in whole
+    if language == "en":
+        assert raw["planets"][0]["interpretation"]["summary"] in whole
+    else:
+        assert mixed not in whole and "Your Sun" not in whole
+    if language == "zh":
+        assert "白羊座" in overview["paragraphs"][0] and "独处" in overview["paragraphs"][0]
+        assert "按自己的判断行动" in overview["paragraphs"][0]  # Roxy returned the keyword "independent".
+        assert "北交点 × 南交点" not in " ".join(core["paragraphs"])
+        estimated = RoxyAstrology.natal_report_sections({**chart, "time_known": False}, language, full=True)
+        text = json.dumps(estimated, ensure_ascii=False)
+        assert "正午估算" in text and all(word not in text for word in ("上升星座", "月亮", "第12宫", "独处", "×"))
+
+
+@pytest.mark.parametrize("kind", ["life", "marriage"])
+def test_roxy_failure_does_not_fall_back_to_thai_or_call_writer(postgres_url, monkeypatch, transport, kind):
     transport[1]["status"] = 503
     async def forbidden(*args, **kwargs):
         pytest.fail("the writer must not run without calculated evidence")
     monkeypatch.setattr(LifeWriter, "write", forbidden)
     with TestClient(create_app(settings(postgres_url))) as client:
-        response = client.post("/api/life-reports", json={"profile": PROFILE, "year": 2026}, headers=HEADERS)
+        response = client.post("/api/life-reports", json={"profile": PROFILE, "year": 2026, "report_kind": kind}, headers=HEADERS)
         assert response.status_code == 503 and "roxy_unavailable" in response.text
 
 
@@ -424,7 +532,7 @@ def test_landing_languages_generate_and_restore_complete_western_reports(postgre
 
     monkeypatch.setattr(LifeWriter, "write", write)
     with TestClient(create_app(settings(postgres_url))) as client:
-        body = {"profile": {**PROFILE, "language": language}, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": {**PROFILE, "language": language}, "year": 2026}
         response = client.post("/api/life-reports", json=body, headers=HEADERS)
         assert response.status_code == 200, response.text
         preview = response.json()
@@ -459,7 +567,7 @@ def test_writing_revision_creates_fresh_content_and_preserves_saved_reports(post
 
     monkeypatch.setattr(LifeWriter, "write", write)
     with TestClient(create_app(settings(postgres_url))) as client:
-        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": PROFILE, "year": 2026}
         original = client.post("/api/life-reports", json=body, headers=HEADERS).json()
         assert original["preview_state"] == "ready"
         assert client.post("/api/life-reports", json=body, headers=HEADERS).json()["id"] == original["id"]
@@ -496,7 +604,7 @@ def test_changing_writer_creates_new_report_without_rewriting_saved_preview(post
 
     monkeypatch.setattr(LifeWriter, "write", write)
     with TestClient(create_app(config)) as client:
-        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": PROFILE, "year": 2026}
         original = client.post("/api/life-reports", json=body, headers=HEADERS).json()
         assert original["preview_state"] == "ready"
         assert client.post("/api/life-reports", json=body, headers=HEADERS).json()["id"] == original["id"]

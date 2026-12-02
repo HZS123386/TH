@@ -644,7 +644,7 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (report.marriageReport) ...[
+        if (report.natalReport || report.marriageReport) ...[
           Text(
             text(report.json['title']),
             style: const TextStyle(
@@ -653,6 +653,17 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
               fontWeight: FontWeight.w700,
             ),
           ),
+          if (report.natalReport) ...[
+            const SizedBox(height: 8),
+            Text(
+              [
+                text(report.profile['birth_date']),
+                text(report.profile['birth_time']),
+                text(report.profile['birthplace']),
+              ].where((value) => value.isNotEmpty).join(' · '),
+              style: const TextStyle(fontSize: 13, color: lavender),
+            ),
+          ],
           const SizedBox(height: 12),
         ],
         if (report.sectionedReport)
@@ -1159,7 +1170,9 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
           h5: widget.h5,
           reportId: r.id,
           claimCode: r.claimCode,
-          marriage: r.marriageReport,
+          marriage:
+              r.marriageReport ||
+              r.natalReport && r.input['report_kind'] == 'marriage',
           relationshipOffer:
               r.sixPersonalThemes && r.relationshipPreview.isNotEmpty,
           onPay: _usesCheckout(r) && r.canPay ? _pay : null,
@@ -1198,7 +1211,7 @@ class _ReportPageState extends State<ReportPage> with WidgetsBindingObserver {
           ),
         );
       }
-      final groups = r.personalReport || r.marriageReport
+      final groups = r.personalReport || r.sectionedReport
           ? <(String, List<String>)>[]
           : r.western
           ? [

@@ -1,7 +1,9 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useRef,useState} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {lifeLabels} from '../lib/lifeReport';
-import {reportHtml} from '../lib/reading';
+import {reportPageCopy} from '../lib/reportContent';
+import {ReportReading} from './ReportReading';
+import {ReportClaim} from './ReportClaim';
 import './report-route.css';
 
 type ReportData = LifeReport & {
@@ -10,15 +12,12 @@ type ReportData = LifeReport & {
 };
 
 const lang = document.documentElement.lang || 'th';
-const words:Record<string,{loading:string;retry:string;pdf:string;html:string;line:string;feedback:string;thanks:string;delete:string;deleteAsk:string;missing:string}> = {
-  zh:{loading:'正在读取你的报告',retry:'重新加载',pdf:'保存 PDF',html:'保存网页',line:'通过 LINE 领取完整报告',feedback:'这份解析与你接近吗？',thanks:'已记录，谢谢你的反馈',delete:'删除报告',deleteAsk:'确定删除这份报告吗？',missing:'暂时无法读取报告，请稍后重试。'},
-  th:{loading:'กำลังอ่านรายงานของคุณ',retry:'ลองอีกครั้ง',pdf:'บันทึก PDF',html:'บันทึกหน้าเว็บ',line:'รับรายงานฉบับเต็มผ่าน LINE',feedback:'คำอ่านนี้ตรงกับคุณไหม?',thanks:'บันทึกแล้ว ขอบคุณสำหรับความคิดเห็น',delete:'ลบรายงาน',deleteAsk:'ต้องการลบรายงานนี้หรือไม่?',missing:'ยังเปิดรายงานไม่ได้ กรุณาลองอีกครั้ง'},
-  en:{loading:'Loading your report',retry:'Try again',pdf:'Save PDF',html:'Save web page',line:'Get the full report on LINE',feedback:'How closely does this reading match you?',thanks:'Saved. Thank you for your feedback.',delete:'Delete report',deleteAsk:'Delete this report?',missing:'The report could not be loaded. Please try again.'},
+const words:Record<string,{loading:string;retry:string;deleteAsk:string;missing:string}> = {
+  zh:{loading:'正在读取你的报告',retry:'重新加载',deleteAsk:'确定删除这份报告吗？',missing:'暂时无法读取报告，请稍后重试。'},
+  th:{loading:'กำลังอ่านรายงานของคุณ',retry:'ลองอีกครั้ง',deleteAsk:'ต้องการลบรายงานนี้หรือไม่?',missing:'ยังเปิดรายงานไม่ได้ กรุณาลองอีกครั้ง'},
+  en:{loading:'Loading your report',retry:'Try again',deleteAsk:'Delete this report?',missing:'The report could not be loaded. Please try again.'},
 };
 const copy = words[lang] || words.en;
-const feedbackLabels:Record<string,string[]> = {
-  zh:['很接近','部分接近','不太符合'],th:['ใกล้เคียงมาก','ใกล้เคียงบางส่วน','ไม่ค่อยตรง'],en:['Very close','Partly','Different']
-};
 
 function percentOf(report:ReportData|null) {
   if (!report) return 4;
@@ -54,6 +53,7 @@ export default function ReportRoute({reportId}:{reportId:string}) {
   const [error,setError] = useState('');
   const [busy,setBusy] = useState('');
   const [feedback,setFeedback] = useState('');
+  const [actionError,setActionError] = useState('');
   const [revealed,setRevealed] = useState(false);
   const retries = useRef(0);
   const trackedReady = useRef(false);
@@ -94,9 +94,9 @@ export default function ReportRoute({reportId}:{reportId:string}) {
     return () => {controller.abort();window.clearTimeout(timer);if (flutter) flutter.hidden = false;};
   },[reportId]);
 
-  const documentHtml = useMemo(() => report?.preview_state === 'ready' ? reportHtml(report,lifeLabels(report)) : '',[report]);
+  const ready = report?.preview_state === 'ready';
   useEffect(() => {
-    if (!documentHtml) { setRevealed(false); return; }
+    if (!ready) { setRevealed(false); return; }
     if (!trackedReady.current) {
       trackedReady.current = true;
       window.fateH5?.reportReady?.();
@@ -105,16 +105,19 @@ export default function ReportRoute({reportId}:{reportId:string}) {
     // assistive technology to observe 100% before replacing it with content.
     const timer = window.setTimeout(() => setRevealed(true),1000);
     return () => window.clearTimeout(timer);
-  },[documentHtml]);
+  },[ready]);
   const action = async (name:'pdf'|'html') => {
     if (!report || busy) return;
     setBusy(name);
+    setActionError('');
     try { await window.fateH5?.exportDocument?.(JSON.stringify(report),name); }
+    catch { setActionError(lifeLabels(report)[name === 'pdf' ? 'pdfError' : 'htmlError']); }
     finally { setBusy(''); }
   };
   const rate = async (rating:string) => {
     if (!report || busy) return;
     setBusy('feedback');
+    setActionError('');
     try {
       const owner = window.fateH5?.ownerKey?.() || '';
       const response = await fetch(`/api/life-reports/${encodeURIComponent(reportId)}/feedback`,{
@@ -122,33 +125,54 @@ export default function ReportRoute({reportId}:{reportId:string}) {
       });
       if (!response.ok) throw new Error(String(response.status));
       setFeedback(rating);
-    } finally { setBusy(''); }
+    } catch { setActionError(copy.retry); } finally { setBusy(''); }
   };
   const erase = async () => {
     if (!confirm(copy.deleteAsk) || busy) return;
     setBusy('delete');
+    setActionError('');
     try {
       const owner = window.fateH5?.ownerKey?.() || '';
       const response = await fetch(`/api/life-reports/${encodeURIComponent(reportId)}`,{method:'DELETE',headers:{'Accept-Language':lang,...(owner ? {'X-Report-Key':owner} : {})}});
       if (!response.ok) throw new Error(String(response.status));
       location.assign(new URL('.',document.baseURI).href + `?lang=${encodeURIComponent(lang)}`);
-    } finally { setBusy(''); }
+    } catch { setActionError(copy.retry); } finally { setBusy(''); }
   };
 
-  if (!documentHtml || !revealed) return <><Loading report={report}/>{error && <div className="fate-react-report-error"><p>{error}</p><button onClick={() => location.reload()}>{copy.retry}</button></div>}</>;
-  const readyReport = report as ReportData;
-  const ratings = feedbackLabels[lang] || feedbackLabels.en;
+  if (!report || !ready || !revealed) return <><Loading report={report}/>{error && <div className="fate-react-report-error"><p>{error}</p><button onClick={() => location.reload()}>{copy.retry}</button></div>}</>;
+  const language = report.input.profile.language;
+  const labels = lifeLabels(report);
+  const pageCopy = reportPageCopy(language);
+  const full = report.access === 'full';
+  const home = new URL('.',document.baseURI);
+  home.searchParams.set('lang',lang);
+  const forgetPreview = () => { try { sessionStorage.removeItem('active-preview'); } catch {} };
+  const downloadPdf = <button type="button" disabled={!!busy} onClick={() => void action('pdf')}>{labels.exportPdf}</button>;
+  const saveHtml = <button type="button" disabled={!!busy} onClick={() => void action('html')}>{full ? labels.save : labels.savePreview}</button>;
   return <main className="fate-react-report-page">
-    <nav className="fate-react-report-actions" aria-label="Report actions">
-      <button disabled={!!busy} onClick={() => void action('pdf')}>{busy === 'pdf' ? '…' : copy.pdf}</button>
-      <button disabled={!!busy} onClick={() => void action('html')}>{busy === 'html' ? '…' : copy.html}</button>
-      {readyReport.access !== 'full' && <a href="https://line.me/R/ti/p/TrGGcMWmuV">{copy.line}</a>}
-    </nav>
-    <iframe title={lifeLabels(readyReport).title} srcDoc={documentHtml}/>
-    <section className="fate-react-report-feedback">
-      <h2>{feedback ? copy.thanks : copy.feedback}</h2>
-      {!feedback && <div>{(['close','partly','different'] as const).map((rating,index) => <button key={rating} disabled={!!busy} onClick={() => void rate(rating)}>{ratings[index]}</button>)}</div>}
-      <button className="danger" disabled={!!busy} onClick={() => void erase()}>{copy.delete}</button>
-    </section>
+    <div className="report-frame flex flex-col">
+      <header className="report-header">
+        <a href={home.href} onClick={forgetPreview} aria-label={pageCopy.checkout.back}>
+          <span aria-hidden="true">←</span><img src="assets/assets/images/fate-brand.png" alt="FATE" height="32"/>
+        </a>
+      </header>
+      <div className="report-scroll">
+        <div className="report-byline flex items-center"><img src="assets/assets/images/fate-brand-gold.png" alt="FATE" height="18"/></div>
+        <ReportReading report={report}/>
+        {!full && <ReportClaim report={report}/>}
+        <footer className="report-footer">
+          {full && <div className="report-downloads">{downloadPdf}{saveHtml}</div>}
+          <button type="button" disabled={!!busy} onClick={() => void erase()}>{pageCopy.erase}</button>
+          <details className="report-tools">
+            <summary aria-label={[labels.exportPdf,labels.feedback].join(' / ')}>···</summary>
+            {!full && <div className="report-downloads">{downloadPdf}{saveHtml}</div>}
+            <p>{feedback || report.feedback ? labels.feedbackSaved : labels.feedback}</p>
+            {!feedback && !report.feedback && <div>{(['close','partly','different'] as const).map((rating,index) =>
+              <button type="button" key={rating} disabled={!!busy} onClick={() => void rate(rating)}>{labels.feedbackOptions[index]}</button>)}</div>}
+          </details>
+          {actionError && <p role="alert">{actionError}</p>}
+        </footer>
+      </div>
+    </div>
   </main>;
 }

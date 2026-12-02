@@ -55,6 +55,27 @@ it("exports the Thai marriage outline for the authorized edition", () => {
   expect(document).not.toContain("FREE_");
 });
 
+it("exports the Roxy natal sections for the edition the user can read", () => {
+  const topics = ["chart_overview", "core_configurations", "planet_details"] as const;
+  const sections = topics.map(key => ({ key, title: key, paragraphs: [`<${key}>`] }));
+  const report: LifeReport = {
+    ...reportFixture({ ...inputFor("zh"), report_kind: "marriage" }),
+    format: "roxy-natal", version: "roxy-natal-1", title: "西洋占星 · 本命星盘",
+    preview: null, chapters: [], plan: null, preview_state: "ready", full_state: "ready", access: "preview",
+    natal: { preview: sections.slice(0, 2), full: sections },
+    progress: { completed: 3, total: 3 },
+    generation_progress: { percent: 100, sections: topics.map(key => ({ key, percent: 100 })) },
+    catalog: topics.map(key => ({ key, title: key, questions: [], houses: [], ready: true })),
+  };
+  expect(isLifeReport(report)).toBe(true);
+  expect(reportHtml(report, lifeLabels(report))).toContain("&lt;core_configurations&gt;");
+  expect(reportHtml(report, lifeLabels(report))).not.toContain("planet_details");
+  report.access = "full";
+  expect(isLifeReport(report)).toBe(true);
+  expect(reportGenerationProgress(report).phase).toBe("ready");
+  expect(reportHtml(report, lifeLabels(report))).toContain("&lt;planet_details&gt;");
+});
+
 describe("personal Western report contract and export", () => {
   it("exports exactly the judgment and chart basis for the authorized edition", () => {
     const report = personalFixture("zh", true);

@@ -86,19 +86,20 @@ function reportNumber(report: LifeReport): string {
   return report.claim_code || report.id.slice(0, 12).toUpperCase();
 }
 
-function marriagePdfBirthDetails(report: LifeReport, labels: LifeLabels): string {
-  if (report.format !== "thai-marriage" || report.access !== "full" || report.full_state !== "ready") return "";
+function sectionedPdfBirthDetails(report: LifeReport, labels: LifeLabels): string {
+  if (report.format !== "roxy-natal" &&
+      (report.format !== "thai-marriage" || report.access !== "full" || report.full_state !== "ready")) return "";
   const { birth_date, birth_time, birthplace } = report.input.profile;
   return [birth_date, birth_time || labels.timeUnknown, birthplace].filter(Boolean).join(" · ");
 }
 
 function reportHeader(report: LifeReport, labels: LifeLabels): Content[] {
-  if (report.format === "western-personal" || report.format === "thai-marriage") {
+  if (report.format === "western-personal" || report.format === "thai-marriage" || report.format === "roxy-natal") {
     const header: Content[] = [
       { text: "FATE", color: palette.paleGold, characterSpacing: 2.2, fontSize: 9, margin: [0, 0, 0, 10] },
       { text: textRuns(labels.title), fontSize: 26, color: "#FFF5DF", lineHeight: 1.15, margin: [0, 0, 0, report.input.profile.language === "my" ? 104 : 54] },
     ];
-    const birthDetails = marriagePdfBirthDetails(report, labels);
+    const birthDetails = sectionedPdfBirthDetails(report, labels);
     if (birthDetails) {
       header.push({ text: textRuns(birthDetails), fontSize: 10.5, color: palette.ink, lineHeight: 1.4, margin: [0, 0, 0, 8] });
     }
@@ -139,7 +140,7 @@ function pdfDefinition(report: LifeReport, labels: LifeLabels): TDocumentDefinit
   const document = new DOMParser().parseFromString(reportHtml(report, labels), "text/html");
   const full = report.access === "full" && report.full_state === "ready";
   const sections = reportContent(report);
-  const personal = report.format === "western-personal" || report.format === "thai-marriage";
+  const personal = report.format === "western-personal" || report.format === "thai-marriage" || report.format === "roxy-natal";
   const compact = personal || report.format === "western-compact";
   const paidTitles = new Set(sections.filter(section => section.paid).map(section => section.title));
   let evidenceNoteShown = false;
@@ -411,7 +412,7 @@ export async function saveReportPdf(
   const filename = full && !report.claim_code ? fullFilename : `Life-Report-${id}-${full ? "full" : "preview"}.pdf`;
   signal.throwIfAborted();
   const pdf = await pdfEngine();
-  await ensureRegionalPdfFonts(pdf, reportHtml(report, labels) + marriagePdfBirthDetails(report, labels));
+  await ensureRegionalPdfFonts(pdf, reportHtml(report, labels) + sectionedPdfBirthDetails(report, labels));
   signal.throwIfAborted();
   const blob = await renderPdfBlob(pdf, pdfDefinition(report, labels));
   signal.throwIfAborted();

@@ -20,7 +20,11 @@ from backend.app.life_report_content import LifeWriter
 from backend.app.life_reports import LifeInput, LifeReports
 from backend.app.main import create_app
 from backend.app.storage import Storage
-from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings
+from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings as roxy_settings
+
+
+def settings(postgres_url):
+    return replace(roxy_settings(postgres_url), life_astrology_provider="thai", roxy_enabled=False)
 
 
 FREE_TEXT = {

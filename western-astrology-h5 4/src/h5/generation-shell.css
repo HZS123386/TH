@@ -2,6 +2,9 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @source "./generation-shell.tsx";
+@source "./report-route.tsx";
+@source "./ReportReading.tsx";
+@source "./ReportClaim.tsx";
 
 #fate-generation-status {
   align-items:start;
@@ -14,7 +17,7 @@
 
 .fate-generation-panel { box-sizing:border-box; width:min(100%,560px); }
 .fate-generation-status-brand { color:#e9bd70; font:700 22px/1.2 Georgia,serif; letter-spacing:.18em; }
-#fate-generation-status h1 { margin:28px 0 26px; color:#ffe8b8; font:700 clamp(28px,7vw,40px)/1.22 system-ui,sans-serif; text-align:start; }
+#fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) h1 { margin:28px 0 26px; color:#ffe8b8; font:700 clamp(28px,7vw,40px)/1.22 system-ui,sans-serif; text-align:start; }
 .fate-generation-details,.fate-generation-progress-card {
   box-sizing:border-box; border:1px solid #8f7157; border-radius:20px;
   background:linear-gradient(135deg,#2e193cdd,#1a102bdd); box-shadow:0 18px 50px #08040d25;
@@ -37,7 +40,7 @@
 
 @media (max-width:420px) {
   #fate-generation-status { padding-inline:14px; }
-  #fate-generation-status h1 { margin-block:24px 22px; font-size:clamp(25px,7vw,32px); }
+  #fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) h1 { margin-block:24px 22px; font-size:clamp(25px,7vw,32px); }
   .fate-generation-details { min-height:172px; }
   .fate-generation-details,.fate-generation-progress-card { border-radius:17px; }
   .fate-generation-steps li { gap:5px; font-size:12px; }
