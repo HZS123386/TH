@@ -1,9 +1,11 @@
-"""Western astrology domain adapter: Roxy calculates, the report writer interprets."""
+"""Western astrology calculations and natal reports from RoxyAPI."""
 import asyncio
 import hashlib
 import json
 import logging
+import re
 from datetime import date, datetime, time, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import thai
@@ -12,6 +14,24 @@ from .roxy import RoxyClient, RoxyError, finite_number, validate_json
 from .report_languages import REGIONAL_LANGUAGES
 
 VERSION = "roxy-western-compact-1"
+NATAL_REPORT_FORMAT = "roxy-natal"
+NATAL_REPORT_VERSION = "roxy-natal-1"
+NATAL_TEXT_VERSION = 2
+NATAL_REPORT_KEYS = ("chart_overview", "core_configurations", "planet_details")
+NATAL_READING = json.loads(
+    (Path(__file__).resolve().parents[1] / "content" / "roxy-natal-reading.json").read_text(encoding="utf-8")
+)
+NATAL_REPORT_COPY = {
+    "zh": ("西洋占星 · 本命星盘", "星盘概览", "核心配置解读", "行星与相位", "出生时间未知，行星落座按当地正午估算。"),
+    "th": ("โหราศาสตร์ตะวันตก · ดวงกำเนิด", "ภาพรวมดวงกำเนิด", "ตำแหน่งดาวสำคัญ", "ดาวและมุมสัมพันธ์", "ไม่ทราบเวลาเกิด จึงประมาณตำแหน่งดาวจากเวลาเที่ยงวันตามเวลาท้องถิ่น"),
+    "en": ("Western Astrology · Natal Chart", "Chart overview", "Key placements", "Planets and aspects", "Birth time is unknown. Planetary signs are estimated at local noon."),
+    "vi": ("Chiêm tinh phương Tây · Bản đồ sao", "Tổng quan bản đồ sao", "Vị trí nổi bật", "Hành tinh và góc chiếu", "Chưa rõ giờ sinh. Vị trí cung được ước tính vào giữa trưa theo giờ địa phương."),
+    "my": ("အနောက်တိုင်း နက္ခတ်ဗေဒင်", "ဇာတာအနှစ်ချုပ်", "အဓိက ဂြိုဟ်တည်နေရာများ", "ဂြိုဟ်များနှင့် ဆက်နွယ်မှု", "မွေးချိန်မသိသောကြောင့် ဒေသစံတော်ချိန် မွန်းတည့်ချိန်ဖြင့် ခန့်မှန်းထားသည်။"),
+    "km": ("ហោរាសាស្ត្រលោកខាងលិច", "ទិដ្ឋភាពទូទៅនៃផែនទីកំណើត", "ទីតាំងភពសំខាន់ៗ", "ភព និងមុំរវាងភព", "ពេលកើតមិនច្បាស់ ដូច្នេះទីតាំងភពត្រូវបានប៉ាន់ស្មានតាមម៉ោងថ្ងៃត្រង់ក្នុងតំបន់។"),
+    "lo": ("ໂຫລາສາດຕາເວັນຕົກ", "ພາບລວມດວງກຳເນີດ", "ຕຳແໜ່ງດາວສຳຄັນ", "ດາວ ແລະ ມຸມສຳພັນ", "ບໍ່ຮູ້ເວລາເກີດ ຈຶ່ງຄາດຄະເນຕຳແໜ່ງດາວຈາກເວລາທ່ຽງທ້ອງຖິ່ນ."),
+    "ms": ("Astrologi Barat · Carta Kelahiran", "Gambaran carta", "Kedudukan utama", "Planet dan aspek", "Waktu lahir tidak diketahui. Kedudukan planet dianggarkan pada tengah hari tempatan."),
+    "id": ("Astrologi Barat · Bagan Kelahiran", "Ringkasan bagan", "Posisi utama", "Planet dan aspek", "Waktu lahir tidak diketahui. Posisi planet diperkirakan pada tengah hari setempat."),
+}
 CHAPTERS = ("natal", "career", "wealth", "love", "risk")
 TITLES = {
     "en": ("Personal patterns", "Career", "Money", "Love and partnership", "Patterns to watch", "Practical suggestions"),
@@ -63,7 +83,7 @@ ASPECT_ANGLES = {"CONJUNCTION": 0, "SEXTILE": 60, "SQUARE": 90, "TRINE": 120, "O
 FORECAST_VERSION = "roxy-western-transits-2"
 FORECAST_DAYS = 90
 FORECAST_EVENT_TYPES = {"transit-aspect", "sign-ingress", "retrograde-station", "eclipse", "lunar-phase"}
-FORECAST_REPORT_PLANETS = set(list(PLANETS)[:10])
+MAJOR_PLANETS = tuple(PLANETS)[:10]
 logger = logging.getLogger(__name__)
 
 # Extend the existing label tables in their established column order.
@@ -94,6 +114,21 @@ def western(chart):
     return chart.get("provider") == "roxy" and chart.get("domain") == "astrology"
 
 
+def natal_report(chart):
+    return western(chart) and chart.get("presentation") == NATAL_REPORT_FORMAT
+
+
+def natal_prose(value, language):
+    if not isinstance(value, str):
+        return ""
+    # Roxy can return English sentences with a single Chinese conjunction for zh-Hans.
+    han = len(re.findall(r"[\u3400-\u9fff]", value))
+    latin = len(re.findall(r"[a-zA-Z]", value))
+    if (language == "zh" and han >= 4 and han >= latin) or (language == "en" and latin > han):
+        return " ".join(value.split())
+    return ""
+
+
 def validate_natal(operation, value, body):
     validate_json(value)
     def require(condition):
@@ -114,7 +149,7 @@ def validate_natal(operation, value, body):
     planets, houses, aspects = value.get("planets"), value.get("houses"), value.get("aspects")
     require(isinstance(planets, list) and 10 <= len(planets) <= 32)
     names = [row.get("name") for row in planets if isinstance(row, dict)]
-    require(len(names) == len(planets) == len(set(names)) and set(list(PLANETS)[:10]) <= set(names) and set(names) <= set(PLANETS))
+    require(len(names) == len(planets) == len(set(names)) and set(MAJOR_PLANETS) <= set(names) and set(names) <= set(PLANETS))
     for row in planets:
         position(row)
         require(type(row.get("house")) is int and 1 <= row["house"] <= 12 and type(row.get("isRetrograde")) is bool)
@@ -231,29 +266,32 @@ class RoxyAstrology(RoxyClient):
         return {**window, "end": raw["endDate"], "state": "ready",
                 # Other valid event types remain outside the supported report-evidence model.
                 "events": sorted((row for row in raw["events"] if row["type"] == "transit-aspect"
-                                  and row["body"] in FORECAST_REPORT_PLANETS and row["target"] in FORECAST_REPORT_PLANETS
+                                  and row["body"] in MAJOR_PLANETS and row["target"] in MAJOR_PLANETS
                                   and row["orb"] <= 6 and row["aspect"].upper() in ASPECTS),
                                  key=lambda row: (-row["significance"], row["datetime"], row["body"], row["target"]))}
 
-    async def resolve_place(self, profile):
+    async def resolve_place(self, profile, *, native_report=False):
         if profile.latitude is not None:
             place = {"latitude": profile.latitude, "longitude": profile.longitude, "timeZone": profile.timezone,
                      "nameEnglish": profile.birthplace, "country": profile.country_code}
+        elif native_report:
+            place = await asyncio.to_thread(thai.indexed_birthplace, profile.country_code or "",
+                                            profile.location_id or "", profile.birthplace)
         else:
             # Reuse the existing geographic directory, without calling the Thai chart engine.
             result = await asyncio.to_thread(thai.locations, profile.country_code or "",
                                              profile.location_id or profile.birthplace, 0,
                                              "detail" if profile.location_id else "auto")
             place = result.get("resolved")
-            if not place:
-                raise RoxyError("roxy_input_rejected")
+        if not place:
+            raise RoxyError("roxy_input_rejected")
         zone = place.get("timeZone") or profile.timezone
         if zone != profile.timezone:
             raise RoxyError("roxy_input_rejected")
         return place
 
-    async def calculate(self, profile, owner, network, *, include_forecast=False):
-        place = await self.resolve_place(profile)
+    async def calculate(self, profile, owner, network, *, include_forecast=False, native_report=False):
+        place = await self.resolve_place(profile, native_report=native_report)
         zone = profile.timezone
         clock = profile.birth_time or "12:00"
         try:
@@ -262,11 +300,10 @@ class RoxyAstrology(RoxyClient):
             raise RoxyError("roxy_input_rejected") from None
         body = {"date": profile.birth_date.isoformat(), "time": clock + ":00", "latitude": place["latitude"],
                 "longitude": place["longitude"], "timezone": zone, "houseSystem": "placidus", "nodeType": "true"}
-        # Western Chinese coverage can fall back to English; Thai/Vietnamese are
-        # unsupported upstream. Keep one canonical source language for the writer.
+        reading_language = profile.language if native_report else "en"
         if include_forecast:
             # The two validated calculations are independent; keep their existing cache and quota checks.
-            tasks = [asyncio.create_task(self.request("natal", body, "en", owner, network)),
+            tasks = [asyncio.create_task(self.request("natal", body, reading_language, owner, network)),
                      asyncio.create_task(self.forecast(profile, owner, network))]
             try:
                 result, forecast = await asyncio.gather(*tasks)
@@ -276,7 +313,7 @@ class RoxyAstrology(RoxyClient):
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         else:
-            result = await self.request("natal", body, "en", owner, network)
+            result = await self.request("natal", body, reading_language, owner, network)
         return {"provider": "roxy", "domain": self.domain, "version": VERSION, "status": "ready",
                 "location": place, "time_known": bool(profile.birth_time), "calculation_input": body,
                 "source": "https://roxyapi.com/docs/guides/astrology", "raw": result["data"],
@@ -304,6 +341,132 @@ class RoxyAstrology(RoxyClient):
                 "aspects": [{"planet1": point_id(row["planet1"]), "planet2": point_id(row["planet2"]),
                              "type": row["type"].lower(), "orb": row["orb"]}
                             for row in raw["aspects"] if known and row["type"] in ASPECTS and row["orb"] <= 6]}
+
+    @classmethod
+    def natal_report_sections(cls, chart, language, *, full=False):
+        """Render Roxy's natal data in the reader's language, using native prose when supplied."""
+        known, raw = chart["time_known"], chart["raw"]
+        view = cls.chart_view(chart, language)
+        points = {point["id"]: point for point in view["planets"]}
+        planet_rows = {point_id(planet["name"]): planet for planet in raw["planets"]}
+        _, overview_title, core_title, details_title, estimate = NATAL_REPORT_COPY[language]
+        copy = NATAL_READING[language]
+
+        def placement(point):
+            label = "上升星座" if language == "zh" and point["id"] == "ascendant" else point["label"]
+            parts = [label, point["sign_name"]]
+            if point["house"]:
+                parts.append(house_label(point["house"], language))
+            return " · ".join(parts)
+
+        def reading(row, field="summary", source="interpretation"):
+            value = row.get(source)
+            return natal_prose(value.get(field), language) if known and isinstance(value, dict) else ""
+
+        def localized(point, template):
+            return copy[template].format(sign=point["sign_name"], style=copy["styles"][point["sign_index"]],
+                                         theme=copy["themes"].get(point["id"]))
+
+        def house_context(prose, point):
+            if not point["house"]:
+                return prose
+            sentence = copy["house"].format(area=copy["areas"][point["house"] - 1])
+            return prose + ("" if language == "zh" else " ") + sentence
+
+        def planet_reading(key, *, detailed=False):
+            row, point = planet_rows[key], points[key]
+            native = reading(row, "detailed") if detailed else ""
+            native = native or reading(row)
+            if native:
+                return native
+            # The zh-Hans response often supplies English keywords. Localize the qualities Roxy actually chose.
+            if known and "qualities" in copy:
+                words = row.get("interpretation", {}).get("keywords")
+                if isinstance(words, list):
+                    qualities = list(dict.fromkeys(copy["qualities"][word] for word in words
+                                                   if isinstance(word, str) and word in copy["qualities"]))
+                    if len(qualities) >= 2:
+                        prose = copy["source_qualities"].format(planet=point["label"], sign=point["sign_name"],
+                            theme=copy["themes"][key], first=qualities[0], second=qualities[1])
+                        return house_context(prose, point)
+            template = key if key in ("sun", "moon") else "placement"
+            return house_context(localized(point, template), point)
+
+        whole = raw.get("interpretation")
+        opening = natal_prose(whole.get("opening"), language) if known and isinstance(whole, dict) else ""
+        overview = [opening] if opening else [planet_reading(key) for key in ("sun", "moon") if key in points]
+        if not known:
+            overview.insert(0, estimate)
+
+        # Group the ten planets by the actual sign RoxyAPI returned. Name a house only when they share it.
+        major = [points[point_id(name)] for name in MAJOR_PLANETS if point_id(name) in points]
+        groups = {}
+        for point in major:
+            groups.setdefault(point["sign_name"], []).append(point)
+        sign, group = max(groups.items(), key=lambda entry: len(entry[1]))
+        core = []
+        if known:
+            rising = points["ascendant"]
+            description = reading(raw["ascendant"]) or localized(rising, "rising")
+            core.append(f"{placement(rising)}\n{description}")
+        if len(group) >= 3:
+            separator = "、" if language == "zh" else ", "
+            members = separator.join(point["label"] for point in group)
+            cluster = f"{members}集中在{sign}" if language == "zh" else f"{members} · {sign}"
+            shared_house = known and len({point["house"] for point in group}) == 1
+            if shared_house:
+                house = house_label(group[0]["house"], language)
+                cluster += f"（{house}）" if language == "zh" else f" · {house}"
+            cluster_description = ""
+            patterns = raw.get("patterns")
+            if known and isinstance(patterns, list):
+                members_ids = sorted(point["id"] for point in group)
+                for pattern in patterns:
+                    if not isinstance(pattern, dict) or pattern.get("kind") != "STELLIUM":
+                        continue
+                    planets = pattern.get("planets")
+                    if (isinstance(planets, list) and all(isinstance(name, str) for name in planets)
+                            and sorted(map(point_id, planets)) == members_ids):
+                        cluster_description = natal_prose(pattern.get("interpretation"), language)
+                        break
+            if not cluster_description:
+                cluster_description = localized(group[0], "cluster")
+                if shared_house:
+                    cluster_description = house_context(cluster_description, group[0])
+            core.append(f"{cluster}\n{cluster_description}")
+        else:
+            core.extend(f"{placement(points[key])}\n{planet_reading(key)}" for key in ("mercury", "venus", "mars"))
+
+        column = LANGUAGE_COLUMNS[language]
+        def aspect_line(pair):
+            first, second = (points[point_id(pair[key])] for key in ("planet1", "planet2"))
+            label = f"{first['label']} × {second['label']} · {ASPECTS[pair['type']][column]} {pair['orb']:.1f}°"
+            prose = reading(pair, source="aspectInterpretation") or copy["aspects"][pair["type"]].format(
+                left=copy["themes"][first["id"]], right=copy["themes"][second["id"]])
+            return f"{label}\n{prose}"
+
+        aspects = sorted((pair for pair in raw["aspects"] if pair["type"] in ASPECTS and pair["orb"] <= 6),
+                         key=lambda pair: pair["orb"]) if known else []
+        # The lunar nodes are always opposite. Reserve the two preview slots for planet-to-planet aspects.
+        featured = [pair for pair in aspects if pair["planet1"] in MAJOR_PLANETS
+                    and pair["planet2"] in MAJOR_PLANETS][:2]
+        core.extend(aspect_line(pair) for pair in featured)
+        sections = [
+            {"key": NATAL_REPORT_KEYS[0], "title": overview_title, "paragraphs": overview},
+            {"key": NATAL_REPORT_KEYS[1], "title": core_title, "paragraphs": [f"• {text}" for text in core]},
+        ]
+        if full:
+            details = []
+            for key, planet in points.items():
+                if key not in planet_rows:
+                    continue
+                label = placement(planet)
+                if known:
+                    label += f" · {planet['degree']:.1f}°"
+                details.append(f"{label}\n{planet_reading(key, detailed=True)}")
+            sections.append({"key": NATAL_REPORT_KEYS[2], "title": details_title,
+                             "paragraphs": details + [aspect_line(pair) for pair in aspects if pair not in featured]})
+        return sections
 
     @classmethod
     def bundle(cls, body, chart, reading):
@@ -404,7 +567,7 @@ class RoxyAstrology(RoxyClient):
         candidates = [event for event in chart["forecast"]["events"]
                       if event.get("type") == "transit-aspect" and event.get("aspect", "").upper() in ("TRINE", "SEXTILE")
                       and finite_number(event.get("orb")) and 0 <= event["orb"] <= 6
-                      and event.get("body") in FORECAST_REPORT_PLANETS and event.get("target") in FORECAST_REPORT_PLANETS
+                      and event.get("body") in MAJOR_PLANETS and event.get("target") in MAJOR_PLANETS
                       and ({event["body"], event["target"]} & {"Sun", "Mercury", "Venus", "Jupiter"})]
         chosen = {}
         for event in sorted(candidates, key=lambda item: (item["date"], -item["significance"], item["datetime"], item["body"], item["target"])):

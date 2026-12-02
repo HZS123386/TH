@@ -26,7 +26,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   const window = { dispatchEvent: vi.fn(), addEventListener: vi.fn((type: string, listener: (event: any) => void) => {
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   }) } as any;
-  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/report.html?lang=zh&id=retained-report");
+  const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/privacy.html?lang=zh");
   const location = { href: url.href, host: url.host, hostname: url.hostname, pathname: url.pathname, protocol: url.protocol, search: url.search, reload: vi.fn(), replace: vi.fn() };
   const local = options.local ?? new Map<string, string>();
   const cookie = options.cookie ?? { value: "" };
@@ -64,11 +64,12 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
       cookie.value = [...jar].map(([key,current]) => `${key}=${current}`).join("; ");
     },
   });
+  const requestAnimationFrame = vi.fn(() => 1);
   const context = {
     window, location, URL, URLSearchParams, Date, Event, setTimeout, clearTimeout, document, history,
     performance: { mark: vi.fn(), now: () => Date.now(), getEntriesByType: () => [{ type: options.navigationType ?? "navigate" }] },
     crypto: webcrypto, TextEncoder, indexedDB: options.indexedDB,
-    AbortController, fetch, console: { error: vi.fn() },
+    AbortController, fetch, console: { error: vi.fn() }, requestAnimationFrame,
     sessionStorage: window.sessionStorage,
     preloadEngineAssets: vi.fn(),
     _flutter: { buildConfig: { engineRevision: "test-engine" }, loader: { load: vi.fn(async (_options: any) => {}) } },
@@ -82,27 +83,42 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   };
   const emit = (type: string, event = {}) => { for (const listener of listeners.get(type) ?? []) listener(event); };
   const clickRetry = () => document.addEventListener.mock.calls.find(([type]) => type === "click")?.[1]({ target: { closest: () => button } });
-  return { boot: window.fateBoot, h5: window.fateH5, window, document, fetch, location, status, button, startup, storage, local, cookie, startFlutter, emit, clickRetry };
+  return { boot: window.fateBoot, h5: window.fateH5, window, document, fetch, location, status, button, startup, storage, local, cookie, startFlutter, emit, clickRetry, requestAnimationFrame };
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("deduplicates the reading-button conversion across tabs and omits URL parameters", async () => {
+it("deduplicates the reading-button conversion across tabs and posts only the landing path", async () => {
   vi.useRealTimers();
   const owner = "a".repeat(48);
   const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
   const local = new Map([["astro-life-report-key", owner]]);
   const markers = new Set(["line-claim:" + readingMarker]);
+  const values = new Map<string,unknown>([...markers].map(marker => [marker,true]));
   const db = {
     close() {},
     transaction() {
       const tx = {
         oncomplete: () => {}, onabort: () => {},
         objectStore: () => ({
-          add(_value: boolean, marker: string) {
-            if (markers.has(marker)) return queueMicrotask(() => tx.onabort());
+          get(marker: string) {
+            const request = { result: undefined as unknown, onsuccess: () => {} };
+            queueMicrotask(() => {
+              request.result = values.get(marker);
+              request.onsuccess();
+              queueMicrotask(() => tx.oncomplete());
+            });
+            return request;
+          },
+          add(value: unknown, marker: string) {
+            if (values.has(marker)) return queueMicrotask(() => tx.onabort());
             markers.add(marker);
+            values.set(marker,value);
+          },
+          put(value: unknown, marker: string) {
+            markers.add(marker);
+            values.set(marker,value);
             queueMicrotask(() => tx.oncomplete());
           },
         }),
@@ -130,14 +146,10 @@ it("deduplicates the reading-button conversion across tabs and omits URL paramet
   expect(fetch).toHaveBeenCalledOnce();
   expect(markers).toContain(readingMarker);
   const [destination, request] = fetch.mock.calls[0];
-  const pixel = new URL(destination);
-  expect(pixel.origin + pixel.pathname).toBe("https://www.facebook.com/tr/");
-  expect(pixel.searchParams.get("ev")).toBe("AddToCart");
-  expect(pixel.searchParams.get("dl")).toBe("https://fate.example/thai-landing/");
-  expect(pixel.searchParams.get("fbp")).toBe("fb.1.123456789.2345");
-  expect(pixel.searchParams.get("fbc")).toBe("fb.1.123456789.adClick");
-  expect([...pixel.searchParams.keys()].sort()).toEqual(["dl", "ev", "fbc", "fbp", "id", "ts"]);
-  expect(request).toMatchObject({ keepalive: true, referrerPolicy: "no-referrer" });
+  expect(new URL(destination,options.url).pathname).toBe("/api/landing/pixel/add-to-cart");
+  expect(request).toMatchObject({ method:"POST", keepalive:true });
+  expect(request.headers).toMatchObject({"Content-Type":"application/json","X-Report-Key":owner});
+  expect(JSON.parse(request.body)).toMatchObject({source_path:"/thai-landing/"});
   const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
   await privatePage.h5.trackViewReadingClick();
   expect(fetch).toHaveBeenCalledOnce();
@@ -500,12 +512,20 @@ it("keeps the landing form independent from Flutter startup", () => {
   expect(page.location.replace).not.toHaveBeenCalled();
 });
 
-it("preloads the Dart runtime on Flutter pages but not on the native landing entry", () => {
-  expect(buildSource).toContain("writeFile(indexPath,index.replace(runtimeSlot,''))");
-  expect(buildSource).toContain("writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload))");
+it("publishes every H5 route from the React-only entry", () => {
+  expect(buildSource).toContain("writeFile(indexPath,index)");
+  expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index)");
+  expect(buildSource).toContain("writeFile(path.join(generated,page),index)");
+  expect(buildSource).not.toContain("flutter(['build','web'");
 });
 
-it.each(["report.html?id=retained-report", "privacy.html", "support.html"])(
+it("keeps report.html on the React route without starting Flutter", () => {
+  const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/report.html?id=retained-report" });
+  expect(page.startFlutter()).not.toHaveBeenCalled();
+  expect(page.startup.remove).toHaveBeenCalledOnce();
+});
+
+it.each(["privacy.html", "support.html"])(
   "starts Flutter immediately for %s and retains the original URL", (route) => {
     const page = openDocument(new Map(), false, { url: "http://127.0.0.1/thai-landing/" + route });
     expect(page.startFlutter()).toHaveBeenCalledOnce();
@@ -513,6 +533,18 @@ it.each(["report.html?id=retained-report", "privacy.html", "support.html"])(
     expect(page.location.replace).not.toHaveBeenCalled();
   },
 );
+
+it("finishes the app-ready handoff when an embedded browser suspends animation frames", async () => {
+  const page = openDocument(new Map(), false, { url:"http://127.0.0.1/thai-landing/privacy.html" });
+  page.h5.pageReady("app-ready");
+  expect(page.requestAnimationFrame).toHaveBeenCalledOnce();
+  expect(page.startup.remove).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(319);
+  expect(page.startup.remove).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(page.startup.remove).toHaveBeenCalledOnce();
+  expect(page.window.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({type:"fate-app-ready"}));
+});
 
 it("records startup and page errors without exception text, duplicate frame errors, or private visits", () => {
   const page = openDocument();
@@ -547,7 +579,7 @@ it("recovers a failed startup once and leaves persistent failures retryable", ()
   expect(first.status.textContent).toContain("正在重新加载");
   vi.advanceTimersByTime(700);
   expect(first.location.reload).toHaveBeenCalledTimes(1);
-  expect(first.location.search).toBe("?lang=zh&id=retained-report");
+  expect(first.location.search).toBe("?lang=zh");
   const second = openDocument(first.storage);
   expect(second.boot.compatibility).toBe(true);
   second.boot.fail();
@@ -629,7 +661,7 @@ it("shows the app when the official JS fallback succeeds after a Wasm import fai
 });
 
 it.each(["entrypoint", "engine", "runApp"])("retries a %s failure once and limits renderer fallback to entrypoint/engine failures", async (failure) => {
-  const first = openDocument(new Map(), false, { url: "https://fate.example/thai-landing/report.html?lang=zh&id=retained-report#section" });
+  const first = openDocument(new Map(), false, { url: "https://fate.example/thai-landing/privacy.html?lang=zh#section" });
   const load = first.startFlutter(vi.fn(async (options: any) => {
     if (failure === "entrypoint") throw Error("Wasm import failed");
     await options.onEntrypointLoaded({ initializeEngine: async () => {
@@ -641,7 +673,7 @@ it.each(["entrypoint", "engine", "runApp"])("retries a %s failure once and limit
   expect(load.mock.calls[0][0].config.renderer).toBeUndefined();
   await vi.advanceTimersByTimeAsync(700);
   expect(first.location.reload).toHaveBeenCalledOnce();
-  expect(first.location.href).toBe("https://fate.example/thai-landing/report.html?lang=zh&id=retained-report#section");
+  expect(first.location.href).toBe("https://fate.example/thai-landing/privacy.html?lang=zh#section");
 
   const second = openDocument(first.storage, false, { url: first.location.href });
   const initializeEngine = vi.fn(async (_config: any) => { throw Error("JS engine failed too"); });

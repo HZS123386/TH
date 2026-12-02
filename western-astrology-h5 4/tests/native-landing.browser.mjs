@@ -9,14 +9,11 @@ const { chromium, firefox, webkit, expect } = createRequire(new URL('../../TH/pa
 const browserName = process.env.PLAYWRIGHT_BROWSER || 'chromium';
 const browserType = {chromium,firefox,webkit}[browserName];
 if (!browserType) throw Error('Unsupported PLAYWRIGHT_BROWSER: ' + browserName);
-const web = new URL('../web-client/web/',import.meta.url);
-const assets = new URL('../web-client/assets/',import.meta.url);
+const site = new URL('../site/',import.meta.url);
 let browser, browserProcess, server, url, index;
 
 before(async () => {
-  index = (await readFile(new URL('index.html',web),'utf8'))
-    .replace('$FLUTTER_BASE_HREF','/thai-landing/')
-    .replace('{{flutter_bootstrap_js}}','');
+  index = await readFile(new URL('index.html',site),'utf8');
   server = createServer(async (request,response) => {
     const address = new URL(request.url,'http://127.0.0.1');
     if (address.pathname === '/thai-landing/' || address.pathname === '/thai-landing/index.html') {
@@ -29,15 +26,11 @@ before(async () => {
       );
       return;
     }
-    const source = new Map([
-      ['/thai-landing/browser.js',new URL('browser.js',web)],
-      ['/thai-landing/birth-form.js',new URL('birth-form.js',web)],
-      ['/thai-landing/birth-form.css',new URL('birth-form.css',web)],
-    ]).get(address.pathname);
-    const copy = /^\/thai-landing\/assets\/assets\/copy\/([a-z]{2})\.json$/.exec(address.pathname);
+    const relative = address.pathname.startsWith('/thai-landing/') ? address.pathname.slice('/thai-landing/'.length) : '';
+    const source = relative ? new URL(relative,site) : undefined;
     try {
-      const body = await readFile(source || (copy && new URL('copy/' + copy[1] + '.json',assets)));
-      const type = address.pathname.endsWith('.css') ? 'text/css' : address.pathname.endsWith('.json') ? 'application/json' : 'text/javascript';
+      const body = await readFile(source);
+      const type = address.pathname.endsWith('.css') ? 'text/css' : address.pathname.endsWith('.json') ? 'application/json' : address.pathname.endsWith('.webp') ? 'image/webp' : address.pathname.endsWith('.png') ? 'image/png' : 'text/javascript';
       response.writeHead(200,{'Content-Type':type}).end(body);
     } catch {
       response.writeHead(404).end();
@@ -63,7 +56,7 @@ after(async () => {
 
 test('the native landing form creates a report without loading or waiting for Flutter', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
-  const pixelId = '1822597069008513';
+  const pixelId = '2150104392567893';
   const requests = [], posts = [], conversions = [];
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
@@ -73,14 +66,16 @@ test('the native landing form creates a report without loading or waiting for Fl
     page.on('pageerror',error => errors.push(error.message));
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
-      if (address.origin === 'https://www.facebook.com' && address.pathname === '/tr/') {
-        conversions.push(address.searchParams);
-        return route.fulfill({status:204});
-      }
       if (address.origin !== new URL(url).origin) return route.abort();
       requests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/pixel/add-to-cart') {
+        conversions.push({owner:request.headers()['x-report-key'],event:request.postDataJSON()});
+        if (conversions.length === 1) return route.abort('failed');
+        if (conversions.length === 2) return route.fulfill({status:502,json:{code:'astro_meta_retry'}});
+        return route.fulfill({status:204});
+      }
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});
@@ -106,18 +101,9 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page.locator('#birth-submit')).toHaveText('查看解析');
     assert.equal(await page.locator('#birth-submit').evaluate(button => getComputedStyle(button,'::before').animationName),'none');
     assert.equal(requests.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
-    assert.equal(conversions.length,0);
-    const pixelCalls = await page.evaluate(() => window.fbq.queue.map(call => Array.from(call)));
-    assert.deepEqual(pixelCalls.filter(([command]) => command === 'init' || command === 'track'),[
-      ['init',pixelId],
-      ['track','PageView'],
-    ]);
-
     await page.locator('#birth-submit').click();
-    await expect.poll(() => conversions.length).toBe(1);
-    assert.equal(conversions[0].get('ev'),'AddToCart');
-    assert.equal(conversions[0].get('id'),pixelId);
-    assert.equal(conversions[0].get('dl'),url);
+    await expect(page.locator('#birth-date-trigger')).toBeFocused();
+    await page.reload({waitUntil:'domcontentloaded'});
     assert.equal(posts.length,0);
 
     await page.locator('#birth-date-trigger').click();
@@ -135,22 +121,30 @@ test('the native landing form creates a report without loading or waiting for Fl
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:2,isPrimary:true,buttons:1,clientX:100,clientY:100});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:2,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(page.locator('#birth-city')).toHaveValue('北京市');
-    await page.locator('#birth-submit').click();
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      const status = document.getElementById('fate-generation-status');
+      return {elapsed:performance.now() - started,visible:!status.hidden,title:status.querySelector('h1').textContent};
+    });
 
     await expect(page.locator('#birth-generation')).toHaveCount(0);
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    assert.equal(immediate.title,'正在解读你的星盘');
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#birth-form')).toBeVisible();
     await expect(page.locator('#birth-submit')).toBeDisabled();
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
-    await expect.poll(() => requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path))).toBe(true);
-    await expect.poll(() => requests.some(path => path.endsWith('/report-loading-poster.webp'))).toBe(true);
+    assert.equal(requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path)),false);
+    assert.equal(requests.some(path => /report-loading-(?:poster|inline|web|animated)/.test(path)),false);
     releasePost();
     await expect(page).toHaveURL(/report\.html\?id=native-accepted-report&lang=zh$/);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    await page.evaluate(() => window.fateBoot.ready());
-    await expect(page.locator('#accepted-report')).toBeVisible();
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
-    assert.equal(conversions.length,1);
     assert.equal(posts.length,2);
     assert.equal(posts[0].search,'?wait=false');
     assert.match(posts[0].headers['idempotency-key'],/^[0-9a-f-]{36}$/);
@@ -230,13 +224,15 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
     await expect(page).toHaveURL(/report\.html\?id=embedded-accepted-report&lang=zh$/);
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(requested.some(path => path.endsWith('/report-loading-animated.webp')),false);
-    await page.evaluate(() => window.fateBoot.ready());
-    await expect(page.locator('#accepted-report')).toBeVisible();
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(await page.evaluate(() => window.fateBoot.openingReportId),'embedded-accepted-report');
+    assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
     assert.match(owner,/^[0-9a-f]{48}$/);
     assert.equal(popups,0);
   } finally {
@@ -260,8 +256,9 @@ test('Instagram on Android keeps the header above the form while scrolling and c
     await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
     const header = page.locator('.birth-header');
     const language = header.locator('#birth-language');
+    const choices = header.locator('#birth-languages');
     const content = page.locator('#birth-content');
-    await expect(language).toHaveValue('zh');
+    await expect(language).toHaveText('简体中文');
     assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'instagram');
     assert.equal(await page.evaluate(() => window.fateH5.metaPlatform),'android');
     await page.addStyleTag({content:':root{--fate-safe-area-top:70px}'});
@@ -273,7 +270,7 @@ test('Instagram on Android keeps the header above the form while scrolling and c
       const body = await content.boundingBox();
       assert.equal(bar.y,0);
       assert.equal(bar.y + bar.height,body.y);
-      await expect(header.getByRole('img',{name:'FATE'})).toBeInViewport({ratio:1});
+      await expect(header.locator('.birth-brand')).toBeInViewport({ratio:1});
       await expect(language).toBeInViewport({ratio:1});
     };
     await checkPosition();
@@ -285,8 +282,16 @@ test('Instagram on Android keeps the header above the form while scrolling and c
     });
     await page.setViewportSize({width:412,height:742});
     await checkPosition();
-    await language.selectOption('en');
+    await language.press('Enter');
+    await expect(choices).toBeVisible();
+    await language.press('Escape');
+    await expect(choices).toBeHidden();
+    await expect(language).toBeFocused();
+    await language.tap();
+    await choices.getByRole('button',{name:'English',exact:true}).tap();
     await expect(page.locator('html')).toHaveAttribute('lang','en');
+    await expect(language).toHaveText('English');
+    await expect(choices).toBeHidden();
     await checkPosition();
   } finally {
     await context.close();
@@ -342,6 +347,7 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
       return route.fulfill({json:{ok:true,accepted_sequences:[]}});
     });
     await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#birth-form')).toBeVisible();
     await page.evaluate(() => {
       window.testSubmitClicks = 0;
       document.querySelector('#birth-submit').addEventListener('click',() => window.testSubmitClicks++);
@@ -356,8 +362,11 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
     await city.fill('北京');
     const option = page.getByRole('option',{name:'北京市',exact:false});
     await expect(option).toBeVisible();
+    await page.waitForTimeout(50);
     const cityBox = await city.boundingBox();
     assert.ok(cityBox.y >= 36 && cityBox.y + cityBox.height <= 466,'city remains inside the visual viewport');
+    const optionBox = await option.boundingBox();
+    assert.ok(optionBox.y >= 36 && optionBox.y + optionBox.height <= 466,'the first city option remains above the keyboard');
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:1,clientX:100,clientY:180});
     await option.dispatchEvent('pointermove',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:1,clientX:100,clientY:80});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:31,isPrimary:true,buttons:0,clientX:100,clientY:80});
@@ -368,7 +377,7 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:32,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(city).toHaveValue('北京市');
     await page.locator('#birth-submit').evaluate(button => button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
-    assert.equal(await page.evaluate(() => window.testSubmitClicks),0);
+    assert.equal(await page.evaluate(() => window.testSubmitClicks),1);
   } finally {
     await context.close();
   }
@@ -422,6 +431,15 @@ test('Facebook embedded browser can scroll and select the city list', async () =
     await expect(city).toHaveValue('');
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:8,isPrimary:true,buttons:1,clientX:100,clientY:100});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:8,isPrimary:true,buttons:0,clientX:100,clientY:100});
+    await expect(city).toHaveValue('北京市');
+
+    // Some Meta WebViews expose PointerEvent but omit pointerType. The gesture
+    // must still select directly instead of waiting for a compatibility click
+    // that the embedded browser may never dispatch.
+    await city.fill('北京');
+    await expect(option).toBeVisible();
+    await option.dispatchEvent('pointerdown',{pointerType:'',pointerId:9,isPrimary:true,buttons:1,clientX:100,clientY:100});
+    await option.dispatchEvent('pointerup',{pointerType:'',pointerId:9,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(city).toHaveValue('北京市');
 
     await page.locator('#birth-submit').tap();

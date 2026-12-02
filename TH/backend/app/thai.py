@@ -15,12 +15,12 @@ ROOT = Path(__file__).resolve().parents[2]
 ENGINE_VERSION = "thai-astrology@0.3.2/wanjai-suriyayatra-1/input-audit-2"
 
 
-def _run(payload: dict):
+def _run(payload: dict, *, script="thai-engine.mjs"):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("thai_engine_unavailable")
     try:
-        process = subprocess.run([node, str(ROOT / "scripts" / "thai-engine.mjs")], input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, timeout=12, cwd=ROOT, check=True)
+        process = subprocess.run([node, str(ROOT / "scripts" / script)], input=json.dumps(payload), text=True, encoding="utf-8", capture_output=True, timeout=12, cwd=ROOT, check=True)
         return json.loads(process.stdout)
     except (subprocess.SubprocessError, ValueError, OSError):
         raise RuntimeError("thai_calculation_failed") from None
@@ -141,6 +141,11 @@ def fortune(profile: dict, period: str, now: datetime | None = None):
 @lru_cache(maxsize=256)
 def locations(country: str, query: str, offset: int, level: str = "city", province: str = ""):
     return _run({"operation": "locations", "country": country, "query": query, "offset": offset, "level": level, "province": province})
+
+
+@lru_cache(maxsize=256)
+def indexed_birthplace(country: str, identifier: str, birthplace: str):
+    return _run({"country": country, "identifier": identifier, "birthplace": birthplace}, script="birth-locations.mjs")
 
 
 def compact(result: dict):

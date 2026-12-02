@@ -7,6 +7,7 @@ import path from 'node:path';
 import { projectRoot,basePath,buildLanding } from './build-flutter.mjs';
 const port=Number(process.env.FATE_H5_PORT||8765),upstream=new URL(process.env.FATE_API_UPSTREAM||'http://127.0.0.1:8000');
 if(!Number.isInteger(port)||port<1||port>65535||!['http:','https:'].includes(upstream.protocol))throw Error('Invalid local server settings');
+const localUpstream=upstream.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(upstream.hostname);
 if(!process.argv.includes('--skip-build'))await buildLanding();
 const root=path.resolve(projectRoot,'site');
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.json':'application/json','.wasm':'application/wasm','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.svg':'image/svg+xml','.webp':'image/webp','.ttf':'font/ttf','.otf':'font/otf','.woff2':'font/woff2','.mp4':'video/mp4'};
@@ -39,7 +40,10 @@ const server=createServer(async(req,res)=>{
  let url;try{url=new URL(req.url,'http://localhost');}catch{res.writeHead(400).end();return;}
  if(url.pathname.startsWith('/api/')||url.pathname==='/health'){
   const target=new URL(url.pathname+url.search,upstream),send=target.protocol==='https:'?httpsRequest:httpRequest;
-  const proxy=send(target,{method:req.method,headers:{...req.headers,host:target.host}},response=>{res.writeHead(response.statusCode||502,response.headers);response.pipe(res);});
+  // Preserve the actual preview origin for the local API's same-origin checks.
+  const localHost=[`127.0.0.1:${port}`,`localhost:${port}`].includes(req.headers.host);
+  const host=localUpstream&&localHost?req.headers.host:target.host;
+  const proxy=send(target,{method:req.method,headers:{...req.headers,host}},response=>{res.writeHead(response.statusCode||502,response.headers);response.pipe(res);});
   proxy.on('error',()=>{if(res.headersSent){res.destroy();return;}res.writeHead(503,{'Content-Type':'application/json'}).end(JSON.stringify({detail:'Service unavailable'}));});req.on('aborted',()=>proxy.destroy());req.pipe(proxy);return;
  }
  if(!['GET','HEAD'].includes(req.method)){res.writeHead(405).end();return;}
@@ -62,8 +66,9 @@ const server=createServer(async(req,res)=>{
   }
   if(!selected){res.writeHead(406,{'Vary':'Accept-Encoding'}).end();return;}
   const etag=`W/"${encodedInfo.size.toString(16)}-${encodedInfo.mtimeMs.toString(16)}${encoding?'-'+encoding:''}"`;
-  const versionedEngine=/^engine\/[a-f0-9]{40}\//.test(path.relative(root,file).split(path.sep).join('/'));
-  const headers={'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':versionedEngine?'public, max-age=31536000, immutable':'no-cache',ETag:etag};
+  const relative=path.relative(root,file).split(path.sep).join('/');
+  const versionedAsset=/^engine\/[a-f0-9]{40}\//.test(relative)||/-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(relative);
+  const headers={'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':versionedAsset?'public, max-age=31536000, immutable':'no-cache',ETag:etag};
   if(canCompress)headers.Vary='Accept-Encoding';
   if(encoding)headers['Content-Encoding']=encoding;
   if(req.headers['if-none-match']===etag){res.writeHead(304,headers).end();return;}

@@ -16,14 +16,21 @@
     "test:flutter": "node scripts/build-flutter.mjs test",
     "test:landing": "node --test tests/native-landing.browser.mjs",
     "test:form": "node --test tests/birth-form.browser.mjs",
-    "test:browsers": "node scripts/test-browsers.mjs"
+    "test:browsers": "vite build --config vite.h5.config.ts && node scripts/test-browsers.mjs"
   },
   "dependencies": {
-    "pdfmake": "0.3.13"
+    "pdfmake": "0.3.13",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@types/pdfmake": "0.3.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.1.1",
     "esbuild": "0.25.12",
+    "tailwindcss": "^4.3.5",
     "typescript": "~5.7.2",
     "vite": "^6.4.1",
     "vitest": "^4.1.12"

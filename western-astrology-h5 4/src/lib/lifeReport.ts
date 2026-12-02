@@ -22,8 +22,12 @@ export const marriagePreviewKeys = ["birth_details", "relationship_style", "curr
 export const marriageTopicKeys = ["how_to_read", "long_term_relationship", "relationship_chart", "relationship_timing",
   "other_areas", "relationship_actions", "traditional_support", "relationship_takeaway"] as const;
 type MarriageTopic = typeof marriagePreviewKeys[number] | typeof marriageTopicKeys[number];
-export type ReportTopic = Reading | FortuneTopicKey | typeof personalTopicKeys[number] | typeof legacyPersonalTopicKeys[number] | RelationshipTopic | MarriageTopic;
-export interface MarriageSection { key: MarriageTopic; title: string; paragraphs: string[]; visible?: boolean }
+const natalPreviewKeys = ["chart_overview", "core_configurations"] as const;
+const natalTopicKeys = [...natalPreviewKeys, "planet_details"] as const;
+type NatalTopic = typeof natalTopicKeys[number];
+export type ReportTopic = Reading | FortuneTopicKey | typeof personalTopicKeys[number] | typeof legacyPersonalTopicKeys[number] | RelationshipTopic | MarriageTopic | NatalTopic;
+interface ReadingSection<K extends ReportTopic = ReportTopic> { key: K; title: string; paragraphs: string[]; visible?: boolean }
+export type MarriageSection = ReadingSection<MarriageTopic>;
 export type LifeState = "not_started" | "pending" | "generating" | "ready" | "limited" | "unavailable" | "unconfigured";
 export type Feedback = "close" | "partly" | "different";
 export interface LifeEvidence { id: string; title: string; detail: string }
@@ -55,9 +59,10 @@ export interface LifeReport {
   id: string;
   claim_code?: string;
   version: string;
-  format?: "western-compact" | "western-personal" | "thai-marriage" | "legacy";
+  format?: "western-compact" | "western-personal" | "thai-marriage" | "roxy-natal" | "legacy";
   personal?: PersonalReading | null;
   marriage?: { preview: MarriageSection[] | null; full: MarriageSection[] | null };
+  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null };
   title: string;
   input: LifeInput;
   reference_period?: { start: string; end: string };
@@ -234,7 +239,7 @@ export function lifeLabels(report: LifeReport): LifeLabels {
     labels.title = report.input.relationship ? report.title
       : language === "zh" || language === "th" ? informationCopy.jy[language].personal.title : additionalCopy("jy")[language].personal.title;
   }
-  if (report.format === "thai-marriage") labels.title = report.title;
+  if (report.format === "thai-marriage" || report.format === "roxy-natal") labels.title = report.title;
   const question = report.input.career_question;
   if (question) {
     const situation = careerCopy[language].situations[question.stage];
@@ -300,12 +305,18 @@ export function isLifeReport(value: unknown): value is LifeReport {
   const report = value as LifeReport;
   const personal = report.format === "western-personal";
   const marriage = report.format === "thai-marriage";
+  const natal = report.format === "roxy-natal";
+  const sectionKeys = natal ? natalTopicKeys : marriage ? marriageTopicKeys : null;
   const personalKeys = personalProgressKeys(report);
   const nonempty = (value: unknown): value is string => typeof value === "string" && !!value.trim();
   if (marriage && (report.input?.report_kind !== "marriage" || report.preview !== null
       || report.chapters?.length !== 0 || report.plan !== null
       || report.preview_state === "ready" && !hasLifePreview(report)
-      || report.access === "full" && report.full_state === "ready" && !validMarriageSections(report.marriage?.full, marriageTopicKeys))) return false;
+      || report.access === "full" && report.full_state === "ready" && !validReadingSections(report.marriage?.full, marriageTopicKeys))) return false;
+  if (natal && (!["marriage", "fortune"].includes(report.input?.report_kind || "") || report.input.career
+      || report.preview !== null || report.chapters?.length !== 0 || report.plan !== null
+      || report.preview_state === "ready" && !hasLifePreview(report)
+      || report.access === "full" && report.full_state === "ready" && !validReadingSections(report.natal?.full, natalTopicKeys))) return false;
   if (personal) {
     const p = report.personal;
     const relationshipReport = !!report.input?.relationship;
@@ -343,13 +354,12 @@ export function isLifeReport(value: unknown): value is LifeReport {
     }
   }
   return typeof report.id === "string" && !!report.input?.profile && languages.includes(report.input.profile.language)
-    && Array.isArray(report.catalog) && report.catalog.length === (marriage ? marriageTopicKeys.length : personal ? personalKeys.length : report.input.career ? 1 : report.format === "western-compact" ? 5 : report.input.report_kind === "fortune" ? 7 : 5) && Array.isArray(report.chapters)
-    && (personal ? new Set(report.catalog.map(item => item.key)).size === personalKeys.length && report.catalog.every(item => personalKeys.includes(item.key)) : report.format === "western-compact" ? new Set(report.catalog.map(item => item.key)).size === 5 && report.catalog.every(item => (westernTopicKeys as readonly string[]).includes(item.key)) : report.input.report_kind !== "fortune" || new Set(report.catalog.map(item => item.key)).size === 7 && report.catalog.every(item => fortuneTopicKeys.includes(item.key as FortuneTopicKey)))
-    && (!marriage || report.catalog.every((item, index) => item?.key === marriageTopicKeys[index]))
+    && Array.isArray(report.catalog) && report.catalog.length === (sectionKeys?.length ?? (personal ? personalKeys.length : report.input.career ? 1 : report.format === "western-compact" ? 5 : report.input.report_kind === "fortune" ? 7 : 5)) && Array.isArray(report.chapters)
+    && (sectionKeys ? report.catalog.every((item, index) => item?.key === sectionKeys[index]) : personal ? new Set(report.catalog.map(item => item.key)).size === personalKeys.length && report.catalog.every(item => personalKeys.includes(item.key)) : report.format === "western-compact" ? new Set(report.catalog.map(item => item.key)).size === 5 && report.catalog.every(item => (westernTopicKeys as readonly string[]).includes(item.key)) : report.input.report_kind !== "fortune" || new Set(report.catalog.map(item => item.key)).size === 7 && report.catalog.every(item => fortuneTopicKeys.includes(item.key as FortuneTopicKey)))
     && (!report.preview || Array.isArray(report.preview.traits) && report.preview.traits.length === 3)
     && ["preview", "full"].includes(report.access) && Number.isInteger(report.progress?.completed)
     && Number.isInteger(report.progress?.total) && report.progress.total > 0 && report.progress.completed >= 0 && report.progress.completed <= report.progress.total
-    && (!report.generation_progress || isContentProgress(report.generation_progress, marriage ? marriageTopicKeys : personal ? personalKeys : report.input.career ? careerProgressKeys : report.format === "western-compact" ? westernProgressKeys : report.input.report_kind === "fortune" ? fortuneProgressKeys : fullProgressKeys))
+    && (!report.generation_progress || isContentProgress(report.generation_progress, sectionKeys ?? (personal ? personalKeys : report.input.career ? careerProgressKeys : report.format === "western-compact" ? westernProgressKeys : report.input.report_kind === "fortune" ? fortuneProgressKeys : fullProgressKeys)))
     && (!report.preview_generation_progress || isContentProgress(report.preview_generation_progress, previewProgressKeys));
 }
 
@@ -364,21 +374,23 @@ function hasRelationshipSections(sections: PersonalReading["relationship_section
       && sections[key].every(line => typeof line === "string" && !!line.trim()));
 }
 
-function validMarriageSections(sections: MarriageSection[] | null | undefined, keys: readonly string[]): boolean {
+function validReadingSections(sections: ReadingSection[] | null | undefined, keys: readonly string[]): boolean {
   return Array.isArray(sections) && sections.length === keys.length && sections.every((section, index) =>
     section?.key === keys[index] && typeof section.title === "string" && !!section.title.trim()
     && Array.isArray(section.paragraphs) && section.paragraphs.length > 0
     && section.paragraphs.every(line => typeof line === "string" && !!line.trim()));
 }
 
-export function marriageSections(report: LifeReport): MarriageSection[] {
+export function readingSections(report: LifeReport): ReadingSection[] {
   const full = report.access === "full" && report.full_state === "ready";
-  const sections = (full ? report.marriage?.full : report.marriage?.preview) ?? [];
+  const reading = report.format === "roxy-natal" ? report.natal : report.marriage;
+  const sections = (full ? reading?.full : reading?.preview) ?? [];
   return sections.filter(section => section.visible !== false);
 }
 
 export function hasLifePreview(report: LifeReport): boolean {
-  if (report.format === "thai-marriage") return validMarriageSections(report.marriage?.preview, marriagePreviewKeys);
+  if (report.format === "roxy-natal") return validReadingSections(report.natal?.preview, natalPreviewKeys);
+  if (report.format === "thai-marriage") return validReadingSections(report.marriage?.preview, marriagePreviewKeys);
   if (report.format !== "western-personal") return report.preview != null;
   if (report.input.relationship) return hasRelationshipSections(report.personal?.relationship_preview_sections);
   return Array.isArray(report.personal?.free_lines) && report.personal.free_lines.length === 3
@@ -409,7 +421,10 @@ export function reportGenerationProgress(report: LifeReport): GenerationProgress
   const preview = hasLifePreview(report) && report.preview_state === "ready";
   const ready = preview && report.full_state === "ready" && completed === total;
   const detailed = report.generation_progress;
-  if (detailed && !isContentProgress(detailed, report.format === "western-personal" ? personalProgressKeys(report) : report.input.career ? careerProgressKeys : report.format === "western-compact" ? westernProgressKeys : report.input.report_kind === "fortune" ? fortuneProgressKeys : fullProgressKeys)) throw new Error(ui[report.input.profile.language].badResult);
+  const keys = report.format === "roxy-natal" ? natalTopicKeys : report.format === "thai-marriage" ? marriageTopicKeys
+    : report.format === "western-personal" ? personalProgressKeys(report) : report.input.career ? careerProgressKeys
+    : report.format === "western-compact" ? westernProgressKeys : report.input.report_kind === "fortune" ? fortuneProgressKeys : fullProgressKeys;
+  if (detailed && !isContentProgress(detailed, keys)) throw new Error(ui[report.input.profile.language].badResult);
   const percent = ready ? 100 : Math.min(99, detailed?.percent ?? Math.floor(completed / total * 100));
   return {
     percent, completed: percent, total: 100, sections: detailed?.sections,

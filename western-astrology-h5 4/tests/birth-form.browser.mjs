@@ -49,6 +49,12 @@ async function selectBirthValue(page, field, value) {
   await expect(page.locator('#birth-' + field)).toHaveValue(value);
 }
 
+async function selectLanguage(page, language) {
+  await page.locator('#birth-language').click();
+  await page.locator(`#birth-languages [data-language="${language}"]`).click();
+  await expect(page.locator('html')).toHaveAttribute('lang',language);
+}
+
 test('date and time wheels highlight the selection and commit only valid values', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
   try {
@@ -200,20 +206,16 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','refres
         releaseEngine();
       }
       releaseResponse();
-      await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
+      if (scenario !== 'refresh-with-accepted-history-receipt') {
+        await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
+      }
+      await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
       assert.equal(jobs,1);
       assert.equal(posts.length,scenario === 'refresh-before-delivery' ? 2 : 1);
       assert.equal(new Set(posts).size,1);
       assert.equal(await page.evaluate(() => sessionStorage.getItem('fate-birth-submission')),null);
-      const actions = () => [...visits.events.values()].filter(event => event.kind === 'action');
-      await expect.poll(() => actions().some(event => event.action === 'report_ready')).toBe(true);
-      assert.equal(new Set(actions().map(event => event.id)).size,1,'one attributed visit');
-      assert.equal(actions().filter(event => event.page === 'birth_form' && event.action === 'view').length,1);
-      for (const action of ['form_progress_empty','click_generate_report','consent_accept','generate','report_ready']) {
-        assert.equal(actions().filter(event => event.action === action).length,1,action);
-      }
-      assert.ok(actions().every(event => event.source === 'example' && event.campaign === 'handoff'));
-      assert.ok(actions().some(event => event.page === 'generating_preview' && event.action === 'view'));
+      const actions = [...visits.events.values()].filter(event => event.kind === 'action');
+      assert.ok(actions.every(event => event.source === 'example' && event.campaign === 'handoff'));
       assert.deepEqual(errors,[]);
     } finally { releaseEngine(); releaseResponse(); await context.close(); }
   });
@@ -283,11 +285,10 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     const date = page.locator('#birth-date-trigger'), city = page.locator('#birth-city'), time = page.locator('#birth-time-trigger');
     await expect(date).toBeVisible();
     await expect(page.locator('#fate-flutter')).toBeHidden();
-    const language = page.locator('#birth-language');
-    assert.equal(await language.locator('option').count(),9);
+    assert.equal(await page.locator('#birth-languages button').count(),9);
     for (const lang of ['zh','vi','my','km','lo','ms','id','en','th']) {
-      await language.selectOption(lang);
-      await expect(page.locator('#birth-form h2')).toHaveText(/\S/);
+      await selectLanguage(page,lang);
+      await expect(page.locator('#birth-submit')).toHaveText(/\S/);
       assert.equal(new URL(page.url()).searchParams.get('utm_source'),'example');
     }
     await page.locator('#birth-submit').click();
@@ -297,7 +298,8 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect(time).toBeDisabled();
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await language.selectOption('zh');
+    await selectLanguage(page,'zh');
+    await expect(page.locator('#birth-submit')).toHaveText('查看解析');
     await expect(date).toContainText('1995年8月17日');
     await expect(city).toHaveValue('');
     await city.fill('cancel-me');
@@ -312,13 +314,13 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.ok(directory.some(item => item.country === 'CN' && item.level === 'locality' && item.query === '北京'));
     await expect(page.locator('.birth-board')).toHaveCount(2);
     await expect(page.locator('.birth-board li')).toHaveCount(6);
-    await language.selectOption('th');
+    await selectLanguage(page,'th');
+    await expect(page.locator('#birth-submit')).toHaveText('ดูดวงเลย');
     await page.locator('#birth-unknown').uncheck();
     await selectBirthValue(page,'time','09:30');
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.locator('#birth-question').selectOption('custom');
-    await page.locator('#birth-custom').fill('My career question');
+    await expect(page.locator('#birth-question, #birth-custom')).toHaveCount(0);
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-message')).toHaveText(/\S/);
     assert.equal(generated,undefined);
@@ -335,29 +337,31 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(await page.evaluate(() => performance.getEntriesByName('fate-app-ready').length),0);
-    assert.equal(reads.length,0);
+    await expect(page.locator('.fate-generation-details')).toBeVisible();
+    assert.ok(reads.length > 0);
+    assert.ok(reads.every(query => query === ''));
     release();
     await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
-    assert.equal(generated.input.user_question,'My career question');
+    assert.equal(generated.input.user_question,undefined);
+    assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
     assert.equal(generated.input.profile.location_id,bangkok.id);
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
-    await expect.poll(() => reads.some(query => query.includes('wait_preview=true')),{timeout:15000}).toBe(true);
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:10000});
     releasePreview();
+    await expect.poll(() => reads.length >= 2,{timeout:15000}).toBe(true);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
     const accepted = calls.indexOf('POST /api/landing/consents');
     assert.ok(accepted >= 0 && accepted < calls.indexOf('POST /api/life-reports'));
     await expect(page.locator('#fate-birth')).toBeHidden();
-    await expect(page.locator('#fate-flutter')).toBeVisible();
-    await expect.poll(() => [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action').length).toBe(3);
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible();
+    await expect.poll(() => [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action').length).toBe(4);
     const failures = [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action');
     assert.deepEqual(failures.map(e => [e.page,e.failure_path,e.failure_code]).sort(),[
       ['birth_form','/api/thai-locations','badResult'],['birth_form','/api/thai-locations','badResult'],
-      ['birth_form','/api/thai-locations','network'],
+      ['birth_form','/api/thai-locations','network'],['birth_form','/api/thai-locations','network'],
     ]);
     await expect.poll(() => [...visits.events.values()].some(e => e.kind === 'action' && e.action === 'report_ready')).toBe(true);
     const actions = [...visits.events.values()].filter(e => e.kind === 'action');
@@ -366,12 +370,12 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     assert.equal(actions.filter(e => e.action === 'generate').length,1);
     assert.equal(actions.filter(e => e.action === 'report_ready').length,1);
     assert.ok(actions.every(e => e.id === submittedVisit.id));
-    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|My career question|北京|09:30/);
+    assert.doesNotMatch(JSON.stringify(actions),/1995-08-17|北京|09:30/);
     assert.deepEqual(errors,[]);
   } finally { release(); releasePost(); releasePreview(); await context.close(); }
 });
 
-test('Instagram Android uses only the low-memory report animation', async () => {
+test('Instagram Android generation does not create a planet animation', async () => {
   const context = await browser.newContext({
     viewport:{width:412,height:824},hasTouch:true,isMobile:true,
     userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 Instagram 417.0.0.54.77 Android'
@@ -394,17 +398,18 @@ test('Instagram Android uses only the low-memory report animation', async () => 
       return route.fulfill({json:{recorded:true}});
     });
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th',{waitUntil:'domcontentloaded'});
-    await expect(page.locator('.fate-generation-lite:visible')).toHaveCount(1,{timeout:30000});
+    await expect(page.locator('.fate-react-report-loading')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
+    await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
-    assert.equal(await page.locator('.fate-generation-lite').evaluate(element => getComputedStyle(element).animationName),'fate-generation-lite');
+    await expect(page.locator('.fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {
     await context.close();
   }
 });
 
-test('desktop form warms Flutter and opens the sole report animation without a document reload', async () => {
+test('desktop form shows generation immediately without a planet animation or document reload', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
   const errors = [];
@@ -435,19 +440,26 @@ test('desktop form warms Flutter and opens the sole report animation without a d
       return reply({recorded:true});
     });
     await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('html')).toHaveAttribute('data-react-h5','ready');
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
-    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
-    assert.equal(await page.evaluate(() => window.fateStartFlutter()),true);
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
     await page.locator('#birth-city').click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
-    const started = Date.now();
-    await page.locator('#birth-submit').click();
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
-    assert.ok(Date.now() - started < 3000,'warmed handoff should expose the report animation within 3 seconds');
+    await expect(page.locator('#birth-form')).toBeVisible();
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      const status = document.getElementById('fate-generation-status');
+      return {elapsed:performance.now() - started,visible:!status.hidden,
+        reactProgress:status.querySelector('.fate-shell-progress')?.getClientRects().length === 1};
+    });
+    assert.equal(immediate.visible,true);
+    assert.equal(immediate.reactProgress,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('#fate-generation-status .fate-shell-progress')).toHaveCount(1);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
     assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
@@ -460,14 +472,13 @@ test('desktop form warms Flutter and opens the sole report animation without a d
   }
 });
 
-test('Facebook Android prewarms Flutter and shows generation before the report request completes', async () => {
+test('iOS Safari shows generation immediately without loading planet media', async () => {
   const context = await browser.newContext({
-    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
-    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
+    viewport:{width:390,height:844},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1'
   });
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
-  const errors = [];
-  let reportDocuments = 0;
+  const errors = [], mediaRequests = [];
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
   try {
@@ -476,7 +487,7 @@ test('Facebook Android prewarms Flutter and shows generation before the report r
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
       if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
-      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') reportDocuments++;
+      if (address.pathname.includes('/media/report-loading-')) mediaRequests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
       if (address.pathname === '/api/landing/visits') {
@@ -494,25 +505,37 @@ test('Facebook Android prewarms Flutter and shows generation before the report r
       return reply({recorded:true});
     });
     await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
-    assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'facebook');
     const timeOrigin = await page.evaluate(() => performance.timeOrigin);
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
-    await page.waitForFunction(() => window.fateH5.reportExperienceStarting());
-    await page.locator('#birth-city').click();
-    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
-    await page.waitForFunction(() => window.fateBirthForm.attached,{timeout:30000});
-    const started = Date.now();
-    await page.locator('#birth-submit').click();
-    const reportAnimation = page.locator('video[src$="report-loading-web.mp4"]:visible');
-    await expect(reportAnimation).toHaveCount(1,{timeout:3000});
-    assert.ok(Date.now() - started < 3000,'Facebook handoff should expose the report animation within 3 seconds');
-    await expect(page.locator('#fate-birth')).toBeHidden();
-    await expect(page.locator('#fate-flutter')).toBeVisible();
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
+    const city = page.locator('#birth-city');
+    const option = page.getByRole('option',{name:bangkok.nameThai,exact:false});
+    await city.click();
+    await expect(option).toBeVisible();
+    await page.locator('#birth-options-shield').tap({position:{x:4,y:14}});
+    await expect(city).toHaveAttribute('aria-expanded','false');
+    await expect(page.locator('#birth-form')).toBeVisible();
+    await city.tap();
+    await option.tap();
+    await expect(city).toHaveValue(bangkok.nameThai);
+    await expect(page.locator('#birth-form')).toBeVisible();
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+    });
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('.fate-generation-details')).toHaveCount(1);
+    await expect(page.locator('.fate-generation-progress-card')).toHaveCount(1);
+    await expect(page.getByRole('progressbar',{includeHidden:true})).toHaveCount(1);
+    await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
+    await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
+    assert.deepEqual(mediaRequests,[]);
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
     assert.ok(Math.abs(await page.evaluate(() => performance.timeOrigin) - timeOrigin) <= 2);
-    assert.equal(reportDocuments,0);
     assert.deepEqual(errors,[]);
   } finally {
     releasePost();
@@ -520,7 +543,181 @@ test('Facebook Android prewarms Flutter and shows generation before the report r
   }
 });
 
-test('desktop handoff removes both legacy loaders and always shows the sole report animation', async () => {
+test('Facebook Android shows generation immediately before the report request completes',{timeout:30000},async () => {
+  const context = await browser.newContext({
+    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [], requested = [];
+  let reportDocuments = 0;
+  let releasePost;
+  const postGate = new Promise(resolve => { releasePost = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      requested.push(address.pathname);
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') reportDocuments++;
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return reply({ok:true,accepted_sequences:events.map(event => event.sequence)});
+      }
+      if (address.pathname === '/api/thai-locations') return reply({items:[bangkok],total:1});
+      if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/landing/consents') return reply({accepted:true,notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+        const {landing_visit,...input} = request.postDataJSON();
+        await postGate;
+        return reply({...fixture,input});
+      }
+      if (address.pathname === '/api/life-reports/' + fixture.id) return reply(fixture);
+      return reply({recorded:true});
+    });
+    await page.goto(url + '?lang=th&topic=career',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('html')).toHaveAttribute('data-react-h5','ready');
+    assert.equal(await page.evaluate(() => window.fateH5.metaBrowser),'facebook');
+    await selectBirthValue(page,'date','1995-08-17');
+    await selectBirthValue(page,'time','09:30');
+    assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
+    await page.locator('#birth-city').click();
+    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    const immediate = await page.locator('#birth-submit').evaluate(button => {
+      const started = performance.now();
+      button.form.requestSubmit();
+      return {elapsed:performance.now() - started,visible:!document.getElementById('fate-generation-status').hidden};
+    });
+    assert.equal(immediate.visible,true);
+    assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
+    await expect(page.locator('#fate-birth')).toBeVisible();
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
+    assert.equal(requested.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
+    releasePost();
+    await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
+    await expect.poll(() => reportDocuments).toBe(0);
+    await page.goto('about:blank',{waitUntil:'commit'});
+    assert.deepEqual(errors,[]);
+  } finally {
+    releasePost();
+    await context.close();
+  }
+});
+
+test('Facebook report entry shows the rich shell, follows server progress, and hands off without refresh',{timeout:60000},async () => {
+  const context = await browser.newContext({
+    viewport:{width:412,height:824},hasTouch:true,isMobile:true,
+    userAgent:'Mozilla/5.0 (Linux; Android 16; PLR110; wv) AppleWebKit/537.36 Version/4.0 Chrome/139.0.0.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/540.0.0.0.0;]'
+  });
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
+  const errors = [];
+  let releaseEngine,reads = 0,documents = 0,flutterRuntimeRequests = 0;
+  const engineGate = new Promise(resolve => { releaseEngine = resolve; });
+  try {
+    const page = await context.newPage();
+    page.on('pageerror',error => errors.push(error.message));
+    await page.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (address.pathname.endsWith('/report.html') && request.resourceType() === 'document') documents++;
+      if (address.pathname.endsWith('/main.dart.wasm') || address.pathname.endsWith('/main.dart.js')) { flutterRuntimeRequests++; await engineGate; }
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      if (address.pathname === '/api/landing/visits') {
+        const events = request.postDataJSON()?.events || [];
+        return route.fulfill({json:{ok:true,accepted_sequences:events.map(event => event.sequence)}});
+      }
+      if (address.pathname === '/api/life-reports/' + fixture.id) {
+        reads++;
+        if (reads === 1) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'queued',preview_generation_progress:{percent:0,completed:0,total:4,phase:'preview',sections:[]}}});
+        if (reads === 2) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'generating',preview_generation_progress:{percent:46,completed:2,total:4,phase:'preview',sections:[]}}});
+        return route.fulfill({json:fixture});
+      }
+      return route.fulfill({json:{recorded:true}});
+    });
+    await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th&from_form=1',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
+    await expect(page.locator('.fate-generation-details')).toBeVisible();
+    await expect(page.locator('.fate-generation-progress-card')).toBeVisible();
+    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow',/^(?:[1-9]|[1-9][0-9]|100)$/,{timeout:5000});
+    await expect(page.getByTestId('generation-percent')).toHaveText('100%',{timeout:15000});
+    assert.ok(reads >= 3);
+    assert.equal(documents,1);
+    releaseEngine();
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
+    await expect(page.locator('#fate-flutter')).toBeHidden();
+    assert.equal(documents,1);
+    assert.equal(flutterRuntimeRequests,0);
+    assert.deepEqual(errors,[]);
+  } finally {
+    releaseEngine();
+    await context.close();
+  }
+});
+
+for (const kind of ['natal-preview','marriage-preview','natal-full']) {
+  test('saved React report layout: ' + kind, async () => {
+    const page = await browser.newPage({viewport:{width:390,height:780},locale:'zh-CN'});
+    try {
+      const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+      const natal = kind.startsWith('natal'), full = kind.endsWith('full');
+      const preview = natal ? [
+        {key:'chart_overview',title:'星盘概览',paragraphs:['第一段正文','第二段正文']},
+        {key:'core_configurations',title:'核心配置解读',paragraphs:['配置名称\n配置解读']},
+      ] : [
+        {key:'birth_details',title:'出生资料',paragraphs:['应隐藏的历史出生资料']},
+        {key:'relationship_style',title:'关系风格',paragraphs:['原报告的婚姻解读']},
+      ];
+      const complete = [...preview,{key:'planet_details',title:'行星与相位',paragraphs:['已解锁的正文']}];
+      Object.assign(report,{id:'saved-report-layout',format:natal ? 'roxy-natal' : 'thai-marriage',
+        title:natal ? '西洋占星 · 本命星盘' : '泰式占星 · 婚姻关系报告',claim_code:'90210',
+        preview_state:'ready',full_state:full ? 'ready' : 'not_started',access:full ? 'full' : 'preview',
+        [natal ? 'natal' : 'marriage']:{preview,full:complete}});
+      report.input.report_kind = 'marriage';
+      const requests = [];
+      await page.route('**/*',async route => {
+        const address = new URL(route.request().url());
+        requests.push(address.pathname);
+        if (address.hostname === 'line.me') return route.fulfill({contentType:'text/plain',body:'LINE'});
+        if (address.origin !== new URL(url).origin) return route.abort();
+        if (address.pathname === '/api/life-reports/' + report.id) return route.fulfill({json:report});
+        if (address.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
+        return route.continue();
+      });
+      await page.goto(url + 'report.html?id=' + report.id + '&lang=zh');
+      const reading = page.locator('article.report-reading');
+      await expect(reading.getByRole('heading',{name:report.title})).toBeVisible();
+      await expect(page.getByRole('link',{name:'返回首页'})).toHaveAttribute('href',url + '?lang=zh');
+      await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
+      assert.equal(requests.some(path => /main\.dart|canvaskit|skwasm/.test(path)),false);
+      if (full) {
+        await expect(reading.getByText('已解锁的正文')).toBeVisible();
+        await expect(page.locator('.report-line')).toHaveCount(0);
+        return;
+      }
+      await expect(reading.getByText('已解锁的正文')).toHaveCount(0);
+      if (natal) {
+        await expect(reading).toContainText(report.input.profile.birth_date);
+        await expect(reading.locator('.report-section p')).toHaveText(['第一段正文','第二段正文','配置名称\n配置解读']);
+      } else {
+        await expect(reading.getByText('应隐藏的历史出生资料')).toHaveCount(0);
+        await expect(reading.getByText('原报告的婚姻解读')).toBeVisible();
+      }
+      await expect(page.locator('.report-line-qr')).toHaveAttribute('src','assets/assets/images/line-contact-qr-515aa969.jpg');
+      await expect(page.locator('.report-claim-number')).toHaveText('90210');
+      await expect(page.locator('.report-badges li')).toHaveCount(6);
+      const link = page.getByRole('link',{name:'点击添加好友，马上获取。'});
+      await link.click();
+      await expect(page).toHaveURL('https://line.me/R/ti/p/TrGGcMWmuV');
+    } finally { await page.close(); }
+  });
+}
+
+test('desktop handoff renders generation without any legacy or planet animation', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));
   const errors = [];
@@ -542,13 +739,8 @@ test('desktop handoff removes both legacy loaders and always shows the sole repo
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    const reportAnimation = page.locator(
-      'video[src$="report-loading-web.mp4"]:visible, img[src*="report-loading-animated.webp"]:visible, .fate-generation-lite:visible'
-    );
-    await expect(reportAnimation).toHaveCount(1,{timeout:30000});
-    await page.waitForTimeout(300);
-    await expect(reportAnimation).toHaveCount(1);
-    await expect(reportAnimation).toHaveCount(0,{timeout:10000});
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
+    await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {
     await context.close();

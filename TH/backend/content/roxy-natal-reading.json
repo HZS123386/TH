@@ -1,0 +1,128 @@
+{
+  "zh": {
+    "sun": "太阳落在{sign}。做对自己重要的决定时，你往往{style}。",
+    "moon": "月亮落在{sign}。面对突如其来的情绪，你的第一反应可能是{style}。",
+    "rising": "刚进入陌生场合时，你往往{style}。别人初次认识你时，最容易看到这一面。",
+    "cluster": "这几颗行星都带有{sign}的特点。即使面对不同的选择，你也可能习惯{style}。",
+    "placement": "在{theme}时，你可能更习惯{style}。",
+    "source_qualities": "{planet}落在{sign}。{theme}时，你往往{first}，也会{second}。",
+    "qualities": {
+      "intuitive": "先留意自己的直觉", "nurturing": "主动照顾身边人的需要", "protective": "保护自己在意的人和事",
+      "ambitious": "给自己定一个想要争取的目标", "independent": "希望按自己的判断行动", "impatient": "希望尽快看到进展",
+      "dependable": "把自己答应的事做完", "musical": "对声音和节奏格外敏感", "practical": "关注眼下可行的做法",
+      "curious": "追问自己还没弄明白的地方", "affectionate": "主动表达关心", "kind": "体谅别人的处境",
+      "proud": "重视自己的判断和尊严", "bold": "愿意站出来表达立场", "analytical": "把问题拆开来研究",
+      "precise": "仔细核对细节", "diplomatic": "顾及双方的感受", "fair": "考虑怎样对双方都公平",
+      "seductive": "留意彼此吸引的细微信号", "passionate": "对在意的事投入很深", "adventurous": "愿意尝试未走过的路",
+      "optimistic": "先看到可能的机会", "disciplined": "按计划一步步去做", "patient": "愿意留出等待的时间",
+      "imaginative": "设想还有哪些可能", "idealistic": "以自己认同的理想来判断", "compassionate": "设身处地体会别人的感受"
+    },
+    "house": "这个特点在你{area}时尤其容易显现。",
+    "styles": ["主动试一试，再根据结果调整", "先稳住自己的节奏，再慢慢投入", "问几个问题，从交流中理清头绪", "留意身边人的感受，照顾好自己熟悉的人和事", "主动表达想法，让人知道你在意什么", "把细节理顺，找到可以改进的地方", "听听双方的想法，再找到彼此能接受的做法", "仔细观察，确认可以信任对方再投入", "把眼光放远，尝试一种新的可能", "把责任分清，把目标拆成能一步步完成的事", "从不同角度思考，试试自己的办法", "顺着直觉感受气氛，也想想别人的处境"],
+    "themes": {"sun":"表达自己的意愿","moon":"照顾自己的情绪","mercury":"思考和沟通","venus":"表达好感和喜好","mars":"采取行动","jupiter":"把握成长的机会","saturn":"承担责任","uranus":"尝试改变","neptune":"发挥想象力","pluto":"处理深层变化","north_node":"探索不熟悉的方向","south_node":"沿用熟悉的经验","chiron":"面对自己的脆弱","black_moon_lilith":"表达独立意愿"},
+    "areas": ["介绍自己或带头做事", "安排收入与日常开支", "学习或与身边人交谈", "照顾家庭、安排住处", "表达创意或享受兴趣", "安排日常工作与生活习惯", "与人合作或经营亲密关系", "与人分担资源或责任", "接触新知识或不同的生活方式", "考虑职业方向或承担公开职责", "和朋友相处、参与集体活动", "独处、休息或安静思考"],
+    "aspects": {
+      "CONJUNCTION": "对你来说，{left}往往也会带动你{right}。两方面一起发挥时，你容易把精力集中在同一个目标上。",
+      "OPPOSITION": "{left}和{right}有时会把你拉向两端。遇到两难时，分别说清两边的需要，更容易找到平衡。",
+      "TRINE": "{left}与{right}容易相互支持。很多时候，你在做前一件事时，也很自然地带动了后一件事。",
+      "SQUARE": "当你既想{left}又想{right}时，两种需要可能会起冲突。先确定眼下哪件更要紧，行动往往更顺。",
+      "SEXTILE": "{left}与{right}之间有配合的空间。当你主动迈出一步时，一方面的进展可能给另一方面创造机会。"
+    }
+  },
+  "en": {
+    "sun": "With the Sun in {sign}, when deciding what matters to you, you tend to {style}.",
+    "moon": "With the Moon in {sign}, your first response to a strong feeling may be to {style}.",
+    "rising": "In an unfamiliar setting you may {style}. This can be the first side of you that other people notice.",
+    "cluster": "Several planets share the same sign. Across different choices, you may find yourself inclined to {style}.",
+    "placement": "When it comes to {theme}, you may prefer to {style}.",
+    "house": "This side of you can be particularly apparent in {area}.",
+    "styles": ["take the first step and adjust as you go", "find a steady rhythm before committing", "ask questions and think things through in conversation", "notice how others feel and look after the people close to you", "express your ideas and show what matters to you", "sort out the details and find a practical improvement", "hear both sides and look for common ground", "look beneath the surface before placing your trust", "step back and explore new possibilities", "clarify responsibilities and work toward a longer-term goal", "take an independent view and try a different approach", "follow your intuition and imagine another person's perspective"],
+    "themes": {"sun":"self-expression","moon":"emotional needs","mercury":"communication","venus":"affection","mars":"taking action","jupiter":"growth","saturn":"responsibility","uranus":"change","neptune":"imagination","pluto":"transformation","north_node":"new directions","south_node":"familiar patterns","chiron":"vulnerability","black_moon_lilith":"independence"},
+    "areas": ["first impressions and new starts", "money and personal resources", "learning and everyday conversations", "home and family life", "creativity and hobbies", "daily routines and work", "partnerships", "shared resources and trust", "higher learning and exploration", "career and public responsibilities", "friendships and group activities", "solitude and quiet reflection"],
+    "aspects": {"CONJUNCTION":"Themes of {left} and {right} often arise together and can reinforce each other.","OPPOSITION":"Themes of {left} and {right} can pull in different directions. Giving each a turn can help restore balance.","TRINE":"Themes of {left} and {right} can support each other naturally. Progress in one area may carry over into the other.","SQUARE":"Themes of {left} and {right} may compete. It can help to decide which needs your attention first.","SEXTILE":"Themes of {left} and {right} can work well together when you take an opportunity to connect them."}
+  },
+  "th": {
+    "sun": "ดวงอาทิตย์อยู่ในราศี{sign} เวลาตัดสินใจเรื่องที่สำคัญ คุณมักจะ{style}",
+    "moon": "ดวงจันทร์อยู่ในราศี{sign} เมื่อเกิดความรู้สึกแรง ๆ ปฏิกิริยาแรกของคุณอาจเป็นการ{style}",
+    "rising": "เมื่ออยู่ในที่ที่ไม่คุ้นเคย คุณมักจะ{style} นี่อาจเป็นด้านที่คนอื่นเห็นก่อนเมื่อได้รู้จักคุณ",
+    "cluster": "ดาวหลายดวงอยู่ในราศีเดียวกัน วิธีรับมือที่คล้ายกันจึงอาจปรากฏในหลายเรื่อง คุณมักจะ{style}",
+    "placement": "ในเรื่อง{theme} คุณอาจถนัดที่จะ{style}",
+    "house": "ลักษณะนี้อาจเห็นได้ชัดในเรื่อง{area}",
+    "styles": ["ลงมือก่อนแล้วค่อยปรับตามผล", "หาจังหวะที่มั่นคงก่อนทุ่มเท", "ตั้งคำถามและคุยเพื่อให้เห็นภาพชัดขึ้น", "สังเกตความรู้สึกและดูแลคนใกล้ตัว", "แสดงความคิดและให้คนอื่นเห็นว่าสิ่งใดสำคัญกับคุณ", "จัดรายละเอียดและมองหาจุดที่ปรับปรุงได้", "ฟังทั้งสองฝ่ายแล้วหาทางออกร่วมกัน", "สังเกตให้ลึกก่อนตัดสินใจไว้ใจ", "มองไกลและสำรวจความเป็นไปได้ใหม่", "แบ่งหน้าที่ให้ชัดแล้วค่อย ๆ ไปให้ถึงเป้าหมาย", "คิดด้วยตนเองและลองวิธีที่ต่างออกไป", "ฟังสัญชาตญาณและมองจากมุมของผู้อื่น"],
+    "themes": {"sun":"การแสดงตัวตน","moon":"ความต้องการทางอารมณ์","mercury":"การสื่อสาร","venus":"การแสดงความรัก","mars":"การลงมือทำ","jupiter":"การเติบโต","saturn":"ความรับผิดชอบ","uranus":"การเปลี่ยนแปลง","neptune":"จินตนาการ","pluto":"การปรับเปลี่ยนอย่างลึกซึ้ง","north_node":"ทิศทางใหม่","south_node":"ความเคยชิน","chiron":"ความเปราะบาง","black_moon_lilith":"ความเป็นอิสระ"},
+    "areas": ["การเริ่มต้นและความประทับใจแรก", "เงินและทรัพย์สินส่วนตัว", "การเรียนรู้และการพูดคุย", "บ้านและครอบครัว", "ความคิดสร้างสรรค์และงานอดิเรก", "งานประจำและกิจวัตร", "ความสัมพันธ์และการร่วมมือ", "ทรัพยากรที่ใช้ร่วมกันและความไว้ใจ", "การศึกษาต่อและการสำรวจสิ่งใหม่", "อาชีพและหน้าที่ต่อสังคม", "เพื่อนและกิจกรรมกลุ่ม", "การอยู่ลำพังและการทบทวนตัวเอง"],
+    "aspects": {"CONJUNCTION":"{left}กับ{right}มักเกิดขึ้นพร้อมกัน จึงอาจช่วยเสริมแรงให้กันได้","OPPOSITION":"{left}กับ{right}อาจดึงคุณไปคนละทาง การให้พื้นที่กับทั้งสองด้านช่วยหาจุดสมดุลได้","TRINE":"{left}กับ{right}อาจสนับสนุนกันได้อย่างเป็นธรรมชาติ เมื่อด้านหนึ่งคืบหน้า อีกด้านก็มักตามไปด้วย","SQUARE":"{left}กับ{right}อาจเรียกร้องความสนใจพร้อมกัน การเลือกว่าจะจัดการเรื่องใดก่อนช่วยให้เดินหน้าต่อได้","SEXTILE":"{left}กับ{right}อาจทำงานร่วมกันได้ดี เมื่อคุณมองเห็นโอกาสและลงมือเชื่อมทั้งสองด้าน"}
+  },
+  "vi": {
+    "sun": "Với Mặt Trời ở {sign}, khi quyết định điều gì quan trọng, bạn thường {style}.",
+    "moon": "Với Mặt Trăng ở {sign}, phản ứng đầu tiên khi cảm xúc dâng lên có thể là {style}.",
+    "rising": "Trong môi trường xa lạ, bạn thường {style}. Đây có thể là điều người khác nhận thấy đầu tiên ở bạn.",
+    "cluster": "Nhiều hành tinh cùng một cung nên trong những lựa chọn khác nhau, bạn có thể thường xuyên {style}.",
+    "placement": "Trong chuyện {theme}, bạn có xu hướng {style}.",
+    "house": "Điều này có thể rõ hơn trong {area}.",
+    "styles": ["chủ động thử rồi điều chỉnh", "tìm nhịp ổn định trước khi cam kết", "đặt câu hỏi và trao đổi để hiểu rõ hơn", "để ý cảm xúc và chăm sóc người thân", "bày tỏ suy nghĩ và điều mình coi trọng", "xem kỹ chi tiết và tìm cách cải thiện", "lắng nghe hai bên và tìm điểm chung", "quan sát sâu trước khi đặt niềm tin", "mở rộng tầm nhìn và thử hướng mới", "xác định trách nhiệm rồi từng bước theo đuổi mục tiêu", "suy nghĩ độc lập và thử cách khác", "lắng nghe trực giác và đặt mình vào vị trí người khác"],
+    "themes": {"sun":"thể hiện bản thân","moon":"nhu cầu cảm xúc","mercury":"giao tiếp","venus":"thể hiện tình cảm","mars":"hành động","jupiter":"phát triển","saturn":"trách nhiệm","uranus":"đổi mới","neptune":"trí tưởng tượng","pluto":"thay đổi sâu sắc","north_node":"hướng đi mới","south_node":"thói quen cũ","chiron":"sự dễ tổn thương","black_moon_lilith":"tính độc lập"},
+    "areas": ["những lần gặp đầu và khởi đầu mới", "tiền bạc và nguồn lực cá nhân", "việc học và trò chuyện hằng ngày", "đời sống gia đình", "sáng tạo và sở thích", "công việc và nếp sinh hoạt", "quan hệ hợp tác", "nguồn lực chung và sự tin cậy", "học tập và khám phá", "sự nghiệp và trách nhiệm xã hội", "tình bạn và sinh hoạt nhóm", "những lúc ở một mình và suy ngẫm"],
+    "aspects": {"CONJUNCTION":"Hai chủ đề {left} và {right} thường xuất hiện cùng lúc và có thể củng cố nhau.","OPPOSITION":"Hai chủ đề {left} và {right} có thể kéo bạn theo hai hướng. Lắng nghe nhu cầu của mỗi bên giúp tìm điểm cân bằng.","TRINE":"Hai chủ đề {left} và {right} dễ hỗ trợ nhau. Tiến triển ở một phía có thể giúp phía kia.","SQUARE":"Hai chủ đề {left} và {right} có thể cạnh tranh. Xác định việc cần ưu tiên sẽ giúp bạn tiến lên.","SEXTILE":"Hai chủ đề {left} và {right} có thể phối hợp tốt khi bạn chủ động tìm cơ hội kết nối chúng."}
+  },
+  "id": {
+    "sun": "Dengan Matahari di {sign}, saat menentukan hal yang penting Anda cenderung {style}.",
+    "moon": "Dengan Bulan di {sign}, saat emosi muncul reaksi awal Anda mungkin {style}.",
+    "rising": "Di lingkungan baru Anda mungkin {style}. Inilah sisi yang bisa terlihat saat orang pertama kali mengenal Anda.",
+    "cluster": "Beberapa planet berada di zodiak yang sama. Dalam berbagai pilihan, Anda mungkin berulang kali {style}.",
+    "placement": "Dalam hal {theme}, Anda cenderung {style}.",
+    "house": "Hal ini bisa lebih terasa dalam {area}.",
+    "styles": ["mulai bertindak lalu menyesuaikan langkah", "mencari ritme yang stabil sebelum berkomitmen", "bertanya dan berdiskusi untuk memahami situasi", "memperhatikan perasaan dan merawat orang terdekat", "menyampaikan gagasan dan menunjukkan apa yang penting", "memeriksa detail dan mencari perbaikan", "mendengarkan kedua pihak dan mencari titik temu", "mengamati lebih dalam sebelum percaya", "melihat gambaran besar dan menjajaki kemungkinan baru", "memperjelas tanggung jawab dan mengejar tujuan selangkah demi selangkah", "berpikir mandiri dan mencoba cara lain", "mengikuti intuisi dan membayangkan sudut pandang orang lain"],
+    "themes": {"sun":"ekspresi diri","moon":"kebutuhan emosional","mercury":"komunikasi","venus":"kasih sayang","mars":"tindakan","jupiter":"pertumbuhan","saturn":"tanggung jawab","uranus":"perubahan","neptune":"imajinasi","pluto":"transformasi","north_node":"arah baru","south_node":"pola lama","chiron":"kerentanan","black_moon_lilith":"kemandirian"},
+    "areas": ["kesan pertama dan permulaan baru", "keuangan dan sumber daya pribadi", "belajar dan percakapan sehari-hari", "kehidupan keluarga", "kreativitas dan hobi", "pekerjaan dan rutinitas", "hubungan dan kerja sama", "sumber daya bersama dan kepercayaan", "pendidikan dan penjelajahan", "karier dan tanggung jawab publik", "pertemanan dan kegiatan kelompok", "waktu menyendiri dan refleksi"],
+    "aspects": {"CONJUNCTION":"Tema {left} dan {right} sering muncul bersamaan dan dapat saling menguatkan.","OPPOSITION":"Tema {left} dan {right} bisa menarik Anda ke arah berbeda. Memberi ruang pada keduanya membantu menemukan keseimbangan.","TRINE":"Tema {left} dan {right} cenderung saling mendukung secara alami.","SQUARE":"Tema {left} dan {right} bisa bertentangan. Menentukan prioritas dapat membantu Anda melangkah.","SEXTILE":"Tema {left} dan {right} dapat bekerja selaras saat Anda melihat peluang untuk menghubungkannya."}
+  },
+  "ms": {
+    "sun": "Dengan Matahari di {sign}, sewaktu menentukan perkara yang penting, anda cenderung {style}.",
+    "moon": "Dengan Bulan di {sign}, apabila timbul perasaan yang kuat, reaksi awal anda mungkin {style}.",
+    "rising": "Dalam suasana baharu anda cenderung {style}. Sifat ini mungkin yang mula-mula dilihat oleh orang lain.",
+    "cluster": "Beberapa planet terletak dalam zodiak yang sama. Dalam pelbagai keadaan, anda mungkin kerap {style}.",
+    "placement": "Dalam soal {theme}, anda mungkin lebih selesa untuk {style}.",
+    "house": "Sifat ini boleh lebih ketara dalam {area}.",
+    "styles": ["mula bertindak dan menyesuaikan langkah", "mencari rentak yang stabil sebelum memberi komitmen", "bertanya dan berbincang untuk memahami keadaan", "mengambil berat tentang perasaan dan menjaga orang terdekat", "menyuarakan idea dan menunjukkan perkara yang penting", "meneliti butiran dan mencari ruang penambahbaikan", "mendengar kedua-dua pihak dan mencari persamaan", "memerhati dengan teliti sebelum memberi kepercayaan", "melihat gambaran lebih luas dan meneroka kemungkinan baharu", "menjelaskan tanggungjawab dan mengejar matlamat secara berperingkat", "berfikir sendiri dan mencuba cara lain", "mengikut gerak hati dan memahami sudut pandang orang lain"],
+    "themes": {"sun":"luahan diri","moon":"keperluan emosi","mercury":"komunikasi","venus":"kasih sayang","mars":"tindakan","jupiter":"perkembangan diri","saturn":"tanggungjawab","uranus":"perubahan","neptune":"daya imaginasi","pluto":"perubahan mendalam","north_node":"hala tuju baharu","south_node":"kebiasaan lama","chiron":"kerentanan diri","black_moon_lilith":"kebebasan diri"},
+    "areas": ["tanggapan pertama dan permulaan baharu", "kewangan dan sumber peribadi", "pembelajaran dan perbualan harian", "kehidupan keluarga", "kreativiti dan hobi", "pekerjaan dan rutin harian", "hubungan dan kerjasama", "sumber bersama dan kepercayaan", "pendidikan dan penerokaan", "kerjaya dan tanggungjawab awam", "persahabatan dan kegiatan berkumpulan", "masa bersendirian dan renungan"],
+    "aspects": {"CONJUNCTION":"Tema {left} dan {right} sering timbul serentak dan boleh saling menguatkan.","OPPOSITION":"Tema {left} dan {right} boleh menarik anda ke arah berbeza. Memberi ruang kepada kedua-duanya membantu mencari keseimbangan.","TRINE":"Tema {left} dan {right} cenderung saling menyokong secara semula jadi.","SQUARE":"Tema {left} dan {right} mungkin bertembung. Menetapkan keutamaan boleh membantu anda bergerak ke hadapan.","SEXTILE":"Tema {left} dan {right} boleh bergerak seiring apabila anda mengambil peluang untuk menghubungkannya."}
+  },
+  "my": {
+    "sun": "နေသည် {sign} ရာသီတွင် ရှိသည်။ ကိုယ့်အတွက် အရေးကြီးသောအရာကို ဆုံးဖြတ်ချိန်တွင် {style} လေ့ရှိသည်။",
+    "moon": "လသည် {sign} ရာသီတွင် ရှိသည်။ စိတ်လှုပ်ရှားချိန်တွင် ပထမဆုံး {style} တတ်သည်။",
+    "rising": "မရင်းနှီးသော နေရာတွင် {style} လေ့ရှိသည်။ ယင်းသည် လူများ ပထမဆုံး သတိထားမိနိုင်သော အချက်ဖြစ်သည်။",
+    "cluster": "ဂြိုဟ်များစွာက ရာသီတစ်ခုတည်းတွင် ရှိနေသည်။ မတူသည့်ကိစ္စများတွင်လည်း {style} သည့်ပုံစံ ပြန်ပေါ်လာနိုင်သည်။",
+    "placement": "{theme} နှင့် ပတ်သက်လျှင် {style} လေ့ရှိသည်။",
+    "house": "ဤအချက်ကို {area} တွင် ပိုမြင်ရနိုင်သည်။",
+    "styles": ["အရင်စမ်းပြီးမှ ပြင်ဆင်", "တည်ငြိမ်သော အရှိန်ကို အရင်ရှာ", "မေးမြန်းဆွေးနွေးပြီး နားလည်အောင်လုပ်", "အနီးရှိသူများ၏ ခံစားချက်ကို ဂရုစိုက်", "ကိုယ့်အမြင်ကို ပွင့်ပွင့်လင်းလင်း ဖော်ပြ", "အသေးစိတ်စစ်ပြီး လိုအပ်သည်ကို ပြင်", "နှစ်ဖက်စလုံးကို နားထောင်ပြီး တူညီချက်ရှာ", "ယုံကြည်မှု မပေးမီ နက်နက်နဲနဲ လေ့လာ", "အမြင်ကျယ်ကျယ်ဖြင့် အခွင့်သစ်ကို ရှာ", "တာဝန်ခွဲပြီး ပန်းတိုင်ဆီ တစ်ဆင့်ချင်းသွား", "ကိုယ်တိုင်စဉ်းစားပြီး နည်းလမ်းသစ်ကို စမ်း", "ပင်ကိုသိစိတ်ကို နားထောင်ပြီး သူတစ်ပါးဘက်မှ စဉ်းစား"],
+    "themes": {"sun":"ကိုယ့်ကိုယ်ကို ဖော်ပြမှု","moon":"စိတ်ခံစားချက်","mercury":"ဆက်သွယ်မှု","venus":"ချစ်ခင်မှု","mars":"လုပ်ဆောင်မှု","jupiter":"တိုးတက်မှု","saturn":"တာဝန်","uranus":"ပြောင်းလဲမှု","neptune":"စိတ်ကူးဉာဏ်","pluto":"အခြေခံပြောင်းလဲမှု","north_node":"ဦးတည်ချက်သစ်","south_node":"အလေ့အထဟောင်း","chiron":"စိတ်ထိခိုက်လွယ်မှု","black_moon_lilith":"လွတ်လပ်မှု"},
+    "areas": ["ကိုယ်ပိုင်အစပြုမှု", "ငွေကြေးနှင့် ကိုယ်ပိုင်အရင်းအမြစ်", "သင်ယူမှုနှင့် နေ့စဉ်ဆွေးနွေးမှု", "အိမ်နှင့် မိသားစု", "ဖန်တီးမှုနှင့် ဝါသနာ", "အလုပ်နှင့် နေ့စဉ်အလေ့အထ", "မိတ်ဖက်ဆက်ဆံရေး", "ပူးတွဲပိုင်ဆိုင်မှုနှင့် ယုံကြည်မှု", "အဆင့်မြင့်ပညာနှင့် စူးစမ်းမှု", "အသက်မွေးမှုနှင့် လူမှုတာဝန်", "သူငယ်ချင်းများနှင့် အဖွဲ့များ", "တစ်ယောက်တည်းနေပြီး ပြန်လည်စဉ်းစားချိန်"],
+    "aspects": {"CONJUNCTION":"{left} နှင့် {right} သည် အတူပေါ်လာတတ်ပြီး အပြန်အလှန် အားဖြည့်နိုင်သည်။","OPPOSITION":"{left} နှင့် {right} သည် မတူသောဘက်သို့ ဆွဲနိုင်သည်။ နှစ်ဖက်စလုံးကို အချိန်ပေးခြင်းက မျှတစေသည်။","TRINE":"{left} နှင့် {right} သည် သဘာဝကျကျ အပြန်အလှန် ကူညီနိုင်သည်။","SQUARE":"{left} နှင့် {right} သည် ပြိုင်နေတတ်သည်။ မည်သည့်အရာကို ဦးစားပေးမည်ကို ဆုံးဖြတ်ခြင်းက အထောက်အကူပြုသည်။","SEXTILE":"အခွင့်အရေးကို အသုံးချပါက {left} နှင့် {right} ကို တွဲဖက်လုပ်ဆောင်နိုင်သည်။"}
+  },
+  "km": {
+    "sun": "ព្រះអាទិត្យស្ថិតក្នុងរាសី{sign}។ ពេលសម្រេចថាអ្វីសំខាន់ អ្នកច្រើនតែ{style}។",
+    "moon": "ព្រះចន្ទស្ថិតក្នុងរាសី{sign}។ ពេលមានអារម្មណ៍ខ្លាំង អ្នកអាច{style}មុនគេ។",
+    "rising": "នៅកន្លែងមិនស្គាល់ អ្នកច្រើនតែ{style}។ នេះអាចជាអ្វីដែលអ្នកដទៃសម្គាល់មុនគេ។",
+    "cluster": "ភពជាច្រើនស្ថិតក្នុងរាសីតែមួយ។ ពេលជ្រើសរើសក្នុងរឿងផ្សេងៗ អ្នកអាចមានទម្លាប់{style}។",
+    "placement": "ក្នុងរឿង{theme} អ្នកអាចចូលចិត្ត{style}។",
+    "house": "ចំណុចនេះអាចលេចច្បាស់ក្នុង{area}។",
+    "styles": ["សាកធ្វើមុន រួចកែតម្រូវតាមលទ្ធផល", "ស្វែងរកចង្វាក់ដែលមានស្ថិរភាពមុនពេលប្តេជ្ញា", "សួរសំណួរហើយពិភាក្សាដើម្បីយល់ច្បាស់", "យកចិត្តទុកដាក់លើអារម្មណ៍អ្នកជិតស្និទ្ធ", "បង្ហាញគំនិតនិងអ្វីដែលមានតម្លៃសម្រាប់ខ្លួន", "ពិនិត្យលម្អិតហើយរកវិធីកែលម្អ", "ស្តាប់ភាគីទាំងពីរហើយរកចំណុចរួម", "សង្កេតឱ្យជ្រៅមុនដាក់ចិត្តទុកចិត្ត", "មើលឱ្យឆ្ងាយហើយស្វែងរកលទ្ធភាពថ្មី", "បែងចែកទំនួលខុសត្រូវហើយដើរទៅរកគោលដៅបន្តិចម្តងៗ", "គិតដោយឯករាជ្យហើយសាកវិធីផ្សេង", "ស្តាប់អារម្មណ៍ខាងក្នុងហើយគិតពីទស្សនៈអ្នកដទៃ"],
+    "themes": {"sun":"ការបង្ហាញខ្លួន","moon":"តម្រូវការផ្លូវចិត្ត","mercury":"ការប្រាស្រ័យទាក់ទង","venus":"សេចក្តីស្រឡាញ់","mars":"ការធ្វើសកម្មភាព","jupiter":"ការរីកចម្រើន","saturn":"ទំនួលខុសត្រូវ","uranus":"ការផ្លាស់ប្ដូរ","neptune":"ការស្រមើស្រមៃ","pluto":"ការប្រែប្រួលស៊ីជម្រៅ","north_node":"ទិសដៅថ្មី","south_node":"ទម្លាប់ចាស់","chiron":"ភាពងាយរងគ្រោះ","black_moon_lilith":"ឯករាជ្យភាព"},
+    "areas": ["ការជួបជាលើកដំបូង", "ហិរញ្ញវត្ថុនិងធនធានផ្ទាល់ខ្លួន", "ការរៀននិងការសន្ទនាប្រចាំថ្ងៃ", "ផ្ទះនិងគ្រួសារ", "ការច្នៃប្រឌិតនិងចំណូលចិត្ត", "ការងារនិងទម្លាប់ប្រចាំថ្ងៃ", "ភាពជាដៃគូ", "ធនធានរួមនិងទំនុកចិត្ត", "ការសិក្សានិងការរុករក", "អាជីពនិងតួនាទីសាធារណៈ", "មិត្តភាពនិងសកម្មភាពក្រុម", "ពេលនៅម្នាក់ឯងនិងពិចារណា"],
+    "aspects": {"CONJUNCTION":"{left} និង{right} ច្រើនកើតឡើងជាមួយគ្នា ហើយអាចជួយពង្រឹងគ្នា។","OPPOSITION":"{left} និង{right} អាចទាញទៅទិសផ្សេងគ្នា។ ការផ្តល់ពេលឱ្យទាំងពីរអាចជួយរកតុល្យភាព។","TRINE":"{left} និង{right} អាចគាំទ្រគ្នាដោយធម្មជាតិ។","SQUARE":"{left} និង{right} អាចប្រជែងគ្នា។ ការជ្រើសរើសអាទិភាពអាចជួយឱ្យអ្នកឈានទៅមុខ។","SEXTILE":"{left} និង{right} អាចសម្របគ្នាបានល្អ ពេលអ្នកឃើញឱកាសភ្ជាប់វាទាំងពីរ។"}
+  },
+  "lo": {
+    "sun": "ດວງອາທິດຢູ່ໃນລາສີ{sign}. ເມື່ອຕັດສິນໃຈເລື່ອງສຳຄັນ ທ່ານມັກຈະ{style}.",
+    "moon": "ດວງຈັນຢູ່ໃນລາສີ{sign}. ເມື່ອມີອາລົມແຮງ ທ່ານອາດຈະ{style}ກ່ອນ.",
+    "rising": "ໃນບ່ອນທີ່ບໍ່ຄຸ້ນເຄີຍ ທ່ານມັກຈະ{style}. ນີ້ອາດເປັນສິ່ງທີ່ຄົນອື່ນເຫັນກ່ອນ.",
+    "cluster": "ດາວຫຼາຍດວງຢູ່ໃນລາສີດຽວກັນ. ໃນການເລືອກເລື່ອງຕ່າງໆ ທ່ານອາດຈະ{style}ຢູ່ເລື້ອຍໆ.",
+    "placement": "ໃນເລື່ອງ{theme} ທ່ານມັກຈະ{style}.",
+    "house": "ລັກສະນະນີ້ອາດເຫັນຊັດໃນເລື່ອງ{area}.",
+    "styles": ["ລອງລົງມືກ່ອນແລ້ວຄ່ອຍປັບ", "ຫາຈັງຫວະທີ່ໝັ້ນຄົງກ່ອນຕົກລົງ", "ຖາມແລະລົມກັນໃຫ້ເຂົ້າໃຈ", "ໃສ່ໃຈຄວາມຮູ້ສຶກແລະເບິ່ງແຍງຄົນໃກ້ຊິດ", "ສະແດງຄວາມຄິດແລະສິ່ງທີ່ຕົນເຫັນວ່າສຳຄັນ", "ກວດລາຍລະອຽດແລະຊອກຫາຈຸດປັບປຸງ", "ຟັງທັງສອງຝ່າຍແລະຫາຈຸດຮ່ວມ", "ສັງເກດໃຫ້ເລິກກ່ອນໄວ້ໃຈ", "ເບິ່ງໄກແລະລອງສິ່ງໃໝ່", "ແບ່ງໜ້າທີ່ໃຫ້ຊັດແລະກ້າວໄປເທື່ອລະຂັ້ນ", "ຄິດດ້ວຍຕົນເອງແລະລອງວິທີອື່ນ", "ຟັງສັນຊາດຕະຍານແລະເບິ່ງຈາກມຸມຂອງຄົນອື່ນ"],
+    "themes": {"sun":"ການສະແດງຕົວຕົນ","moon":"ຄວາມຕ້ອງການທາງອາລົມ","mercury":"ການສື່ສານ","venus":"ຄວາມຮັກ","mars":"ການລົງມື","jupiter":"ການເຕີບໂຕ","saturn":"ຄວາມຮັບຜິດຊອບ","uranus":"ການປ່ຽນແປງ","neptune":"ຈິນຕະນາການ","pluto":"ການປ່ຽນແປງຢ່າງເລິກເຊິ່ງ","north_node":"ທິດທາງໃໝ່","south_node":"ຄວາມເຄີຍຊິນ","chiron":"ຄວາມອ່ອນໄຫວ","black_moon_lilith":"ຄວາມເປັນເອກະລາດ"},
+    "areas": ["ການເລີ່ມຕົ້ນ", "ເງິນແລະຊັບສິນສ່ວນຕົວ", "ການຮຽນແລະການສົນທະນາ", "ເຮືອນແລະຄອບຄົວ", "ຄວາມຄິດສ້າງສັນແລະງານອະດິເລກ", "ວຽກແລະກິດຈະວັດ", "ການຮ່ວມມື", "ຊັບສິນຮ່ວມແລະຄວາມໄວ້ໃຈ", "ການສຶກສາແລະການສຳຫຼວດ", "ອາຊີບແລະໜ້າທີ່ຕໍ່ສັງຄົມ", "ໝູ່ເພື່ອນແລະກິດຈະກຳກຸ່ມ", "ການຢູ່ຄົນດຽວແລະການທົບທວນ"],
+    "aspects": {"CONJUNCTION":"{left} ແລະ {right} ມັກປາກົດພ້ອມກັນ ແລະອາດເສີມກັນໄດ້.","OPPOSITION":"{left} ແລະ {right} ອາດດຶງໄປຄົນລະທາງ. ການໃຫ້ເວລາທັງສອງດ້ານຊ່ວຍຫາຄວາມສົມດຸນ.","TRINE":"{left} ແລະ {right} ອາດເກື້ອກູນກັນຢ່າງເປັນທຳມະຊາດ.","SQUARE":"{left} ແລະ {right} ອາດຂັດແຍ້ງກັນ. ການເລືອກວ່າຈະເຮັດຫຍັງກ່ອນຊ່ວຍໃຫ້ໄປຕໍ່ໄດ້.","SEXTILE":"{left} ແລະ {right} ອາດເຂົ້າກັນໄດ້ດີເມື່ອທ່ານເຫັນໂອກາດແລະລົງມື."}
+  }
+}

@@ -1,0 +1,56 @@
+@layer theme, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@source "./generation-shell.tsx";
+@source "./birth-form.tsx";
+@source "./report-route.tsx";
+@source "./ReportReading.tsx";
+@source "./ReportClaim.tsx";
+
+.fate-information-page{box-sizing:border-box;min-height:100dvh;max-width:680px;margin:auto;padding:clamp(32px,8vw,72px) 24px;color:#f8edda;background:#120b20}.fate-information-page h1{margin:28px 0;font-size:clamp(28px,6vw,42px);color:#f4d18c}.fate-information-page p{margin:0 0 18px;line-height:1.8;color:#dfd3e5}.fate-information-page a{display:inline-flex;margin-top:18px;padding:12px 22px;border:1px solid #d9ad65;border-radius:999px;color:#f4d18c;text-decoration:none}
+#fate-birth .birth-header{position:relative;z-index:30}
+
+#fate-generation-status {
+  align-items:start;
+  overflow:auto;
+  padding:max(38px,calc(env(safe-area-inset-top) + 28px)) 18px max(28px,env(safe-area-inset-bottom));
+  background:radial-gradient(circle at 48% 18%,#37204e 0,#1b102d 46%,#0b0714 100%);
+  color:#f8e7c6;
+  text-align:start;
+}
+
+.fate-generation-panel { box-sizing:border-box; width:min(100%,560px); }
+.fate-generation-status-brand { color:#e9bd70; font:700 22px/1.2 Georgia,serif; letter-spacing:.18em; }
+#fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) h1 { margin:28px 0 26px; color:#ffe8b8; font:700 clamp(28px,7vw,40px)/1.22 system-ui,sans-serif; text-align:start; }
+.fate-generation-details,.fate-generation-progress-card {
+  box-sizing:border-box; border:1px solid #8f7157; border-radius:20px;
+  background:linear-gradient(135deg,#2e193cdd,#1a102bdd); box-shadow:0 18px 50px #08040d25;
+}
+.fate-generation-details { min-height:190px; padding:22px 20px; }
+.fate-generation-details h2 { margin:0; color:#f1c77f; font:700 20px/1.35 system-ui,sans-serif; }
+.fate-generation-details p { display:flex; gap:18px; align-items:center; margin:46px 0 0; color:#d8c4dc; }
+.fate-generation-details p strong { color:#fff2dc; font-weight:600; }
+.fate-generation-progress-card { margin-top:18px; padding:18px 20px 24px; }
+.fate-generation-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:0; padding:0 0 18px; border-bottom:1px solid #6a526d88; list-style:none; }
+.fate-generation-steps li { display:flex; gap:7px; align-items:center; color:#cdbfd1; font:14px/1.3 system-ui,sans-serif; white-space:nowrap; }
+.fate-generation-steps li span { display:grid; flex:none; width:25px; height:25px; place-items:center; border-radius:50%; background:#160b26; color:#f1c578; font-weight:700; }
+.fate-generation-steps li[data-complete] { color:#f1dfc8; }
+#fate-generation-status .fate-generation-progress-card>p { margin:18px 0 22px; max-width:none; color:#f8e9d6; font:600 16px/1.55 system-ui,sans-serif; text-align:start; }
+.fate-generation-meter-row { display:flex; align-items:center; gap:13px; }
+.fate-generation-meter { flex:1; height:6px; border-radius:999px; background:#5c405b; }
+.fate-generation-meter>span { position:relative; display:block; min-width:0; max-width:100%; height:100%; border-radius:inherit; background:linear-gradient(90deg,#b37542,#ffd47c); transition:width .18s linear; }
+.fate-generation-meter i { position:absolute; right:-12px; top:50%; color:#ffe397; font:normal 26px/1 Georgia,serif; filter:drop-shadow(0 0 8px #f8c66c); transform:translateY(-50%); }
+.fate-generation-meter-row>strong { min-width:44px; color:#ffe2a0; font:700 18px/1 system-ui,sans-serif; text-align:end; }
+
+@media (max-width:420px) {
+  #fate-generation-status { padding-inline:14px; }
+  #fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) h1 { margin-block:24px 22px; font-size:clamp(25px,7vw,32px); }
+  .fate-generation-details { min-height:172px; }
+  .fate-generation-details,.fate-generation-progress-card { border-radius:17px; }
+  .fate-generation-steps li { gap:5px; font-size:12px; }
+  .fate-generation-steps li span { width:23px; height:23px; }
+}
+
+@media (prefers-reduced-motion:reduce) {
+  .fate-generation-meter>span { transition-duration:.4s; }
+}
