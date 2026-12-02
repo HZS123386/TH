@@ -64,7 +64,7 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 .birth-hint,.birth-consent { text-align:center; margin:6px 0 14px; }
 #birth-form label { display:flex; align-items:center; justify-content:space-between; margin:12px 0 5px; font-size:13px; }
 #birth-form label small,.birth-check { color:#d0bdd7; }
-#birth-form input:not([type=checkbox]),#birth-form select,.birth-picker-trigger {
+#birth-form input:not([type=checkbox]),.birth-picker-trigger {
   display:block; width:100%; min-width:0; height:46px; padding:8px 10px; border:1px solid #746179;
   border-radius:9px; background:#171023; color:#fff6e8; font:inherit; }
 #birth-form :disabled { opacity:.55; }

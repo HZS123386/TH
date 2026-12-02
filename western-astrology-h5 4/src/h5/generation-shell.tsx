@@ -1,19 +1,12 @@
-import {Suspense,lazy,useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useState} from 'react';
+import type {LifeReport} from '../lib/lifeReport';
 import {createRoot} from 'react-dom/client';
 import './generation-shell.css';
-import BirthForm from './birth-form';
+import BirthForm, {saveSubmission} from './birth-form';
 
-type Profile = {birth_date?:string};
-type GenerationState = {
-  title:string;
-  message:string;
-  percent:number;
-  target:number;
-  reportId?:string;
-  profile?:Profile;
-  phase?:'queued'|'generating'|'ready';
-};
-type GenerationEvent = CustomEvent<Partial<GenerationState>>;
+type Profile = {birth_date?:string; language?:string};
+type ReportEntry = {id:string; accepted?:LifeReport; navigate?:()=>void};
+type ReportView = typeof import('./report-route').default;
 type ShellLabels = {
   title:string;
   basics:string;
@@ -21,12 +14,15 @@ type ShellLabels = {
   reading:string;
   complete:string;
   preparing:string;
+  calculating?:string;
+  writing?:string;
+  validating?:string;
   birthDate:string;
 };
 
 declare global {
   interface Window {
-    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>;[key:string]:unknown}>;
+    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>;generation?:Record<string,string>;[key:string]:unknown}>;
     fateH5?:{
       ownerKey?:()=>string;
       metaBrowser?:string;
@@ -41,7 +37,7 @@ declare global {
     };
     fateBoot?:{fail?:(reason?:string)=>void;ready?:()=>void};
     fateWarmReactReport?:()=>Promise<unknown>;
-    fateOpenReactReport?:(reportId:string)=>boolean;
+    fateOpenReactReport?:(id:string,accepted?:LifeReport,navigate?:()=>void)=>boolean;
   }
 }
 
@@ -57,35 +53,8 @@ const defaults:Record<string,ShellLabels> = {
   id:{title:'Membaca bagan kelahiran Anda',basics:'Informasi dasar',placements:'Planet dan rumah',reading:'Pembacaan',complete:'Pembacaan Anda sudah siap',preparing:'Bagan sudah siap. Menyiapkan pembacaan pertama',birthDate:'Tanggal lahir'}
 };
 
-const language = document.documentElement.lang || 'th';
-const labels:ShellLabels = {...(defaults[language] || defaults.th),...window.fateBirthCopies?.[language]?.shell};
-const ReportRoute = lazy(() => import('./report-route'));
-window.fateWarmReactReport = () => import('./report-route');
-
-function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
-  const [reportId,setReportId] = useState(reportIdFromLocation());
-  const information = /\/(privacy|support)\.html$/u.exec(location.pathname)?.[1] as 'privacy'|'support'|undefined;
-  useEffect(() => {
-    if (!reportId) return;
-    const birth = document.getElementById('fate-birth');
-    if (birth) birth.hidden = true;
-    document.documentElement.removeAttribute('data-birth-visible');
-  },[reportId]);
-  useEffect(() => {
-    const open = (event:Event) => {
-      const id = (event as CustomEvent<{reportId?:string}>).detail?.reportId;
-      if (!id || !/^[A-Za-z0-9_-]{8,128}$/u.test(id)) return;
-      host.hidden = false;
-      setReportId(id);
-    };
-    window.addEventListener('fate-react-report-open',open);
-    return () => window.removeEventListener('fate-react-report-open',open);
-  },[host]);
-  return information ? <InformationPage kind={information}/>
-    : reportId
-    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute key={reportId} reportId={reportId}/></Suspense>
-    : <GenerationShell initial={initial}/>;
-}
+const loadReportView = () => import('./report-route');
+window.fateWarmReactReport = loadReportView;
 
 function InformationPage({kind}:{kind:'privacy'|'support'}) {
   const language=document.documentElement.lang;
@@ -101,129 +70,132 @@ function InformationPage({kind}:{kind:'privacy'|'support'}) {
   return <main className="fate-information-page"><div className="fate-generation-status-brand">✦ FATE</div><h1>{title}</h1>{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}<a href="./">{copy.back}</a></main>;
 }
 
-window.fateOpenReactReport = reportId => {
-  if (!/^[A-Za-z0-9_-]{8,128}$/u.test(reportId)) return false;
-  if (window.fateBoot) (window.fateBoot as typeof window.fateBoot & {openingReportId?:string}).openingReportId = reportId;
-  window.dispatchEvent(new CustomEvent('fate-react-report-open',{detail:{reportId}}));
-  return true;
-};
-
 function reportIdFromLocation() {
   if (!/\/report\.html$/u.test(location.pathname)) return undefined;
   const value = new URLSearchParams(location.search).get('id') || '';
   return /^[A-Za-z0-9_-]{8,128}$/u.test(value) ? value : undefined;
 }
 
-function currentState(host:HTMLElement):GenerationState {
-  const text = (id:string) => host.querySelector<HTMLElement>('#' + id)?.textContent?.trim() || '';
-  return {
-    title:labels.title || text('fate-generation-status-title'),
-    message:labels.preparing || text('fate-generation-status-message'),
-    percent:0,
-    target:0,
-    reportId:reportIdFromLocation()
-  };
-}
-
-function clamp(value:unknown) {
-  const number = Number(value);
-  return Number.isFinite(number) ? Math.max(0,Math.min(100,Math.round(number))) : 0;
-}
-
-function GenerationShell({initial}:{initial:GenerationState}) {
-  const [content,setContent] = useState(initial);
-  const [appReady,setAppReady] = useState(false);
-  const readyAt = useRef(0);
-  const reportId = content.reportId || reportIdFromLocation();
-  const steps = useMemo(() => [labels.basics,labels.placements,labels.reading],[]);
+function GenerationShell({host}:{host:HTMLElement}) {
+  const [entry,setEntry] = useState<ReportEntry|undefined>(() => {
+    const id = reportIdFromLocation();
+    return id ? {id} : undefined;
+  });
+  const [profile,setProfile] = useState<Profile>();
+  const [report,setReport] = useState<LifeReport|null>(null);
+  const [ReportPage,setReportPage] = useState<ReportView>();
+  const [chunkFailed,setChunkFailed] = useState(false);
+  const [readFailed,setReadFailed] = useState(false);
+  const [percent,setPercent] = useState(0);
+  const [revealed,setRevealed] = useState(false);
+  const language = profile?.language || document.documentElement.lang || 'th';
+  const copy = window.fateBirthCopies?.[language];
+  const labels = {...(defaults[language] || defaults.th),...copy?.shell};
+  const ready = report?.preview_state === 'ready';
+  const terminal = !!report && ['limited','unavailable','unconfigured'].includes(report.preview_state);
 
   useEffect(() => {
-    const update = (event:Event) => {
-      const detail = (event as GenerationEvent).detail || {};
-      setContent(previous => ({...previous,...detail,
-        percent:detail.percent == null ? previous.percent : clamp(detail.percent),
-        target:detail.target == null ? previous.target : clamp(detail.target)
-      }));
+    const start = (event:Event) => {
+      setProfile((event as CustomEvent<{profile?:Profile}>).detail?.profile);
+      setPercent(0);
     };
-    const ready = () => setAppReady(true);
-    window.addEventListener('fate-generation-state',update);
-    window.addEventListener('fate-app-ready',ready,{once:true});
+    window.fateOpenReactReport = (id,accepted,navigate) => {
+      if (!/^[A-Za-z0-9_-]{8,128}$/u.test(id)) return false;
+      if (window.fateBoot) (window.fateBoot as {openingReportId?:string}).openingReportId = id;
+      host.hidden = false;
+      const snapshot = accepted?.id === id && accepted.input?.profile ? accepted : undefined;
+      setReport(snapshot || null);
+      setEntry({id,accepted:snapshot,navigate});
+      return true;
+    };
+    window.addEventListener('fate-generation-state',start);
     return () => {
-      window.removeEventListener('fate-generation-state',update);
-      window.removeEventListener('fate-app-ready',ready);
+      delete window.fateOpenReactReport;
+      window.removeEventListener('fate-generation-state',start);
     };
-  },[]);
+  },[host]);
 
   useEffect(() => {
-    if (appReady || content.percent >= content.target) return;
-    const timer = window.setInterval(() => setContent(previous => {
-      if (previous.percent >= previous.target) return previous;
-      const distance = previous.target - previous.percent;
-      return {...previous,percent:Math.min(previous.target,previous.percent + (distance > 24 ? 2 : 1))};
-    }),90);
-    return () => window.clearInterval(timer);
-  },[appReady,content.percent,content.target]);
+    if (!entry) return;
+    const birth = document.getElementById('fate-birth');
+    if (birth) birth.hidden = true;
+    document.documentElement.removeAttribute('data-birth-visible');
+    let active = true;
+    loadReportView().then(module => {
+      if (active) setReportPage(() => module.default);
+    }).catch(() => { if (active) setChunkFailed(true); });
+    return () => { active = false; };
+  },[entry]);
 
   useEffect(() => {
-    if (!reportId || appReady) return;
-    let stopped = false;
-    let finished = false;
+    if (!entry) return;
+    const needsRead = (value:LifeReport) => {
+      if (['limited','unavailable','unconfigured'].includes(value.preview_state)) return false;
+      return value.preview_state !== 'ready' || value.natal?.refining === true
+        || value.access === 'full' && ['pending','queued','generating'].includes(value.full_state);
+    };
+    if (entry.accepted && !needsRead(entry.accepted)) return;
+    const controller = new AbortController();
+    const path = '/api/life-reports/' + encodeURIComponent(entry.id);
     let timer = 0;
+    let failures = 0;
     const poll = async () => {
       try {
         const owner = window.fateH5?.ownerKey?.() || '';
-        const response = await fetch('/api/life-reports/' + encodeURIComponent(reportId),{
-          headers:{'Accept-Language':language,...(owner ? {'X-Report-Key':owner} : {})},
-          cache:'no-store'
-        });
+        const response = await fetch(path,{signal:controller.signal,cache:'no-store',
+          headers:{'Accept-Language':language,...(owner ? {'X-Report-Key':owner} : {})}});
         if (!response.ok) throw Error(String(response.status));
-        const report = await response.json();
-        if (stopped) return;
-        const state = report.preview_state === 'ready' ? 'ready' : report.preview_state === 'queued' ? 'queued' : 'generating';
-        const reported = clamp(report.preview_generation_progress?.percent);
-        const fallback = state === 'ready' ? 100 : state === 'queued' ? 5 : 12;
-        const target = Math.max(reported,fallback);
-        if (state === 'ready') {
-          finished = true;
-          if (!readyAt.current) readyAt.current = Date.now();
-        }
-        setContent(previous => ({
-          ...previous,
-          reportId,
-          profile:report.input?.profile || previous.profile,
-          phase:state,
-          target:Math.max(previous.target,target),
-          message:state === 'ready' ? labels.complete : previous.message || labels.preparing
-        }));
-      } catch { /* Flutter keeps its own retry and error handling. */ }
-      if (!stopped && !finished) timer = window.setTimeout(poll,1200);
+        const next:LifeReport = await response.json();
+        if (next?.id !== entry.id || !next.input?.profile) throw Error('invalid_report');
+        if (controller.signal.aborted) return;
+        setReport(next);
+        setReadFailed(false);
+        failures = 0;
+        if (!needsRead(next)) return;
+      } catch {
+        if (controller.signal.aborted) return;
+        failures++;
+        if (failures >= 3) setReadFailed(true);
+        window.fateH5?.trackFailure?.(path,'react_report_read','GET');
+      }
+      timer = window.setTimeout(poll,failures ? Math.min(6000,1000 * 2 ** failures) : 2500);
     };
     void poll();
-    return () => { stopped = true; window.clearTimeout(timer); };
-  },[appReady,reportId]);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  },[entry,language]);
 
+  const written = Math.min(100,Math.max(0,Number(report?.preview_generation_progress?.percent) || 0));
+  const chartShare = 18;
+  const stage = report?.generation_queue?.state === 'generating' ? chartShare : report?.preview_state === 'generating' ? 10 : entry ? 7 : profile ? 4 : 0;
+  const target = ready ? 100 : written > 0 ? chartShare + Math.ceil(written * (99-chartShare)/100) : stage;
   useEffect(() => {
-    if (appReady || content.phase !== 'ready' || !readyAt.current || !window.fateH5?.metaBrowser) return;
-    const timer = window.setInterval(() => {
-      if (Date.now() - readyAt.current < 8000 || !document.documentElement.hasAttribute('data-opening-report')) return;
-      const key = 'fate-report-recovery:' + reportId;
-      try {
-        const previous = Number(sessionStorage.getItem(key) || 0);
-        if (Date.now() - previous < 120000) return;
-        sessionStorage.setItem(key,String(Date.now()));
-      } catch { return; }
-      location.reload();
-    },500);
-    return () => window.clearInterval(timer);
-  },[appReady,content.phase,reportId]);
+    if (percent >= target || terminal) return;
+    const step = ready ? Math.max(8,Math.ceil((target-percent)/3)) : Math.max(1,Math.ceil((target-percent)/12));
+    const timer = window.setTimeout(() => setPercent(Math.min(target,percent+step)),ready ? 40 : 100);
+    return () => window.clearTimeout(timer);
+  },[percent,target,ready,terminal]);
+  useEffect(() => {
+    if (!ready || percent !== 100 || !ReportPage) return;
+    const timer = window.setTimeout(() => setRevealed(true),200);
+    return () => window.clearTimeout(timer);
+  },[ready,percent,ReportPage]);
 
-  const completedSteps = content.phase === 'ready' ? 3 : content.target >= 66 ? 2 : content.target >= 24 ? 1 : 0;
+  if (revealed && ready && report && ReportPage) return <ReportPage report={report} onOpen={entry?.navigate}/>;
+  const steps = [labels.basics,labels.placements,labels.reading];
+  const completedSteps = percent === 100 ? 3 : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
+  const birthDate = report?.input.profile.birth_date || profile?.birth_date;
+  let status = labels.calculating || labels.preparing;
+  if (report?.generation_queue?.state === 'generating') status = labels.preparing;
+  if (written > 0) status = labels.writing || labels.preparing;
+  if (written >= 90) status = labels.validating || status;
+  if (ready) status = labels.complete;
+  const failure = terminal ? copy?.generation?.previewFailed : (chunkFailed || readFailed) && copy?.generation?.queryError;
   return <div className="fate-generation-panel mx-auto w-full max-w-[560px]">
     <div className="fate-generation-status-brand select-none" aria-hidden="true">✦ FATE</div>
-    <h1 id="fate-generation-status-title">{labels.title || content.title}</h1>
+    <h1 id="fate-generation-status-title">{labels.title}</h1>
     <section className="fate-generation-details" aria-label={labels.basics}>
       <h2>{labels.basics}</h2>
-      {content.profile?.birth_date && <p><span>{labels.birthDate}</span><strong>{content.profile.birth_date}</strong></p>}
+      {birthDate && <p><span>{labels.birthDate}</span><strong>{birthDate}</strong></p>}
     </section>
     <section className="fate-generation-progress-card">
       <ol className="fate-generation-steps">
@@ -231,28 +203,31 @@ function GenerationShell({initial}:{initial:GenerationState}) {
           <span>{index < completedSteps ? '✓' : index + 1}</span>{step}
         </li>)}
       </ol>
-      <p id="fate-generation-status-message">{content.phase === 'ready' ? labels.complete : content.message || labels.preparing}</p>
+      <p id="fate-generation-status-message" role="status">{status}</p>
       <div className="fate-generation-meter-row">
-        <div className="fate-generation-meter" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={content.percent}>
-          <span className="fate-shell-progress" style={{width:content.percent + '%'}}><i aria-hidden="true">✦</i></span>
+        <div className="fate-generation-meter" role="progressbar" aria-label={labels.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+          <span className="fate-shell-progress" style={{width:percent + '%'}}><i aria-hidden="true">✦</i></span>
         </div>
-        <strong data-testid="generation-percent">{content.percent}%</strong>
+        <strong data-testid="generation-percent">{percent}%</strong>
       </div>
     </section>
+    {failure && <div className="fate-react-report-error" role="alert">
+      <p>{failure}</p>
+      {terminal ? <a href={'./?lang='+encodeURIComponent(language)} onClick={() => saveSubmission(null)}>{copy?.generation?.back}</a>
+        : <button type="button" onClick={() => location.reload()}>{copy?.generation?.retry}</button>}
+    </div>}
   </div>;
 }
 
 const host = document.getElementById('fate-generation-status');
+const information = /\/(privacy|support)\.html$/u.exec(location.pathname)?.[1] as 'privacy'|'support'|undefined;
+const initialReport = reportIdFromLocation();
 if (host) {
-  const initial = currentState(host);
-  const reportId = reportIdFromLocation();
-  if (reportId) host.hidden = false;
-  createRoot(host).render(<H5Root host={host} initial={initial}/>);
+  if (initialReport || information) host.hidden = false;
+  createRoot(host).render(information ? <InformationPage kind={information}/> : <GenerationShell host={host}/>);
   document.documentElement.dataset.reactH5 = 'ready';
   performance.mark?.('fate-react-h5-ready');
 }
 
 const birthHost = document.getElementById('fate-birth');
-if (birthHost) {
-  createRoot(birthHost).render(<BirthForm/>);
-}
+if (birthHost && !initialReport && !information) createRoot(birthHost).render(<BirthForm/>);

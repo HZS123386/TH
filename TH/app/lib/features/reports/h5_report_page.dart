@@ -126,15 +126,18 @@ class _H5ReportPageState extends State<H5ReportPage>
     final relationshipReport =
         report['format'] == 'western-personal' && input['relationship'] is Map;
     final marriageReport = report['format'] == 'thai-marriage';
+    final natalReport = report['format'] == 'roxy-natal';
     final fullReading = full && fullState == 'ready';
     final relationshipReading = _object(
       personal[fullReading
           ? 'relationship_sections'
           : 'relationship_preview_sections'],
     );
-    final readingSections = marriageReport
+    final readingSections = marriageReport || natalReport
         ? _objects(
-            _object(report['marriage'])[fullReading ? 'full' : 'preview'],
+            _object(report[natalReport ? 'natal' : 'marriage'])[fullReading
+                ? 'full'
+                : 'preview'],
           )
         : [
             for (final section in _objects(report['catalog']))
@@ -189,7 +192,7 @@ class _H5ReportPageState extends State<H5ReportPage>
           const LinearProgressIndicator(),
           if (!full) ...[const SizedBox(height: 6), Text(s.reportPending)],
         ],
-        if (relationshipReport || marriageReport) ...[
+        if (relationshipReport || marriageReport || natalReport) ...[
           for (final section in readingSections)
             if (section['visible'] != false &&
                 _lines(section['paragraphs']).isNotEmpty)

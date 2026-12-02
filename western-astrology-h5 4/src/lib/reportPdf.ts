@@ -1,5 +1,5 @@
 import type { Content, ContentOrderedList, ContentStack, ContentText, TDocumentDefinitions } from "pdfmake/interfaces";
-import type { LifeLabels, LifeReport } from "./lifeReport";
+import { natalPreviewOpening, type LifeLabels, type LifeReport } from "./lifeReport";
 import { reportHtml, ui } from "./reading";
 import { reportContent, reportReference } from "./reportContent";
 import { additionalLocales, localeTag } from "./locales";
@@ -87,6 +87,7 @@ function reportNumber(report: LifeReport): string {
 }
 
 function sectionedPdfBirthDetails(report: LifeReport, labels: LifeLabels): string {
+  if (natalPreviewOpening(report)) return "";
   if (report.format !== "roxy-natal" &&
       (report.format !== "thai-marriage" || report.access !== "full" || report.full_state !== "ready")) return "";
   const { birth_date, birth_time, birthplace } = report.input.profile;

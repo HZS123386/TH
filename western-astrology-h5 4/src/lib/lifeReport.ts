@@ -67,7 +67,7 @@ export interface LifeReport {
   format?: "western-compact" | "western-personal" | "thai-marriage" | "roxy-natal" | "legacy";
   personal?: PersonalReading | null;
   marriage?: { preview: MarriageSection[] | null; full: MarriageSection[] | null };
-  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null };
+  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; source?: "gemini" | "swiss_local"; refining?: boolean };
   title: string;
   input: LifeInput;
   reference_period?: { start: string; end: string };
@@ -78,6 +78,7 @@ export interface LifeReport {
   time_accuracy?: { mode: "exact" | "estimated"; assumed_local_time: string | null };
   price: { amount: number; currency: string; display: string; mode: "direct" | "payso_test" | "sunlands_order_only" };
   preview_state: LifeState;
+  generation_queue?: { state: string; position?: number | null };
   full_state: LifeState;
   access: "preview" | "full";
   feedback: Feedback | null;
@@ -385,6 +386,11 @@ function validReadingSections(sections: ReadingSection[] | null | undefined, key
     section?.key === keys[index] && typeof section.title === "string" && !!section.title.trim()
     && Array.isArray(section.paragraphs) && section.paragraphs.length > 0
     && section.paragraphs.every(line => typeof line === "string" && !!line.trim()));
+}
+
+export function natalPreviewOpening(report: LifeReport) {
+  if (!['swiss-gemini-natal-2','swiss-gemini-natal-3'].includes(report.version) || report.access === 'full' && report.full_state === 'ready') return undefined;
+  return report.natal?.preview?.find(section => section.key === 'identity');
 }
 
 export function readingSections(report: LifeReport): ReadingSection[] {

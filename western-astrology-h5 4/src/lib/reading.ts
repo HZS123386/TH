@@ -1,5 +1,5 @@
 import informationCopy from "../content/jy.json";
-import { readingSections, type LifeLabels, type LifePoint, type LifeReport, type LifeSummary } from "./lifeReport";
+import { natalPreviewOpening, readingSections, type LifeLabels, type LifePoint, type LifeReport, type LifeSummary } from "./lifeReport";
 import { previewParagraphs, reportContent, reportReference } from "./reportContent";
 import originalCopy from "../content/thai-test.json" with { type: "json" };
 import { additionalCopy, additionalLocales, localeTag, type Language } from "./locales";
@@ -259,9 +259,11 @@ export function reportHtml(result: LifeReport, c: LifeLabels): string {
         + '<p class="takeaway">' + escape(paragraph.text) + '</p>' + (paragraph.evidence.length ? evidence(paragraph) : '') + '</section>').join('');
   }
   if (sectionedMode) {
-    preview = readingSections(result).map(({title, paragraphs}) =>
-      '<section><h2>' + escape(title) + '</h2>' +
-      paragraphs.map(paragraph => '<p>' + escape(paragraph) + '</p>').join('') + '</section>').join('');
+    const opening = natalPreviewOpening(result);
+    preview = readingSections(result).map(({key, title, paragraphs}) => {
+      const text = paragraphs.map(paragraph => '<p>' + escape(paragraph) + '</p>').join('');
+      return key === opening?.key ? text : '<section><h2>' + escape(title) + '</h2>' + text + '</section>';
+    }).join('');
   } else if (relationshipMode) {
     const answers = full ? result.personal?.relationship_sections : result.personal?.relationship_preview_sections;
     preview = result.catalog.map(({key, title}) => {

@@ -221,6 +221,33 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','refres
   });
 }
 
+test('refresh discards an older submission saved before consent was confirmed', async () => {
+  const page = await browser.newPage();
+  const reportRequests = [];
+  try {
+    await page.route('**/*', route => {
+      const address = new URL(route.request().url());
+      if (address.origin !== new URL(url).origin) return route.abort();
+      if (address.pathname.startsWith('/api/life-reports')) reportRequests.push(address.pathname);
+      if (address.pathname.startsWith('/api/')) return route.fulfill({json:{}});
+      return route.continue();
+    });
+    await page.goto(url + '?lang=zh');
+    await expect(page.locator('#birth-submit')).toBeVisible();
+    await page.evaluate(() => {
+      const key = 'fate-birth-submission';
+      const pending = {id:crypto.randomUUID(), owner:window.fateH5.ownerKey(), path:location.pathname + location.search};
+      sessionStorage.setItem(key,JSON.stringify(pending));
+      history.replaceState({...history.state,[key]:pending},'');
+    });
+    await page.reload();
+    await expect(page.locator('#birth-submit')).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => !sessionStorage.getItem('fate-birth-submission')
+      && !history.state?.['fate-birth-submission'])).toBe(true);
+    assert.deepEqual(reportRequests,[]);
+  } finally { await page.close(); }
+});
+
 test('a new visitor fills the native form with Flutter held, then submits exactly once to the existing report flow', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'no-preference'});
   let release, releasePost, releasePreview;
@@ -321,11 +348,11 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await city.click();
     await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
     await expect(page.locator('#birth-question, #birth-custom')).toHaveCount(0);
-    await expect(page.locator('#birth-focus')).toHaveValue('career');
-    await page.locator('#birth-focus').selectOption('wealth');
+    await expect(page.locator('#birth-focus, label[for="birth-focus"]')).toHaveCount(0);
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-message')).toHaveText(/\S/);
     assert.equal(generated,undefined);
+    assert.equal(await page.evaluate(() => sessionStorage.getItem('fate-birth-submission')),null);
     rejectConsent = false;
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-generation')).toHaveCount(0);
@@ -334,25 +361,28 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await page.locator('#birth-form').evaluate(form => form.requestSubmit());
     releasePost();
     await page.waitForFunction(id => sessionStorage.getItem('active-preview') === id,fixture.id);
-    await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await page.waitForFunction(id => window.fateBoot?.openingReportId === id,fixture.id);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(await page.evaluate(() => performance.getEntriesByName('fate-app-ready').length),0);
-    await expect(page.locator('.fate-generation-details')).toBeVisible();
-    assert.ok(reads.length > 0);
+    const generationPanel = page.locator('.fate-generation-panel');
+    await expect(generationPanel.locator('.fate-generation-steps li')).toHaveCount(3);
+    await expect(generationPanel).toContainText('1995-08-17');
+    await expect.poll(() => reads.length).toBeGreaterThan(0);
     assert.ok(reads.every(query => query === ''));
     release();
-    await expect(page).toHaveURL(/report\.html\?id=/,{timeout:60000});
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     assert.equal(generated.input.user_question,undefined);
     assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
-    assert.equal(generated.input.focus,'wealth');
+    assert.equal(generated.input.focus,'career');
     assert.equal(generated.input.profile.location_id,bangkok.id);
     assert.equal(generated.input.profile.birth_date,'1995-08-17');
     assert.equal(generated.input.profile.birth_time,'09:30');
     assert.equal(submittedVisit.source,'example');
     releasePreview();
+    await expect(page).toHaveURL(/report\.html\?id=/,{timeout:15000});
     await expect.poll(() => reads.length >= 2,{timeout:15000}).toBe(true);
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.equal(calls.filter(call => call === 'POST /api/life-reports').length,1);
@@ -401,7 +431,7 @@ test('Instagram Android generation does not create a planet animation', async ()
       return route.fulfill({json:{recorded:true}});
     });
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=th',{waitUntil:'domcontentloaded'});
-    await expect(page.locator('.fate-react-report-loading')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-generation-panel .fate-generation-steps')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src$="report-loading-web.mp4"]')).toHaveCount(0);
     await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
@@ -637,6 +667,7 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
         reads++;
         if (reads === 1) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'queued',preview_generation_progress:{percent:0,completed:0,total:4,phase:'preview',sections:[]}}});
         if (reads === 2) return route.fulfill({json:{...fixture,preview:null,chart:null,preview_state:'generating',preview_generation_progress:{percent:46,completed:2,total:4,phase:'preview',sections:[]}}});
+        if (reads === 3) return route.fulfill({json:{...fixture,preview:null,preview_state:'generating',preview_generation_progress:{percent:22}}});
         return route.fulfill({json:fixture});
       }
       return route.fulfill({json:{recorded:true}});
@@ -645,9 +676,21 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('.fate-generation-details')).toBeVisible();
     await expect(page.locator('.fate-generation-progress-card')).toBeVisible();
-    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow',/^(?:[1-9]|[1-9][0-9]|100)$/,{timeout:5000});
-    await expect(page.getByTestId('generation-percent')).toHaveText('100%',{timeout:15000});
-    assert.ok(reads >= 3);
+    const meter = page.getByRole('progressbar');
+    await expect(page.locator('.fate-generation-steps li')).toHaveCount(3);
+    await page.evaluate(() => {
+      const node = document.querySelector('[role="progressbar"]');
+      window.progressSamples = [];
+      new MutationObserver(() => window.progressSamples.push(Number(node.getAttribute('aria-valuenow'))))
+        .observe(node,{attributes:true,attributeFilter:['aria-valuenow']});
+    });
+    await expect(meter).toHaveAttribute('aria-valuenow',/^(?:[1-9]|[1-9][0-9])$/,{timeout:5000});
+    await expect.poll(() => page.evaluate(() => window.progressSamples.includes(100)),{timeout:15000}).toBe(true);
+    const samples = await page.evaluate(() => window.progressSamples);
+    assert.ok(samples.some(n => n > 10 && n < 46));
+    assert.deepEqual(samples,[...samples].sort((a,b) => a-b));
+    assert.equal(samples.at(-1),100);
+    assert.equal(reads,4);
     assert.equal(documents,1);
     releaseEngine();
     await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
@@ -662,13 +705,17 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
   }
 });
 
-for (const kind of ['natal-preview','marriage-preview','natal-full']) {
+for (const kind of ['natal-preview','marriage-preview','natal-full','natal-opening']) {
   test('saved React report layout: ' + kind, async () => {
     const page = await browser.newPage({viewport:{width:390,height:780},locale:'zh-CN'});
     try {
       const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
       const natal = kind.startsWith('natal'), full = kind.endsWith('full');
-      const preview = natal ? [
+      const opening = kind === 'natal-opening';
+      const preview = opening ? [
+        {key:'identity',title:'人格底色',paragraphs:['从这张星盘看，你是一个沉稳的人。结合你的出生资料，两种倾向在你的星盘里交织在一起。']},
+        ...['tensions','life_scene','timing'].map(key => ({key,title:key,paragraphs:['其余解读。下一句。']})),
+      ] : natal ? [
         {key:'chart_overview',title:'星盘概览',paragraphs:['第一段正文','第二段正文']},
         {key:'core_configurations',title:'核心配置解读',paragraphs:['配置名称\n配置解读']},
       ] : [
@@ -681,13 +728,23 @@ for (const kind of ['natal-preview','marriage-preview','natal-full']) {
         preview_state:'ready',full_state:full ? 'ready' : 'not_started',access:full ? 'full' : 'preview',
         [natal ? 'natal' : 'marriage']:{preview,full:complete}});
       report.input.report_kind = 'marriage';
+      if (opening) {
+        report.version = 'swiss-gemini-natal-3';
+        Object.assign(report.natal,{source:'swiss_local',refining:true,full:null});
+      }
+      let finishWriting = false;
+      const writtenIntro = '从这张星盘看，你习惯把想法付诸行动。结合你的出生资料，盘面呈现出先梳理再行动的节奏。';
       const requests = [];
       await page.route('**/*',async route => {
         const address = new URL(route.request().url());
         requests.push(address.pathname);
         if (address.hostname === 'line.me') return route.fulfill({contentType:'text/plain',body:'LINE'});
         if (address.origin !== new URL(url).origin) return route.abort();
-        if (address.pathname === '/api/life-reports/' + report.id) return route.fulfill({json:report});
+        if (address.pathname === '/api/life-reports/' + report.id) {
+          if (opening && finishWriting) return route.fulfill({json:{...report,natal:{...report.natal,source:'gemini',refining:false,
+            preview:[{...preview[0],paragraphs:[writtenIntro]},...preview.slice(1)]}}});
+          return route.fulfill({json:report});
+        }
         if (address.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
         return route.continue();
       });
@@ -703,7 +760,14 @@ for (const kind of ['natal-preview','marriage-preview','natal-full']) {
         return;
       }
       await expect(reading.getByText('已解锁的正文')).toHaveCount(0);
-      if (natal) {
+      if (opening) {
+        await expect(reading.locator('h1 + p')).toHaveText(preview[0].paragraphs[0]);
+        await expect(reading.getByText(preview[0].paragraphs[0],{exact:true})).toHaveCount(1);
+        await expect(reading.locator('h2')).toHaveText(['tensions','life_scene','timing']);
+        finishWriting = true;
+        await expect(reading.locator('h1 + p')).toHaveText(writtenIntro,{timeout:6500});
+        await expect(reading.locator('h2')).toHaveText(['tensions','life_scene','timing']);
+      } else if (natal) {
         await expect(reading).toContainText(report.input.profile.birth_date);
         await expect(reading.locator('.report-section p')).toHaveText(['第一段正文','第二段正文','配置名称\n配置解读']);
       } else {

@@ -1,5 +1,5 @@
 import type {LifePoint, LifeReport, LifeSummary} from '../lib/lifeReport';
-import {lifeLabels, readingSections} from '../lib/lifeReport';
+import {lifeLabels, natalPreviewOpening, readingSections} from '../lib/lifeReport';
 import {previewParagraphs, reportContent, reportPageCopy} from '../lib/reportContent';
 import {readingCopy} from '../lib/reading';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
@@ -146,14 +146,16 @@ export function ReportReading({report}:ReadingProps) {
     ? report.catalog.map(item => ({...item,paragraphs:answers?.[item.key as 'judgment'|'basis'] || []}))
     : sectioned ? readingSections(report) : [];
   const title = sectioned || complete ? report.title : personal ? copy.personal.freeTitle : copy.report.freeTitle;
-  const metadata = natal && !complete
+  const opening = natalPreviewOpening(report);
+  const metadata = natal && !complete && !opening
     ? [profile.birth_date,profile.birth_time,profile.birthplace].filter(Boolean).join(' · ')
     : complete && !personal ? profile.birthplace : !sectioned && !personal && !complete ? copy.report.freeHint : '';
   return <article className={'report-reading report-card' + (complete ? ' report-complete' : '')} aria-label={title}>
     <h1>{title}</h1>
+    {opening?.paragraphs.map((paragraph,i) => <p key={i}>{paragraph}</p>)}
     {metadata && <p className="report-meta">{metadata}</p>}
     {sectioned ? sections.map(section => {
-      if (!section.paragraphs.length || marriage && !complete && section.key === 'birth_details') return null;
+      if (!section.paragraphs.length || section.key === opening?.key || marriage && !complete && section.key === 'birth_details') return null;
       const titles = marriageCopy.zh.preview;
       const index = report.marriage?.preview?.findIndex(item => item.key === section.key) ?? -1;
       const useOldTitle = marriage && !complete && profile.language === 'zh' && titles.length === report.marriage?.preview?.length &&

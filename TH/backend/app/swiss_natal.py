@@ -8,7 +8,7 @@ import swisseph as swe
 from .astrology import ASPECT_ANGLES, MAJOR_PLANETS, NATAL_REPORT_FORMAT, SIGNS, natal_birthplace
 from .bazi import localize
 
-VERSION = "swiss-gemini-natal-1"
+VERSION = "swiss-gemini-natal-3"
 ENGINE = "Swiss Ephemeris"
 SOURCE = "https://www.astro.com/swisseph/"
 BODIES = dict(zip(MAJOR_PLANETS, (swe.SUN, swe.MOON, swe.MERCURY, swe.VENUS, swe.MARS,
