@@ -209,7 +209,7 @@ for (const scenario of ['refresh-after-accept','refresh-before-delivery','refres
       if (scenario !== 'refresh-with-accepted-history-receipt') {
         await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:30000});
       }
-      await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
+      await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
       assert.equal(jobs,1);
       assert.equal(posts.length,scenario === 'refresh-before-delivery' ? 2 : 1);
       assert.equal(new Set(posts).size,1);
@@ -356,7 +356,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     const accepted = calls.indexOf('POST /api/landing/consents');
     assert.ok(accepted >= 0 && accepted < calls.indexOf('POST /api/life-reports'));
     await expect(page.locator('#fate-birth')).toBeHidden();
-    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible();
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible();
     await expect.poll(() => [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action').length).toBe(4);
     const failures = [...visits.events.values()].filter(e => e.action === 'request_failed' && e.kind === 'action');
     assert.deepEqual(failures.map(e => [e.page,e.failure_path,e.failure_code]).sort(),[
@@ -509,8 +509,16 @@ test('iOS Safari shows generation immediately without loading planet media', asy
     await selectBirthValue(page,'date','1995-08-17');
     await selectBirthValue(page,'time','09:30');
     assert.equal(await page.evaluate(() => window.fateH5.reportExperienceStarting()),false);
-    await page.locator('#birth-city').click();
-    await page.getByRole('option',{name:bangkok.nameThai,exact:false}).click();
+    const city = page.locator('#birth-city');
+    const option = page.getByRole('option',{name:bangkok.nameThai,exact:false});
+    await city.click();
+    await expect(option).toBeVisible();
+    await page.locator('#birth-options-shield').tap({position:{x:4,y:14}});
+    await expect(city).toHaveAttribute('aria-expanded','false');
+    await expect(page.locator('#birth-form')).toBeVisible();
+    await city.tap();
+    await option.tap();
+    await expect(city).toHaveValue(bangkok.nameThai);
     await expect(page.locator('#birth-form')).toBeVisible();
     const immediate = await page.locator('#birth-submit').evaluate(button => {
       const started = performance.now();
@@ -639,7 +647,8 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     assert.ok(reads >= 3);
     assert.equal(documents,1);
     releaseEngine();
-    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
     await expect(page.locator('#fate-flutter')).toBeHidden();
     assert.equal(documents,1);
     assert.equal(flutterRuntimeRequests,0);
@@ -649,6 +658,64 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     await context.close();
   }
 });
+
+for (const kind of ['natal-preview','marriage-preview','natal-full']) {
+  test('saved React report layout: ' + kind, async () => {
+    const page = await browser.newPage({viewport:{width:390,height:780},locale:'zh-CN'});
+    try {
+      const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+      const natal = kind.startsWith('natal'), full = kind.endsWith('full');
+      const preview = natal ? [
+        {key:'chart_overview',title:'星盘概览',paragraphs:['第一段正文','第二段正文']},
+        {key:'core_configurations',title:'核心配置解读',paragraphs:['配置名称\n配置解读']},
+      ] : [
+        {key:'birth_details',title:'出生资料',paragraphs:['应隐藏的历史出生资料']},
+        {key:'relationship_style',title:'关系风格',paragraphs:['原报告的婚姻解读']},
+      ];
+      const complete = [...preview,{key:'planet_details',title:'行星与相位',paragraphs:['已解锁的正文']}];
+      Object.assign(report,{id:'saved-report-layout',format:natal ? 'roxy-natal' : 'thai-marriage',
+        title:natal ? '西洋占星 · 本命星盘' : '泰式占星 · 婚姻关系报告',claim_code:'90210',
+        preview_state:'ready',full_state:full ? 'ready' : 'not_started',access:full ? 'full' : 'preview',
+        [natal ? 'natal' : 'marriage']:{preview,full:complete}});
+      report.input.report_kind = 'marriage';
+      const requests = [];
+      await page.route('**/*',async route => {
+        const address = new URL(route.request().url());
+        requests.push(address.pathname);
+        if (address.hostname === 'line.me') return route.fulfill({contentType:'text/plain',body:'LINE'});
+        if (address.origin !== new URL(url).origin) return route.abort();
+        if (address.pathname === '/api/life-reports/' + report.id) return route.fulfill({json:report});
+        if (address.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
+        return route.continue();
+      });
+      await page.goto(url + 'report.html?id=' + report.id + '&lang=zh');
+      const reading = page.locator('article.report-reading');
+      await expect(reading.getByRole('heading',{name:report.title})).toBeVisible();
+      await expect(page.getByRole('link',{name:'返回首页'})).toHaveAttribute('href',url + '?lang=zh');
+      await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
+      assert.equal(requests.some(path => /main\.dart|canvaskit|skwasm/.test(path)),false);
+      if (full) {
+        await expect(reading.getByText('已解锁的正文')).toBeVisible();
+        await expect(page.locator('.report-line')).toHaveCount(0);
+        return;
+      }
+      await expect(reading.getByText('已解锁的正文')).toHaveCount(0);
+      if (natal) {
+        await expect(reading).toContainText(report.input.profile.birth_date);
+        await expect(reading.locator('.report-section p')).toHaveText(['第一段正文','第二段正文','配置名称\n配置解读']);
+      } else {
+        await expect(reading.getByText('应隐藏的历史出生资料')).toHaveCount(0);
+        await expect(reading.getByText('原报告的婚姻解读')).toBeVisible();
+      }
+      await expect(page.locator('.report-line-qr')).toHaveAttribute('src','assets/assets/images/line-contact-qr-515aa969.jpg');
+      await expect(page.locator('.report-claim-number')).toHaveText('90210');
+      await expect(page.locator('.report-badges li')).toHaveCount(6);
+      const link = page.getByRole('link',{name:'点击添加好友，马上获取。'});
+      await link.click();
+      await expect(page).toHaveURL('https://line.me/R/ti/p/TrGGcMWmuV');
+    } finally { await page.close(); }
+  });
+}
 
 test('desktop handoff renders generation without any legacy or planet animation', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
@@ -672,7 +739,7 @@ test('desktop handoff renders generation without any legacy or planet animation'
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    await expect(page.locator('.fate-react-report-page iframe')).toBeVisible({timeout:30000});
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
     await expect(page.locator('video[src*="report-loading"], img[src*="report-loading"], .fate-generation-lite')).toHaveCount(0);
     assert.deepEqual(errors,[]);
   } finally {

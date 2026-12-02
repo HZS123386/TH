@@ -11,8 +11,8 @@ html[data-birth-visible] #fate-startup, #fate-birth [hidden], #fate-birth[hidden
 html[data-opening-report] #fate-generation-status[hidden] { display:grid !important; }
 .fate-generation-status-card,.fate-generation-panel { box-sizing:border-box; width:min(100%,560px); }
 .fate-generation-status-brand { color:#e4bc78; font:700 24px/1.2 Georgia,serif; letter-spacing:.18em; }
-#fate-generation-status h1 { margin:28px 0 26px; color:#ffedcc; font:700 clamp(26px,7vw,38px)/1.25 system-ui,sans-serif; }
-#fate-generation-status p { margin:0 auto; max-width:440px; color:#d7c8de; font:14px/1.7 system-ui,sans-serif; }
+#fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) h1 { margin:28px 0 26px; color:#ffedcc; font:700 clamp(26px,7vw,38px)/1.25 system-ui,sans-serif; }
+#fate-generation-status :where(.fate-generation-status-card,.fate-generation-panel) p { margin:0 auto; max-width:440px; color:#d7c8de; font:14px/1.7 system-ui,sans-serif; }
 .fate-generation-static-details,.fate-generation-static-progress { box-sizing:border-box; border:1px solid #8f7157; border-radius:20px; background:#251533dd; }
 .fate-generation-static-details { min-height:190px; }
 .fate-generation-static-progress { min-height:150px; margin-top:18px; padding:22px 20px; }

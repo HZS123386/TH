@@ -12,6 +12,73 @@ import 'package:fate_h5/ui/jy_components.dart';
 import 'support.dart';
 
 void main() {
+  testWidgets('Roxy natal preview renders its overview and configurations', (
+    tester,
+  ) async {
+    final sections = [
+      {
+        'key': 'chart_overview',
+        'title': '星盘概览',
+        'paragraphs': ['太阳 · 摩羯座 / 上升星座 · 射手座'],
+      },
+      {
+        'key': 'core_configurations',
+        'title': '核心配置解读',
+        'paragraphs': ['• 太阳、水星、金星集中在摩羯座（第1宫）'],
+      },
+      {
+        'key': 'planet_details',
+        'title': '行星与相位',
+        'paragraphs': ['完整行星配置'],
+      },
+    ];
+    final data = marriageFixture()
+      ..remove('marriage')
+      ..addAll({
+        'format': 'roxy-natal',
+        'version': 'roxy-natal-1',
+        'title': '西洋占星 · 本命星盘',
+        'natal': {'preview': sections.take(2).toList(), 'full': sections},
+        'catalog': [
+          for (final section in sections)
+            {'key': section['key'], 'title': section['title'], 'ready': false},
+        ],
+        'progress': {'completed': 0, 'total': sections.length},
+      });
+    final browser = TestBrowser();
+    final controller = H5Controller(
+      translations(),
+      ReportRepository(
+        browser,
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode(data),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          ),
+        ),
+      ),
+      browser,
+      language: 'zh',
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      H5App(
+        controller: controller,
+        initialLocation: '/report.html?id=${data['id']}&lang=zh',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('西洋占星 · 本命星盘'), findsOneWidget);
+    expect(find.text('星盘概览'), findsOneWidget);
+    expect(find.text('核心配置解读'), findsOneWidget);
+    expect(find.text('完整行星配置'), findsNothing);
+    expect(
+      object(LifeReport.parse(data).exportPayload()['natal'])['full'],
+      isNull,
+    );
+  });
+
   test('free report can open checkout before paid timing is prepared', () {
     final data = personalFixture();
     data['outlook'] = {'state': 'not_started'};

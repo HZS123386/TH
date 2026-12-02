@@ -21,6 +21,8 @@ const westernKeys = ['natal', 'career', 'wealth', 'love', 'risk'];
 const personalKeys = [...westernKeys, 'plan'];
 const legacyPersonalKeys = ['talent', 'node-1', 'node-2', 'node-3'];
 const relationshipKeys = ['judgment', 'basis'];
+const natalPreviewKeys = ['chart_overview', 'core_configurations'];
+const natalKeys = [...natalPreviewKeys, 'planet_details'];
 const marriagePreviewKeys = [
   'birth_details',
   'relationship_style',
@@ -48,7 +50,7 @@ bool _validRelationshipSections(Json sections) =>
           paragraphs.every((paragraph) => text(paragraph).trim().isNotEmpty);
     });
 
-bool _validMarriageSections(dynamic value, List<String> keys) {
+bool _validReadingSections(dynamic value, List<String> keys) {
   final sections = objects(value);
   return sections.length == keys.length &&
       sections.asMap().entries.every((entry) {
@@ -237,12 +239,16 @@ class LifeReport {
   bool get career => input['career'] != null;
   bool get personalReport => json['format'] == 'western-personal';
   bool get relationshipReport => personalReport && input['relationship'] is Map;
+  bool get natalReport => json['format'] == 'roxy-natal';
   bool get marriageReport => json['format'] == 'thai-marriage';
   bool get marriageFullFailed =>
       marriageReport && json['full_state'] == 'unavailable';
-  bool get sectionedReport => marriageReport || relationshipReport;
+  bool get sectionedReport =>
+      natalReport || marriageReport || relationshipReport;
+  Json get natal => object(json['natal']);
   Json get marriage => object(json['marriage']);
-  bool get western => personalReport || json['format'] == 'western-compact';
+  bool get western =>
+      natalReport || personalReport || json['format'] == 'western-compact';
   Json get personal => object(json['personal']);
   Json get relationshipPreview => object(personal['relationship']);
   Json get relationshipPreviewSections =>
@@ -251,8 +257,10 @@ class LifeReport {
       (personal['free_lines'] as List? ?? []).map(text).toList();
   List<Json> get freeTraits => objects(personal['traits']);
   String get opportunityAction => text(personal['opportunity_action']);
-  bool get hasPreview => marriageReport
-      ? _validMarriageSections(marriage['preview'], marriagePreviewKeys)
+  bool get hasPreview => natalReport
+      ? _validReadingSections(natal['preview'], natalPreviewKeys)
+      : marriageReport
+      ? _validReadingSections(marriage['preview'], marriagePreviewKeys)
       : relationshipReport
       ? _validRelationshipSections(relationshipPreviewSections)
       : personalReport
@@ -265,6 +273,7 @@ class LifeReport {
       full ? object(personal['relationship_sections']) : {};
   List<Json> readingSections({bool complete = false, Copy? copy}) {
     final showFull = complete && ready;
+    if (natalReport) return objects(natal[showFull ? 'full' : 'preview']);
     if (marriageReport) {
       final sections = objects(marriage[showFull ? 'full' : 'preview']);
       // A saved preview can carry headings from an older server release.
@@ -317,6 +326,8 @@ class LifeReport {
   bool get estimated => object(json['time_accuracy'])['mode'] == 'estimated';
   List<String> get progressKeys => career
       ? ['work']
+      : natalReport
+      ? natalKeys
       : marriageReport
       ? marriageKeys
       : relationshipReport
@@ -337,6 +348,7 @@ class LifeReport {
     final price = object(row['price']);
     final isPersonal = row['format'] == 'western-personal';
     final isRelationship = isPersonal && input['relationship'] is Map;
+    final isNatal = row['format'] == 'roxy-natal';
     final isMarriage = row['format'] == 'thai-marriage';
     final personalCatalog = isRelationship
         ? relationshipKeys
@@ -345,6 +357,8 @@ class LifeReport {
         : personalKeys;
     final expectedCount = input['career'] != null
         ? 1
+        : isNatal
+        ? natalKeys.length
         : isMarriage
         ? marriageKeys.length
         : isPersonal
@@ -388,7 +402,8 @@ class LifeReport {
             catalog.any((c) => !personalCatalog.contains(c['key'])))) {
       throw const FormatException('invalid_catalog');
     }
-    if (!isPersonal &&
+    if (!isNatal &&
+        !isPersonal &&
         row['format'] != 'western-compact' &&
         input['report_kind'] == 'fortune' &&
         input['career'] == null &&
@@ -403,6 +418,21 @@ class LifeReport {
       throw const FormatException('invalid_preview');
     }
     final report = LifeReport._(row);
+    if (isNatal &&
+        (!['marriage', 'fortune'].contains(input['report_kind']) ||
+            input['career'] != null ||
+            !catalog.asMap().entries.every(
+              (entry) => entry.value['key'] == natalKeys[entry.key],
+            ) ||
+            row['preview'] != null ||
+            (row['chapters'] as List).isNotEmpty ||
+            row['plan'] != null ||
+            row['preview_state'] == 'ready' && !report.hasPreview ||
+            report.full &&
+                row['full_state'] == 'ready' &&
+                !_validReadingSections(report.natal['full'], natalKeys))) {
+      throw const FormatException('invalid_natal_report');
+    }
     if (isMarriage &&
         (input['report_kind'] != 'marriage' ||
             !catalog.asMap().entries.every(
@@ -414,7 +444,7 @@ class LifeReport {
             row['preview_state'] == 'ready' && !report.hasPreview ||
             report.full &&
                 row['full_state'] == 'ready' &&
-                !_validMarriageSections(
+                !_validReadingSections(
                   report.marriage['full'],
                   marriageKeys,
                 ))) {
@@ -627,6 +657,7 @@ class LifeReport {
     if (!ready) 'access': 'preview',
     if (!ready) 'chapters': <Json>[],
     if (!ready) 'plan': null,
+    if (natalReport && !ready) 'natal': {...natal, 'full': null},
     if (marriageReport && !ready) 'marriage': {...marriage, 'full': null},
     if (personalReport && !ready)
       'personal': {

@@ -49,6 +49,14 @@ export function indexedLocation(identifier, country) {
   return region ? provincePlace(region) : null;
 }
 
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { country, identifier, birthplace } = JSON.parse(readFileSync(0, 'utf8'));
+  const place = identifier
+    ? indexedLocation(identifier, country)
+    : recognizeBirthplace(birthplace, country).resolved;
+  process.stdout.write(JSON.stringify(place));
+}
+
 export function recognizeBirthplace(input, selectedCountry) {
   let query = normalized(input);
   let country = countries[selectedCountry] ? selectedCountry : null;

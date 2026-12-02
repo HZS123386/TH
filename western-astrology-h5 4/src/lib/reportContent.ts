@@ -1,10 +1,14 @@
 import type { LifeLabels, LifePoint, LifeReport, LifeSummary, ReportTopic } from "./lifeReport";
-import { hasLifePreview, marriageSections, personalTopicKeys, legacyPersonalTopicKeys } from "./lifeReport";
+import { hasLifePreview, readingSections, personalTopicKeys, legacyPersonalTopicKeys } from "./lifeReport";
 import { fortuneTopics, fortuneTopicTitle, type FortuneTopicKey } from "./fortuneTopics";
 import originalJyCopy from "../content/jy.json";
 import { additionalCopy, additionalLocales } from "./locales";
 
 const jyCopy = { ...originalJyCopy, jy: { ...originalJyCopy.jy, ...additionalCopy("jy") } };
+
+export function reportPageCopy(language: LifeReport["input"]["profile"]["language"]) {
+  return jyCopy.jy[language];
+}
 
 export type ReportSectionKey = "basics" | "summary" | "traits" | "environment" | "influence" | "work" | "money" | "relationships" | "recent" | "advice" | ReportTopic;
 export interface ReportEntry { point: LifePoint; id?: string }
@@ -108,9 +112,9 @@ export function previewParagraphs(report: LifeReport): PreviewParagraph[] {
 export function reportContent(report: LifeReport): ReportSection[] {
   const language = report.input.profile.language;
   const labels = copy[language];
-  if (report.format === "thai-marriage") {
+  if (report.format === "thai-marriage" || report.format === "roxy-natal") {
     const paid = report.access === "full" && report.full_state === "ready";
-    return marriageSections(report).map(({key, title}) => ({
+    return readingSections(report).map(({key, title}) => ({
       key, title, description: "", paid, ready: true, summaries: [], groups: [],
     }));
   }

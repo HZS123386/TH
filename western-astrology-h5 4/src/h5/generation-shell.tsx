@@ -83,7 +83,7 @@ function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
   },[host]);
   return information ? <InformationPage kind={information}/>
     : reportId
-    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute reportId={reportId}/></Suspense>
+    ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute key={reportId} reportId={reportId}/></Suspense>
     : <GenerationShell initial={initial}/>;
 }
 

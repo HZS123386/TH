@@ -20,7 +20,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
 from . import marriage_report, thai
-from .astrology import CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION, RoxyAstrology, western
+from .astrology import (
+    CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, NATAL_REPORT_COPY, NATAL_REPORT_FORMAT, NATAL_REPORT_KEYS,
+    NATAL_REPORT_VERSION, NATAL_TEXT_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION,
+    RoxyAstrology, natal_report, western,
+)
 from .bazi_reports import preview_review_deadline_context, report_progress_context, report_usage_context
 from .roxy import RoxyError
 from .landing_features import VisitInput, device_from_headers, record_submission, record_visit
@@ -28,7 +32,7 @@ from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHAN
 from .life_report_content import (
     CAREER_COPY, CAREER_VERSION, CHAPTERS, FORTUNE_CHAPTERS, FORTUNE_TOPICS, FORTUNE_VERSION,
     PERSONAL_LOVE_FIELDS, PERSONAL_WRITING_VERSION, QUESTIONS, RELATIONSHIP_COPY, RELATIONSHIP_KEYS,
-    RELATIONSHIP_WRITING_VERSION, TITLES, TRAIT_HOUSES, VERSION, WESTERN_WRITING_VERSION,
+    RELATIONSHIP_WRITING_VERSION, TITLES, TRAIT_HOUSES, VERSION,
     LifeWriter, career_report_content, preview_writing_progress, writing_progress,
 )
 from .schemas import Input, ProfileInput, ThaiReadingInput
@@ -384,21 +388,25 @@ class LifeReports:
             snapshot.pop("relationship")
         if body.career and body.career.focus is None:
             snapshot["career"].pop("focus")
-        is_marriage = body.report_kind == "marriage"
-        use_roxy = self.settings.life_astrology_provider == "roxy" and not body.career and not is_marriage
+        roxy_selected = self.settings.life_astrology_provider == "roxy"
+        is_natal = (roxy_selected and body.report_kind in ("marriage", "fortune")
+                    and not (body.career or body.career_question or body.relationship or body.user_question))
+        is_marriage = body.report_kind == "marriage" and not is_natal
+        use_roxy = roxy_selected and not body.career and not is_marriage
         marriage_date = datetime.now(ZoneInfo("Asia/Bangkok")).date().isoformat() if is_marriage else None
         if body.relationship and not use_roxy:
             raise HTTPException(503, "life_astrology_unavailable")
         # New writing settings create a fresh report; saved report IDs retain their original content.
         writing = RELATIONSHIP_WRITING_VERSION if body.relationship else PERSONAL_WRITING_VERSION
-        version = (marriage_report.PREVIEW_VERSION if is_marriage else f"{WESTERN_VERSION}:{writing}" if use_roxy
+        version = (NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
+                   else f"{WESTERN_VERSION}:{writing}" if use_roxy
                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
         identity = [version, snapshot]
         if is_marriage:
             identity.extend([thai.ENGINE_VERSION, marriage_date])
-        if use_roxy:
+        if use_roxy and not is_natal:
             identity.append(["forecast", FORECAST_VERSION, datetime.now(timezone.utc).date().isoformat()])
-        if not body.career:
+        if not body.career and not is_natal:
             writer = self.preview_writer_for(body.profile.language) if use_roxy or is_marriage else self.writer
             config = writer.config
             identity.append([writer.provider, config.base_url if config else None, config.model if config else None,
@@ -438,7 +446,9 @@ class LifeReports:
                     # Save the job before any external calculation; no chart positions are fabricated.
                     chart = {"status": "queued", "provider": "roxy" if use_roxy else "thai",
                              "domain": "astrology", "version": version}
-                    if is_marriage:
+                    if is_natal:
+                        chart["presentation"] = NATAL_REPORT_FORMAT
+                    elif is_marriage:
                         chart["reference_date"] = marriage_date
                     # Reuse concurrent submissions and retry a colliding claim code.
                     for _ in range(8):
@@ -573,7 +583,7 @@ class LifeReports:
                        "WHERE (unlocked=1 OR line_confirmed_at IS NOT NULL) AND preview IS NOT NULL AND full_state='generating' "
                        "AND lease_until<%s AND id<>ALL(%s)", (now, active))
             rows = db.execute("""
-                SELECT r.id,r.owner,r.input,r.full_state,r.generation_progress,
+                SELECT r.id,r.owner,r.input,r.chart,r.full_state,r.generation_progress,
                        COALESCE(p.network,NULLIF(r.preview_network,''),r.owner) network
                 FROM life_reports r LEFT JOIN life_card_payments p ON p.report_id=r.id
                 WHERE (r.unlocked=1 OR r.line_confirmed_at IS NOT NULL)
@@ -608,7 +618,8 @@ class LifeReports:
         usage_token = report_usage_context.set((row["id"], "preview"))
         chart = json.loads(row["chart"])
         four_questions = western(chart)
-        is_marriage = body.report_kind == "marriage"
+        is_natal = natal_report(chart)
+        is_marriage = body.report_kind == "marriage" and not is_natal
         last_progress = 0
         review_deadline = None
         if is_marriage:
@@ -635,7 +646,11 @@ class LifeReports:
                 profile = body.profile.model_dump(mode="json")
                 use_roxy = western(chart)
                 async with self.chart_slots if use_roxy else self.calculation_slots:
-                    if is_marriage:
+                    if is_natal:
+                        chart = await self.adapters["astrology"].calculate(
+                            body.profile, owner, network, native_report=True,
+                        )
+                    elif is_marriage:
                         reference = date.fromisoformat(chart["reference_date"])
                         chart = await asyncio.to_thread(thai.marriage_preview_chart, profile, reference)
                     else:
@@ -650,7 +665,9 @@ class LifeReports:
                                     preview_state="unavailable", lease="", lease_until=0)
                         return
                     raise ValueError("chart_unavailable")
-                if use_roxy:
+                if is_natal:
+                    chart.update(presentation=NATAL_REPORT_FORMAT, version=NATAL_REPORT_VERSION)
+                elif use_roxy:
                     chart["presentation"] = "western-relationship" if body.relationship else "western-personal"
                 if not profile["birth_time"] and not use_roxy and not is_marriage:
                     chart["time_known"] = False
@@ -695,6 +712,11 @@ class LifeReports:
 
     async def write_preview(self, row, body, owner, network, lease):
         chart = json.loads(row["chart"])
+        if natal_report(chart):
+            sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language)
+            self.update(row["id"], expected_lease=lease, preview=encoded({"sections": sections, "text_version": NATAL_TEXT_VERSION}),
+                        preview_state="ready", lease="", lease_until=0)
+            return
         if body.career:
             preview = await self.career_preview(body.career, chart, body.profile)
             # Save calculated windows with the preview so a later unlock uses the same dates.
@@ -885,9 +907,10 @@ class LifeReports:
         language = body["profile"]["language"]
         career = body.get("career")
         fortune = body.get("report_kind") == "fortune"
-        is_marriage = body.get("report_kind") == "marriage"
         labels = CAREER_COPY[language] if career else None
         chart = json.loads(row["chart"])
+        is_natal = natal_report(chart)
+        is_marriage = body.get("report_kind") == "marriage" and not is_natal
         is_western = western(chart)
         is_personal = personal_chart(chart)
         is_relationship = relationship_chart(chart)
@@ -929,7 +952,14 @@ class LifeReports:
             titles = [FORTUNE_TOPICS[key][language]["title"] for key in chapter_keys]
             titles[0] = (REGIONAL_LANGUAGES[language]["annual_title"].replace("{year}", str(body["year"])) if language in REGIONAL_LANGUAGES else {"zh": f"{body['year']}年运程", "th": f"ดวงปี {body['year']}", "en": f"{body['year']} yearly themes", "vi": f"Chủ đề năm {body['year']}"}[language])
             questions = [FORTUNE_TOPICS[key][language]["questions"] for key in chapter_keys]
-        if is_marriage:
+        if is_natal:
+            title, *titles, _ = NATAL_REPORT_COPY[language]
+            chapter_keys = NATAL_REPORT_KEYS
+            questions = [[] for _ in chapter_keys]
+            ready = full_state == "ready" and "natal" in records
+            completed = len(chapter_keys) if ready else 0
+            sections = [{"key": key, "percent": 100 if ready else 0} for key in chapter_keys]
+        elif is_marriage:
             copy = marriage_report.COPY[language]
             title = copy["title"]
             version = preview.get("version", "thai-marriage-1") if preview else marriage_report.PREVIEW_VERSION
@@ -977,7 +1007,7 @@ class LifeReports:
             "method": ({"name": "RoxyAPI Western Astrology", "house_system": "placidus", "version": "v2",
                         "zodiac": "tropical", "node_type": "true", "source": chart.get("source")} if is_western else
                        {"name": "Thai Suriyayatra", "house_system": "whole-sign", "version": thai.ENGINE_VERSION}),
-            "format": (marriage_report.FORMAT if is_marriage else "western-personal" if is_personal
+            "format": (NATAL_REPORT_FORMAT if is_natal else marriage_report.FORMAT if is_marriage else "western-personal" if is_personal
                        else "western-compact" if is_western else "legacy"),
             "chart": (self.chart_view(chart, bool(body["profile"].get("birth_time")), language)
                       if chart.get("status") == "ready" and (not is_marriage or chart["time_known"]) else None),
@@ -996,9 +1026,10 @@ class LifeReports:
             "feedback": row["feedback"],
             "catalog": [{"key": key, "title": titles[index], "questions": questions[index],
                          "houses": [] if is_western or is_marriage else FORTUNE_TOPICS[key]["houses"] if fortune else list(HOUSES[key]),
-                         "ready": full_state == "ready" if is_personal or is_marriage else key in records} for index, key in enumerate(chapter_keys)],
+                         "ready": full_state == "ready" if is_natal or is_personal or is_marriage else key in records} for index, key in enumerate(chapter_keys)],
             "preview": {"summary": public_point(preview["story"]["summary"], preview["evidence"], language),
-                        "traits": [public_point(item, preview["evidence"], language) for item in preview["story"]["traits"]]} if preview and not is_personal and not is_marriage else None,
+                        "traits": [public_point(item, preview["evidence"], language) for item in preview["story"]["traits"]]}
+                       if preview and not (is_natal or is_personal or is_marriage) else None,
             "chapters": [], "plan": None,
         }
         position = 0
@@ -1009,6 +1040,16 @@ class LifeReports:
                                       (row["created"], row["created"], row["id"])).fetchone()["total"]
         result["generation_queue"] = {"state": "calculating" if row["preview_state"] == "generating" and chart.get("status") != "ready"
                                       else row["preview_state"], "position": position}
+        if is_natal:
+            free_sections = preview["sections"] if preview else None
+            full_sections = records["natal"] if ready else None
+            if preview and preview.get("text_version", 1) < NATAL_TEXT_VERSION and chart.get("status") == "ready":
+                # Earlier previews sometimes saved only labels. Reuse the original chart and the same access gate.
+                rendered = self.adapters["astrology"].natal_report_sections(chart, language, full=ready)
+                free_sections = rendered[:2]
+                full_sections = rendered if ready else None
+            result["natal"] = {"preview": free_sections, "full": full_sections}
+            return result
         if is_marriage:
             result["marriage"] = {
                 "preview": marriage_report.public_sections(preview, chart, body["profile"], explain) if preview else None,
@@ -1214,7 +1255,7 @@ class LifeReports:
         return True
 
     def admit_full(self, db, row, network):
-        return (bool(json.loads(row["input"]).get("career")) or not self.writer.enabled
+        return (natal_report(json.loads(row["chart"])) or bool(json.loads(row["input"]).get("career")) or not self.writer.enabled
                 or self.writer.reserve_run(row["owner"], network, db=db))
 
     def queue_full_generation(self, db, row, network):
@@ -1251,6 +1292,11 @@ class LifeReports:
                             full_state="ready", lease="", lease_until=0)
                 return
             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
+            if natal_report(chart):
+                sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True)
+                self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),
+                            full_state="ready", lease="", lease_until=0)
+                return
             if body.report_kind == "marriage":
                 if chart["time_known"] and "marriage_future" not in chart:
                     async with self.calculation_slots:
