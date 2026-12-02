@@ -45,6 +45,14 @@ describe('shared report contract', () => {
     expect(() => publishedReading({ ...response, method: { name: 'local' } }, 'zh')).toThrow();
     expect(() => publishedReading({ ...response, natal: { preview: preview.slice(0, 1), full: null } }, 'zh')).toThrow();
   });
+  it('keeps the birthday opening and saved guide separate from the chart evidence', () => {
+    const portrait = { lead: '在你出生那天的曼谷上空，太阳落在双子座。', title: '你的好奇心', text: '你总能听出不同之处。' };
+    const highlight = '你把两个陌生想法连在一起时格外耀眼。';
+    const first = { ...preview[0], lunamu_voice: portrait, paragraphs: [portrait.lead, portrait.text, '星盘依据'] };
+    const reading = publishedReading({ ...response, natal: { preview: [first, preview[1]], full: null, highlight } }, 'zh');
+    expect(reading).toMatchObject({ portrait, highlight, overview: '星盘依据' });
+    expect(publishedReading(response, 'zh').highlight).toBeUndefined();
+  });
   it('uses the returned solar placement for the animated zodiac portrait and reading', () => {
     const local = getBirthChart(new Date(Date.UTC(1990, 5, 15)), null, null);
     const chart = reportChart(local, publishedReading(response, 'zh').points);

@@ -1,4 +1,5 @@
 from uuid import uuid4
+import json
 import time
 
 from fastapi.testclient import TestClient
@@ -6,7 +7,9 @@ import pytest
 
 from backend.app.main import create_app
 from backend.app import landing_features
-from backend.app.lunamu_voice import editorial_reading
+from backend.app.bazi_reports import InvalidBaziReport
+from backend.app.life_report_content import LifeWriter
+from backend.app.lunamu_voice import birth_opening, editorial_reading, validate_highlight
 from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings, transport  # shared Roxy transport fixture
 
 
@@ -15,7 +18,18 @@ ANSWERS = {"gender": "nonbinary", "relationship": "engaged", "goals": ["educatio
 
 
 @pytest.mark.parametrize("language, known", [("zh", True), ("th", False)])
-def test_lunamu_reading_and_claim(postgres_url, transport, language, known):
+def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language, known):
+    calls = []
+    sentence = ("你能把课堂里偶然听到的想法串成线索，这份洞察力极强。" if known else
+                "คุณเปล่งประกายเวลาชวนเพื่อนร่วมชั้นมองคำถามเดิมในมุมใหม่")
+    async def write(self, bundle, owner, network, **kwargs):
+        calls.append(bundle)
+        if len(calls) == 1:
+            return {"state": "unavailable"}
+        assert bundle["anchor"] in bundle["evidence"]
+        raw = json.dumps({"text": sentence})
+        return {"state": "ready", "story": self.validate(raw, bundle)}
+    monkeypatch.setattr(LifeWriter, "generate", write)
     visit = {"id": str(uuid4()), "source": "instagram", "campaign": "zx", "region": "TH"}
     profile = {**PROFILE, "gender": None, "language": language}
     if not known:
@@ -37,11 +51,29 @@ def test_lunamu_reading_and_claim(postgres_url, transport, language, known):
         core = report["natal"]["preview"][1]
         passages = {p["key"]: p["text"] for p in core["lunamu"]}
         portrait = report["natal"]["preview"][0]["lunamu_voice"]
-        assert portrait["text"] == report["natal"]["preview"][0]["paragraphs"][0]
+        assert report["natal"]["preview"][0]["paragraphs"][:2] == [portrait["lead"], portrait["text"]]
+        if known:
+            assert portrait["lead"].startswith("在1992年4月15日清晨的Bangkok上空")
+        else:
+            assert "15 มิถุนายน พ.ศ. 2443" in portrait["lead"]
+            assert all(w not in portrait["lead"] for w in ("กรุงเทพ", "เที่ยง", "ดวงจันทร์"))
         assert portrait["title"] == report["natal"]["preview"][0]["title"]
         assert ("timing" in passages) == known
         assert {"relationship", "color", "element", "lens_sun", "goal_education", "goal_travel"} <= passages.keys()
         assert all(p in "\n".join(core["paragraphs"]) for p in passages.values())
+        guide = route + "/" + report["id"] + "/lunamu-highlight"
+        assert http.post(guide, headers={"X-Report-Key": "another-private-owner-" + uuid4().hex}).status_code == 404
+        assert http.post(guide, headers=HEADERS).status_code == 503
+        pending = http.get(route + "/" + report["id"], headers=HEADERS).json()
+        assert pending["preview_state"] == "ready" and "highlight" not in pending["natal"]
+        assert http.post(guide, headers=HEADERS).json() == {"text": sentence}
+        assert http.post(guide, headers=HEADERS).json() == {"text": sentence}
+        assert len(calls) == 2 and calls[0]["language"] == language and calls[0]["goals"]
+        assert "birthplace" not in calls[0] and "birth_date" not in calls[0] and "gender" not in calls[0]
+        if not known:
+            assert "moon" not in calls[0]["evidence"] and all("reading" not in p for p in calls[0]["evidence"].values())
+        report = http.get(route + "/" + report["id"], headers=HEADERS).json()
+        assert report["natal"]["highlight"] == sentence and sentence in report["natal"]["preview"][1]["paragraphs"][0]
         assert http.post(route, headers=headers, json=payload).json()["id"] == report["id"]
         event = f"/api/landing/visits/{visit['id']}/events"
         assert http.post(event, headers=HEADERS, json={"report_id": report["id"], "event": "line_contact"}).json()["recorded"]
@@ -74,6 +106,31 @@ def test_lunamu_reading_and_claim(postgres_url, transport, language, known):
         assert len(transport[0]) == 1  # Same birth, recalculated reading, reused provider calculation.
 
 
+def test_birth_opening_uses_actual_cluster_and_owns_its_local_clock():
+    def planet(key, label, sign, index):
+        return {"id": key, "label": label, "sign_name": sign, "sign_index": index}
+    group = [planet(k, label, "摩羯座", 9) for k, label in (("sun", "太阳"), ("venus", "金星"), ("mars", "火星"))]
+    points = {p["id"]: p for p in [*group, planet("moon", "月亮", "巨蟹座", 3)]}
+    profile = {"birth_date": "1993-12-28", "birth_time": "06:30", "birthplace": "中国 · 河北省 · 沧州市 · 运河区"}
+    lead = birth_opening(profile, points, group, "zh", False)
+    assert lead.startswith("在1993年12月28日清晨的沧州运河区上空") and "摩羯座的群星" in lead and "巨蟹座的月亮" in lead
+    for clock, word in (("00:00", "凌晨"), ("12:00", "中午"), (None, "日期")):
+        line = birth_opening({**profile, "birth_time": clock, "birthplace": ""}, {"sun": points["sun"]}, group[:1], "zh", True)
+        assert "估算" in line and "沧州" not in line and "月亮" not in line and "群星" not in line
+        if clock:
+            assert word in line
+        else:
+            assert "28日的天空中" in line and "中午" not in line
+
+
+def test_highlight_rejects_two_sentences_and_unsupported_evidence():
+    bundle = {"language": "zh", "evidence": {"sun": {"sign": "白羊座"}}}
+    for line, basis in (("你的行动力极强。快去做吧。", "sun"), ("你把想法变成行动的能力极强。", "moon"),
+                        ("给自己定个时间和地点。", "sun")):
+        with pytest.raises(InvalidBaziReport):
+            validate_highlight(json.dumps({"text": line, "basis": basis}), bundle)
+
+
 def test_lunamu_voice_uses_the_readers_aspects_and_local_transit_date():
     names = {"sun": ("太阳", "白羊座", 0), "moon": ("月亮", "双子座", 2),
              "mercury": ("水星", "白羊座", 0), "venus": ("金星", "金牛座", 1), "saturn": ("土星", "天秤座", 6)}
@@ -94,7 +151,7 @@ def test_lunamu_voice_uses_the_readers_aspects_and_local_transit_date():
     other_chart = {**chart, "precision": "estimated", "aspects": [], "planets": [
         {**points[0], "sign_index": 1, "sign_name": "金牛座"}, *points[2:]]}
     other, rows = read({**ANSWERS, "goals": ["marriage"], "relationship": "single", "gender": "female"}, other_chart)
-    assert other["title"] != portrait["title"] and "金星落在金牛座" in other["text"]
+    assert other["title"] != portrait["title"] and "金星落在金牛座" in rows["lens_venus"]["text"]
     assert "timing" not in rows and "°" not in rows["element"]["text"] and "独立" in rows["color"]["text"]
 
 

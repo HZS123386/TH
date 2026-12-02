@@ -234,6 +234,7 @@ export function App() {
             onSelect={(element) => { setFavoriteElement(element); goForward(); }} onBack={goBack} />}
           {page === 'reveal' && astrologyReading && sky && natal && gender && (
             <ReportReveal language={language} reading={astrologyReading} sky={sky} chart={natal}
+              highlight={remote.reading?.highlight} highlightFailed={remote.highlightFailed} onRetry={remote.retry}
               gender={gender} reportStatus={remote.reading ? 'ready' : remote.failed ? 'failed' : 'loading'} onContinue={() => setPage('report')} />
           )}
           {page === 'report' && astrologyReading && sky && (

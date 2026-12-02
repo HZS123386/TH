@@ -41,18 +41,19 @@ export function reportInput(birth: Date, minutes: number | null, city: City | nu
   };
 }
 type Payload = ReturnType<typeof reportInput>;
+type Portrait = { title: string; text: string; lead?: string };
 type Section = { key: string; title: string; paragraphs: string[]; planet_paragraph_count?: number;
-  lunamu_voice?: { title: string; text: string };
+  lunamu_voice?: Portrait;
   lunamu?: { key: string; title: string; text: string }[] };
 type ProviderPoint = { id: string; sign_index: number; longitude: number };
 type ResponseReport = {
   id: string; claim_code: string; preview_state: string; full_state: string; access: string;
   format: string; method?: { name: string }; input?: { profile?: { language: string } };
-  natal?: { preview: Section[] | null; full: Section[] | null };
+  natal?: { preview: Section[] | null; full: Section[] | null; highlight?: string };
   chart?: { planets: ProviderPoint[]; precision: string };
 };
 export type OnlineReading = { id: string; claim: string; overview: string; passages: Record<string, string>;
-  portrait?: { title: string; text: string }; headings: Record<string, string>;
+  portrait?: Portrait; highlight?: string; headings: Record<string, string>;
   points: ProviderPoint[]; full: Section[] | null };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
 export function publishedReading(record: ResponseReport, language: string): OnlineReading {
@@ -73,8 +74,11 @@ export function publishedReading(record: ResponseReport, language: string): Onli
     Number.isInteger(p.sign_index) && p.sign_index >= 0 && p.sign_index < 12 && Number.isFinite(p.longitude))) throw Error('missing_chart');
   const portrait = opening?.lunamu_voice;
   const hasPortrait = typeof portrait?.title === 'string' && !!portrait.title.trim() && typeof portrait.text === 'string' && !!portrait.text.trim();
-  return { id: record.id, claim: record.claim_code, overview: (hasPortrait ? overview.slice(1) : overview).join(' '), points,
-    portrait: hasPortrait ? portrait : undefined,
+  const lead = typeof portrait?.lead === 'string' ? portrait.lead.trim() : '';
+  const highlight = record.natal?.highlight;
+  return { id: record.id, claim: record.claim_code, overview: (hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview).join(' '), points,
+    portrait: hasPortrait ? { title: portrait.title, text: portrait.text, ...(lead && { lead }) } : undefined,
+    highlight: typeof highlight === 'string' && highlight.trim() ? highlight.trim() : undefined,
     headings: Object.fromEntries(items.map((p) => [p.key, p.title])),
     passages: Object.fromEntries(items.map((p) => [p.key, p.text])),
     full: record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null };
@@ -91,7 +95,7 @@ export function reportChart(local: BirthChartSnapshot, points: ProviderPoint[]):
 class RequestError extends Error {
   constructor(readonly status: number) { super('report_request'); }
 }
-async function request<T>(path: string, signal: AbortSignal, language: string, body?: unknown, key?: string): Promise<T> {
+async function request<T>(path: string, signal: AbortSignal, language: string, body?: unknown, key?: string, timeoutMs = 15000): Promise<T> {
   const headers: Record<string, string> = { 'X-Report-Key': reportOwner(), 'Accept-Language': language };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key) headers['Idempotency-Key'] = key;
@@ -99,7 +103,7 @@ async function request<T>(path: string, signal: AbortSignal, language: string, b
   const abort = () => controller.abort();
   if (signal.aborted) abort();
   signal.addEventListener('abort', abort);
-  const timer = setTimeout(abort, 15000);
+  const timer = setTimeout(abort, timeoutMs);
   try {
     const response = await fetch(path, { headers, method: body === undefined ? 'GET' : 'POST',
       credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
@@ -107,6 +111,12 @@ async function request<T>(path: string, signal: AbortSignal, language: string, b
     if (!response.ok) throw new RequestError(response.status);
     return await response.json() as T;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+}
+
+export async function requestHighlight(id: string, language: string, signal: AbortSignal): Promise<string> {
+  const result = await request<{ text: string }>('/api/life-reports/' + id + '/lunamu-highlight', signal, language, {}, undefined, 30000);
+  if (typeof result.text !== 'string' || !result.text.trim()) throw Error('missing_highlight');
+  return result.text.trim();
 }
 function delay(ms: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {

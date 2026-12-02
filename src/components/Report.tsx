@@ -116,13 +116,16 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
           <CelestialArtwork language={language} variant="report" zodiacGlyph={reading.zodiac.glyph}
             tint={reading.element.tint} prompt={labels.elementPrompt(reading.element.label)} note={reading.element.message} />
           <div className="min-w-0 space-y-4">
+            {portrait?.lead && <p className="reading-body font-medium text-cream">{portrait.lead}</p>}
             <header>
               <p className="reading-kicker">{labels.zodiac} · {reading.zodiac.label}</p>
               <h2 id="report-reading-title" className="mt-1 text-[clamp(1.55rem,3.2vw,2.4rem)] leading-tight font-bold text-balance">
                 {portrait?.title ?? reading.zodiac.headline}
               </h2>
-              <p className="reading-body mt-2">{portrait?.text ?? reading.zodiac.reading}</p>
-              {!portrait && reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
+              <p className="reading-body mt-2">{online ? portrait?.text ?? reading.zodiac.reading : remote.failed ? delivery.failed : delivery.loading}</p>
+              {online?.highlight && <p className="mt-3 border-s-2 border-(--reading-tint) ps-3 font-medium text-cream">{online.highlight}</p>}
+              {remote.highlightFailed && <button type="button" className="mt-2 text-sm underline" onClick={remote.retry}>{COPY[language].reveal.retryGuide}</button>}
+              {online && !portrait && reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
               {!portrait && online && <p className="reading-body mt-2">{online.overview}</p>}
             </header>
             <dl className="space-y-3.5">

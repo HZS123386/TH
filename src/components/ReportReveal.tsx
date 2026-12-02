@@ -24,6 +24,9 @@ type Props = {
   sky: SkyPreview;
   chart: BirthChartSnapshot;
   gender: GenderId;
+  highlight?: string;
+  highlightFailed: boolean;
+  onRetry: () => void;
   reportStatus: 'loading' | 'failed' | 'ready';
   onContinue: () => void;
 };
@@ -45,7 +48,7 @@ function ZodiacPortrait({ glyph, lit }: { glyph: string; lit: boolean }) {
   );
 }
 
-export function ReportReveal({ language, reading, sky, chart, gender, reportStatus, onContinue }: Props) {
+export function ReportReveal({ language, reading, sky, chart, gender, reportStatus, highlight, highlightFailed, onRetry, onContinue }: Props) {
   const copy = COPY[language].reveal;
   const chartCopy = BIRTH_CHART_COPY[language];
   const detailsId = useId();
@@ -85,7 +88,6 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
   ] as const;
   const sun = reading.zodiac;
   const polarity = sun.element === 'fire' || sun.element === 'air' ? copy.yang : copy.yin;
-  const moonIntro = chart.approximate ? '' : copy.moonIn(getZodiacByIndex(chart.moon.signIndex, language).label);
   const status = ready ? (reportStatus === 'ready' ? copy.ready : deliveryCopy[language][reportStatus])
     : showingSigns ? copy.unveiling : copy.gathering;
 
@@ -100,7 +102,9 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
               <span className="folio-guide-avatar shrink-0" aria-hidden="true"><img src={astrologerPortrait} alt="" /></span>
               <div className="folio-guide-bubble min-w-0">
                 <p className="folio-guide-name">{copy.guide}</p>
-                <p className="folio-guide-text">{moonIntro}{reading.focusAdvice}</p>
+                {highlightFailed || reportStatus === 'failed'
+                  ? <button type="button" className="folio-guide-text underline" onClick={onRetry}>{copy.retryGuide}</button>
+                  : <p className="folio-guide-text" aria-live="polite">{highlight || copy.writingGuide}</p>}
               </div>
             </aside>
           )}
