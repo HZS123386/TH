@@ -1,5 +1,49 @@
+diff --git a/TH/backend/app/bazi_reports.py b/TH/backend/app/bazi_reports.py
+index 4d56b8e..fa33110 100644
+--- a/TH/backend/app/bazi_reports.py
++++ b/TH/backend/app/bazi_reports.py
+@@ -336,7 +336,7 @@ class BaziReports:
+     def model_input(self, bundle):
+         return {key: value for key, value in bundle.items() if key != "fixed_translations"}
+ 
+-    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None):
++    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None, provider=None, model=None):
+         report_id, phase = report_usage_context.get()
+         usage = usage if isinstance(usage, dict) else {}
+         def count(value):
+@@ -345,7 +345,7 @@ class BaziReports:
+         with self.store.connect() as db:
+             db.execute("INSERT INTO report_model_usage(created,report_id,phase,stage,reading,provider,model,request_id,"
+                        "prompt_tokens,completion_tokens,cached_tokens,usage_received,validated,error_code,duration_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+-                       (time.time(), report_id, phase, bundle.get("stage", "reading"), bundle["reading"], self.provider, self.config.model,
++                       (time.time(), report_id, phase, bundle.get("stage", "reading"), bundle["reading"], provider or self.provider, model or self.config.model,
+                         request_id[:200] if isinstance(request_id, str) else None,
+                         count(usage.get("prompt_tokens")), count(usage.get("completion_tokens")),
+                         count(details.get("cached_tokens")) if isinstance(details, dict) else 0,
+diff --git a/TH/backend/app/config.py b/TH/backend/app/config.py
+index bfeb26b..6208a67 100644
+--- a/TH/backend/app/config.py
++++ b/TH/backend/app/config.py
+@@ -40,6 +40,8 @@ class Settings:
+     roxy_api_key: str = field(default="", repr=False)
+     roxy_enabled: bool = False
+     life_astrology_provider: str = "thai"
++    lunamu_report_provider: str = "roxy"
++    lunamu_gemini_api_key: str = field(default="", repr=False)
+     life_requests_per_minute: int = 30
+     life_generation_concurrency: int = 4
+     life_chart_concurrency: int = 4
+@@ -117,6 +119,8 @@ class Settings:
+             roxy_api_key=os.getenv("ROXY_API_KEY", ""),
+             roxy_enabled=os.getenv("ROXY_ENABLED", "false").lower() == "true",
+             life_astrology_provider=os.getenv("LIFE_ASTROLOGY_PROVIDER", "thai").lower(),
++            lunamu_report_provider=os.getenv("LUNAMU_REPORT_PROVIDER", "roxy").lower(),
++            lunamu_gemini_api_key=os.getenv("LUNAMU_GEMINI_API_KEY", ""),
+             life_requests_per_minute=max(1, int(os.getenv("LIFE_REQUESTS_PER_MINUTE", "30"))),
+             life_generation_concurrency=max(1, min(128, int(os.getenv("LIFE_GENERATION_CONCURRENCY", "4")))),
+             life_chart_concurrency=max(1, min(32, int(os.getenv("LIFE_CHART_CONCURRENCY", "4")))),
 diff --git a/TH/backend/app/astrology.py b/TH/backend/app/astrology.py
-index 67a100e..e86d716 100644
+index 67a100e..cd6b072 100644
 --- a/TH/backend/app/astrology.py
 +++ b/TH/backend/app/astrology.py
 @@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
@@ -10,6 +54,24 @@ index 67a100e..e86d716 100644
  from .report_languages import REGIONAL_LANGUAGES
  
  VERSION = "roxy-western-compact-1"
+@@ -111,7 +112,7 @@ def house_label(number, language):
+ 
+ 
+ def western(chart):
+-    return chart.get("provider") == "roxy" and chart.get("domain") == "astrology"
++    return chart.get("provider") in ("roxy", "gemini") and chart.get("domain") == "astrology"
+ 
+ 
+ def natal_report(chart):
+@@ -335,7 +336,7 @@ class RoxyAstrology(RoxyClient):
+         planets = [point(row) for row in raw["planets"] if known or row["name"] != "Moon"]
+         if known:
+             planets.extend((point(raw["ascendant"], "Ascendant"), point(raw["midheaven"], "Midheaven")))
+-        return {"precision": "exact" if known else "estimated", "engine": "RoxyAPI Western Astrology",
++        return {"precision": "exact" if known else "estimated", "engine": chart.get("engine", "RoxyAPI Western Astrology"),
+                 "relationship_model": "degree-orb", "planets": planets,
+                 "houses": [{"number": row["number"], "longitude": row["longitude"]} for row in raw["houses"]] if known else [],
+                 "aspects": [{"planet1": point_id(row["planet1"]), "planet2": point_id(row["planet2"]),
 @@ -343,13 +344,16 @@ class RoxyAstrology(RoxyClient):
                              for row in raw["aspects"] if known and row["type"] in ASPECTS and row["orb"] <= 6]}
  
@@ -100,19 +162,20 @@ index 2c83266..a165b09 100644
              return marriage_report.prompt(bundle)
          if bundle["stage"] in ("relationship_preview", "relationship_full"):
 diff --git a/TH/backend/app/life_reports.py b/TH/backend/app/life_reports.py
-index a4baf36..e9c64c2 100644
+index a4baf36..628871f 100644
 --- a/TH/backend/app/life_reports.py
 +++ b/TH/backend/app/life_reports.py
-@@ -28,6 +28,8 @@ from .astrology import (
+@@ -28,6 +28,9 @@ from .astrology import (
  from .bazi_reports import preview_review_deadline_context, report_progress_context, report_usage_context
  from .roxy import RoxyError
  from .landing_features import VisitInput, device_from_headers, record_submission, record_visit
 +from .lunamu import LunamuPreferences, full_questionnaire_sections
++from . import lunamu_gemini
 +from .lunamu_voice import HIGHLIGHT_REVISION, VOICE_REVISION, highlight_bundle, saved_highlight
  from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT, LifeCardPayments
  from .life_report_content import (
      CAREER_COPY, CAREER_VERSION, CHAPTERS, FORTUNE_CHAPTERS, FORTUNE_TOPICS, FORTUNE_VERSION,
-@@ -81,6 +83,7 @@ class CareerInput(Input):
+@@ -81,6 +84,7 @@ class CareerInput(Input):
  
  
  class LifeProfile(ProfileInput):
@@ -120,7 +183,7 @@ index a4baf36..e9c64c2 100644
      language: Literal["zh", "th", "en", "vi", "my", "km", "lo", "ms", "id"] = "zh"
  
  
-@@ -99,10 +102,16 @@ class LifeInput(Input):
+@@ -99,10 +103,16 @@ class LifeInput(Input):
      career_question: CareerInput | None = None
      user_question: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
      relationship: RelationshipInput | None = None
@@ -137,7 +200,18 @@ index a4baf36..e9c64c2 100644
          # The separate legacy transit-decision flow retains its original languages.
          if (self.career or self.career_question) and self.profile.language not in ("zh", "th"):
              raise ValueError("language_invalid")
-@@ -354,6 +363,47 @@ class LifeReports:
+@@ -249,7 +259,10 @@ class LifeReports:
+             raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
+         # Domain adapters own calculations/evidence; report access and generation remain here.
+         self.adapters = {"astrology": RoxyAstrology(settings, store)}
++        if settings.lunamu_report_provider not in ("roxy", "gemini"):
++            raise ValueError("invalid LUNAMU_REPORT_PROVIDER")
+         self.writer = LifeWriter(store, settings, model_slots)
++        self.gemini = lunamu_gemini.GeminiReports(settings.lunamu_gemini_api_key, model_slots, self.writer.record_model_usage)
+         self.fast_preview_writer = self.writer
+         primary = settings.providers.get(settings.fortune_provider)
+         if (settings.life_astrology_provider == "roxy" and settings.fortune_provider == "openai"
+@@ -354,6 +367,57 @@ class LifeReports:
          languages = self.settings.life_preview_openai_languages
          return self.fast_preview_writer if not languages or language in languages else self.writer
  
@@ -149,25 +223,35 @@ index a4baf36..e9c64c2 100644
 +        if row["preview_state"] != "ready":
 +            raise HTTPException(409, "preview_pending")
 +        saved = json.loads(row["preview"])
++        if saved.get("gemini_highlight"):
++            return {"text": saved["gemini_highlight"]}
 +        if line := saved_highlight(saved):
 +            return {"text": line}
 +        profile = json.loads(row["input"])["profile"]
 +        language = profile["language"]
-+        voice = saved["sections"][0].get("lunamu_voice", {})
-+        if voice.get("revision") != VOICE_REVISION:
-+            current_sections = self.adapters["astrology"].natal_report_sections(chart, language, profile=profile)
-+            voice = current_sections[0]["lunamu_voice"]
-+        bundle = highlight_bundle(voice["features"], language)
 +        usage_token = report_usage_context.set((report_id, "preview"))
 +        try:
-+            writer = self.preview_writer_for(language)
-+            result = await writer.generate(bundle, owner, network, deadline=asyncio.get_running_loop().time() + 24)
++            if self.settings.lunamu_report_provider == "gemini" or chart.get("provider") == "gemini":
++                if not self.writer.reserve_run(owner, network):
++                    raise HTTPException(429, "life_report_limit")
++                message = await self.gemini.write("highlight", lunamu_gemini.evidence(chart, profile), "Write the astrologer's message.",
++                                                  lunamu_gemini.fields(text=lunamu_gemini.TEXT), language)
++                text = message["text"]
++            else:
++                voice = saved["sections"][0].get("lunamu_voice", {})
++                if voice.get("revision") != VOICE_REVISION:
++                    current_sections = self.adapters["astrology"].natal_report_sections(chart, language, profile=profile)
++                    voice = current_sections[0]["lunamu_voice"]
++                bundle = highlight_bundle(voice["features"], language)
++                writer = self.preview_writer_for(language)
++                result = await writer.generate(bundle, owner, network, deadline=asyncio.get_running_loop().time() + 24)
++                if result["state"] != "ready":
++                    raise HTTPException(503, "lunamu_highlight_unavailable")
++                text = result["story"]["text"]
 +        except TimeoutError:
 +            raise HTTPException(503, "lunamu_highlight_unavailable") from None
 +        finally:
 +            report_usage_context.reset(usage_token)
-+        if result["state"] != "ready":
-+            raise HTTPException(503, "lunamu_highlight_unavailable")
 +        # Keep the first accepted sentence across taps, tabs, page reloads, and LINE delivery.
 +        # Do not hold a database transaction while waiting for the external writer.
 +        with self.store.connect() as db:
@@ -177,7 +261,7 @@ index a4baf36..e9c64c2 100644
 +                raise HTTPException(404, "life_report_missing")
 +            preview = json.loads(current["preview"])
 +            if not (line := saved_highlight(preview)):
-+                line = result["story"]["text"]
++                line = text
 +                preview["lunamu_highlight"] = {"revision": HIGHLIGHT_REVISION, "text": line}
 +                db.execute("UPDATE life_reports SET preview=%s WHERE id=%s AND owner=%s", (encoded(preview), report_id, owner))
 +        return {"text": line}
@@ -185,7 +269,7 @@ index a4baf36..e9c64c2 100644
      @staticmethod
      def lock_submission(db, owner, submission_id):
          # Use the same lock for accepting a report and recording an overlapping lookup miss.
-@@ -386,9 +436,13 @@ class LifeReports:
+@@ -386,10 +450,17 @@ class LifeReports:
              snapshot.pop("user_question")
          if body.relationship is None:
              snapshot.pop("relationship")
@@ -194,12 +278,35 @@ index a4baf36..e9c64c2 100644
          if body.career and body.career.focus is None:
              snapshot["career"].pop("focus")
          roxy_selected = self.settings.life_astrology_provider == "roxy"
-+        if body.lunamu and not (roxy_selected and self.adapters["astrology"].enabled):
+-        is_natal = (roxy_selected and body.report_kind in ("marriage", "fortune")
++        use_gemini = bool(body.lunamu and self.settings.lunamu_report_provider == "gemini")
++        if use_gemini and not self.gemini.key:
++            raise HTTPException(503, "lunamu_gemini_unconfigured")
++        if body.lunamu and not use_gemini and not (roxy_selected and self.adapters["astrology"].enabled):
 +            raise HTTPException(503, "roxy_unconfigured")
-         is_natal = (roxy_selected and body.report_kind in ("marriage", "fortune")
++        is_natal = use_gemini or (roxy_selected and body.report_kind in ("marriage", "fortune")
                      and not (body.career or body.career_question or body.relationship or body.user_question))
          is_marriage = body.report_kind == "marriage" and not is_natal
-@@ -487,6 +541,8 @@ class LifeReports:
+         use_roxy = roxy_selected and not body.career and not is_marriage
+@@ -398,7 +469,7 @@ class LifeReports:
+             raise HTTPException(503, "life_astrology_unavailable")
+         # New writing settings create a fresh report; saved report IDs retain their original content.
+         writing = RELATIONSHIP_WRITING_VERSION if body.relationship else PERSONAL_WRITING_VERSION
+-        version = (NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
++        version = (lunamu_gemini.VERSION if use_gemini else NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
+                    else f"{WESTERN_VERSION}:{writing}" if use_roxy
+                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
+         identity = [version, snapshot]
+@@ -444,7 +515,7 @@ class LifeReports:
+                     report_id = existing["id"]
+                 else:
+                     # Save the job before any external calculation; no chart positions are fabricated.
+-                    chart = {"status": "queued", "provider": "roxy" if use_roxy else "thai",
++                    chart = {"status": "queued", "provider": "gemini" if use_gemini else "roxy" if use_roxy else "thai",
+                              "domain": "astrology", "version": version}
+                     if is_natal:
+                         chart["presentation"] = NATAL_REPORT_FORMAT
+@@ -487,6 +558,8 @@ class LifeReports:
                  except psycopg.Error:
                      logger.warning("H5 recovery statistics were unavailable during report creation")
          if saved:
@@ -208,7 +315,21 @@ index a4baf36..e9c64c2 100644
              return await self.preview_result(saved, owner, wait=wait)
          row = self.row(report_id, owner)
          if existing and row["preview"]:
-@@ -647,9 +703,20 @@ class LifeReports:
+@@ -642,14 +715,34 @@ class LifeReports:
+             self.record_progress(row["id"], lease, changes)
+         progress_token = report_progress_context.set(record_preview)
+         try:
++            if body.lunamu and (chart.get("provider") == "gemini" or self.settings.lunamu_report_provider == "gemini"):
++                if chart.get("provider") != "gemini" or chart.get("status") != "ready":
++                    async with self.chart_slots:
++                        reference = datetime.fromtimestamp(row["created"], ZoneInfo(body.profile.timezone)).date()
++                        chart = await asyncio.to_thread(lunamu_gemini.local_chart, body.profile, body.lunamu.model_dump(), reference)
++                    row["chart"] = encoded(chart)
++                    self.update(row["id"], expected_lease=lease, chart=row["chart"])
++                await self.write_preview(row, body, owner, network, lease)
++                return
+             if chart.get("status") != "ready":
+                 profile = body.profile.model_dump(mode="json")
                  use_roxy = western(chart)
                  async with self.chart_slots if use_roxy else self.calculation_slots:
                      if is_natal:
@@ -230,16 +351,33 @@ index a4baf36..e9c64c2 100644
                      elif is_marriage:
                          reference = date.fromisoformat(chart["reference_date"])
                          chart = await asyncio.to_thread(thai.marriage_preview_chart, profile, reference)
-@@ -713,7 +780,7 @@ class LifeReports:
+@@ -712,8 +805,14 @@ class LifeReports:
+ 
      async def write_preview(self, row, body, owner, network, lease):
          chart = json.loads(row["chart"])
++        if chart.get("provider") == "gemini":
++            if not self.writer.reserve_run(owner, network):
++                raise HTTPException(429, "life_report_limit")
++            preview = await self.gemini.preview(chart, body.profile.model_dump(mode="json"))
++            self.update(row["id"], expected_lease=lease, preview=encoded(preview), preview_state="ready", lease="", lease_until=0)
++            return
          if natal_report(chart):
 -            sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language)
 +            sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, profile=body.profile.model_dump(mode="json"))
              self.update(row["id"], expected_lease=lease, preview=encoded({"sections": sections, "text_version": NATAL_TEXT_VERSION}),
                          preview_state="ready", lease="", lease_until=0)
              return
-@@ -1011,7 +1078,7 @@ class LifeReports:
+@@ -1004,14 +1103,16 @@ class LifeReports:
+         result = {
+             "id": row["id"], "claim_code": str(row["claim_code"]), "version": version, "title": title,
+             "input": body, "created_at": stamp(row["created"]), "location": chart.get("location"),
+-            "method": ({"name": "RoxyAPI Western Astrology", "house_system": "placidus", "version": "v2",
++            "method": ({"name": lunamu_gemini.NAME, "model": lunamu_gemini.MODEL, "engine": lunamu_gemini.ENGINE,
++                        "house_system": chart.get("house_system"), "zodiac": "tropical"} if chart.get("provider") == "gemini" else
++                       {"name": "RoxyAPI Western Astrology", "house_system": "placidus", "version": "v2",
+                         "zodiac": "tropical", "node_type": "true", "source": chart.get("source")} if is_western else
+                        {"name": "Thai Suriyayatra", "house_system": "whole-sign", "version": thai.ENGINE_VERSION}),
+             "format": (NATAL_REPORT_FORMAT if is_natal else marriage_report.FORMAT if is_marriage else "western-personal" if is_personal
                         else "western-compact" if is_western else "legacy"),
              "chart": (self.chart_view(chart, bool(body["profile"].get("birth_time")), language)
                        if chart.get("status") == "ready" and (not is_marriage or chart["time_known"]) else None),
@@ -248,7 +386,7 @@ index a4baf36..e9c64c2 100644
                                "assumed_local_time": None if body["profile"]["birth_time"] or is_marriage else "12:00"},
              "price": {"amount": amount, "currency": "THB", "display": f"฿{amount // 100}",
                        "mode": "sunlands_order_only" if self.card_payments.order_only else
-@@ -1043,12 +1110,24 @@ class LifeReports:
+@@ -1043,12 +1144,25 @@ class LifeReports:
          if is_natal:
              free_sections = preview["sections"] if preview else None
              full_sections = records["natal"] if ready else None
@@ -257,17 +395,18 @@ index a4baf36..e9c64c2 100644
 -                rendered = self.adapters["astrology"].natal_report_sections(chart, language, full=ready)
 -                free_sections = rendered[:2]
 -                full_sections = rendered if ready else None
-+            old_native = preview and preview.get("text_version", 1) < NATAL_TEXT_VERSION and chart.get("status") == "ready"
++            old_native = chart.get("provider") == "roxy" and preview and preview.get("text_version", 1) < NATAL_TEXT_VERSION and chart.get("status") == "ready"
 +            def needs_voice(sections):
-+                return chart.get("lunamu") and sections and sections[0].get("lunamu_voice", {}).get("revision") != VOICE_REVISION
++                return (chart.get("provider") == "roxy" and chart.get("lunamu") and sections and not sections[0].get("author_model")
++                        and sections[0].get("lunamu_voice", {}).get("revision") != VOICE_REVISION)
 +            if old_native or needs_voice(free_sections):
 +                free_sections = self.adapters["astrology"].natal_report_sections(chart, language, profile=body["profile"])
-+            if ready and (old_native or needs_voice(full_sections)):
++            if ready and not full_sections[0].get("author_model") and (old_native or needs_voice(full_sections)):
 +                rendered = self.adapters["astrology"].natal_report_sections(chart, language, full=True, profile=body["profile"])
 +                # LINE keeps its own opening and its previously delivered private chapters.
 +                full_sections = [*rendered[:2], *full_sections[2:]] if chart.get("lunamu") and full_sections else rendered
              result["natal"] = {"preview": free_sections, "full": full_sections}
-+            if chart.get("lunamu") and (line := saved_highlight(preview)):
++            if chart.get("lunamu") and (line := (preview or {}).get("gemini_highlight") or saved_highlight(preview)):
 +                result["natal"]["highlight"] = line
 +                # The LINE PDF consumes native section paragraphs. The same saved line also reaches older claims.
 +                heading = "占星师寄语" if language == "zh" else "จากนักโหราศาสตร์"
@@ -278,11 +417,26 @@ index a4baf36..e9c64c2 100644
              return result
          if is_marriage:
              result["marriage"] = {
-@@ -1293,7 +1372,14 @@ class LifeReports:
+@@ -1255,6 +1369,9 @@ class LifeReports:
+         return True
+ 
+     def admit_full(self, db, row, network):
++        if json.loads(row["chart"]).get("provider") == "gemini" or (
++                self.settings.lunamu_report_provider == "gemini" and json.loads(row["input"]).get("lunamu")):
++            return self.writer.reserve_run(row["owner"], network, db=db)
+         return (natal_report(json.loads(row["chart"])) or bool(json.loads(row["input"]).get("career")) or not self.writer.enabled
+                 or self.writer.reserve_run(row["owner"], network, db=db))
+ 
+@@ -1293,7 +1410,19 @@ class LifeReports:
                  return
              chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
              if natal_report(chart):
 -                sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True)
++                if body.lunamu and (chart.get("provider") == "gemini" or self.settings.lunamu_report_provider == "gemini"):
++                    sections = await self.gemini.full(chart, body.profile.model_dump(mode="json"), preview_record)
++                    sections[0]["author_model"] = lunamu_gemini.MODEL
++                    self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}), full_state="ready", lease="", lease_until=0)
++                    return
 +                sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True, profile=body.profile.model_dump(mode="json"))
 +                if chart.get("lunamu"):
 +                    # The deployed LINE/PDF reader validates the three native section keys in order.
@@ -294,7 +448,7 @@ index a4baf36..e9c64c2 100644
                  self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),
                              full_state="ready", lease="", lease_until=0)
                  return
-@@ -1492,6 +1578,10 @@ def life_report_router(service):
+@@ -1492,6 +1621,10 @@ def life_report_router(service):
              result = service.get(report_id, owner)
          return result
  

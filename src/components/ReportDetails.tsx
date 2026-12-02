@@ -6,18 +6,19 @@ import type { Language } from '../language';
 import { FUTURE_GOALS_COPY } from '../futureGoals';
 import { getBirthPhase, type SkyPreview } from '../astrology';
 import type { FocusId, Reading } from '../reading';
+import type { GeneratedDetail } from '../reportService';
 
-type Props = { language: Language; reading: Reading; sky: SkyPreview };
+type Props = { language: Language; reading: Reading; sky: SkyPreview; generated?: GeneratedDetail };
 
-export function ReportDetails({ language, reading, sky }: Props) {
+export function ReportDetails({ language, reading, sky, generated }: Props) {
   const heading = useId();
   const [activeArea, setActiveArea] = useState<FocusId | null>(reading.areas[0].id);
   const labels = COPY[language].report;
   const phase = getBirthPhase(sky, language);
   const plan = [
-    { label: labels.plan.observe, context: phase.label + ' · ' + phase.name, text: phase.observation },
-    { label: labels.plan.act, text: reading.focus.weekStep, goals: reading.futureGoals },
-    { label: labels.plan.review, text: reading.question.weekReview },
+    { label: labels.plan.observe, context: phase.label + ' · ' + phase.name, text: generated?.week.observe ?? phase.observation },
+    { label: labels.plan.act, text: generated?.week.act ?? reading.focus.weekStep, goals: reading.futureGoals },
+    { label: labels.plan.review, text: generated?.week.review ?? reading.question.weekReview },
   ];
 
   return (
@@ -26,6 +27,7 @@ export function ReportDetails({ language, reading, sky }: Props) {
         <h2 className="report-detail-title scroll-mt-4" id={heading + '-areas'} tabIndex={-1}>{labels.areasTitle}</h2>
         <div className="report-areas">
           {reading.areas.map((area) => {
+            const detail = generated?.areas[area.id];
             const open = activeArea === area.id;
             const panelId = heading + '-' + area.id;
             return (
@@ -36,15 +38,15 @@ export function ReportDetails({ language, reading, sky }: Props) {
                     onClick={() => setActiveArea((current) => current === area.id ? null : area.id)}>
                     <span>
                       <span className="report-area-label">{labels.areaLabels[area.id]}</span>
-                      <span className="report-area-headline">{area.headline}</span>
+                      <span className="report-area-headline">{detail?.title ?? area.headline}</span>
                     </span>
                     <Plus size={20} aria-hidden="true" />
                   </button>
                 </h3>
                 <div className="report-area-content" id={panelId} hidden={!open}>
-                  <p>{area.text}</p>
-                  <p className="report-area-advice"><strong>{labels.advice}</strong>{area.advice}</p>
-                  {area.goalQuestions.length ? (
+                  <p>{detail?.text ?? area.text}</p>
+                  <p className="report-area-advice"><strong>{labels.advice}</strong>{detail?.advice ?? area.advice}</p>
+                  {detail ? <p className="report-area-prompt">{detail.question}</p> : area.goalQuestions.length ? (
                     <ul className="report-area-prompt mt-2 space-y-2">
                       {area.goalQuestions.map((goal) => (
                         <li key={goal.id}><strong className="me-2 text-sm text-gold">{goal.label}</strong>{goal.text}</li>
@@ -65,12 +67,13 @@ export function ReportDetails({ language, reading, sky }: Props) {
             <li key={label}>
               <h3>{label}</h3>
               {context && <span className="mt-1 block text-sm text-cream">{context}</span>}
+              {generated && goals?.length ? <p>{text}</p> : null}
               {goals?.length ? (
                 <dl className="mt-2 space-y-2" aria-label={FUTURE_GOALS_COPY[language].planTitle}>
                   {goals.map((goal) => (
                     <div key={goal.id}>
                       <dt className="text-sm font-semibold">{goal.label}</dt>
-                      <dd className="leading-relaxed text-mist">{goal.firstStep}</dd>
+                      <dd className="leading-relaxed text-mist">{generated?.goals[goal.id] ?? goal.firstStep}</dd>
                     </div>
                   ))}
                 </dl>

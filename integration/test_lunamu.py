@@ -3,6 +3,7 @@ import json
 import time
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from backend.app.main import create_app
@@ -15,6 +16,70 @@ from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings, transp
 
 ANSWERS = {"gender": "nonbinary", "relationship": "engaged", "goals": ["education", "travel"],
            "color": "green", "element": "water"}
+
+
+def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypatch):
+    pytest.importorskip("swisseph", reason="The ZX Gemini provider uses the optional Swiss Ephemeris bindings")
+    config = settings(postgres_url)
+    config.roxy_enabled = False
+    config.life_astrology_provider = "thai"
+    config.lunamu_report_provider = "gemini"
+    config.lunamu_gemini_api_key = "gemini-test-key"
+    calls = []
+    # Deliberately outside the former chart-only guide and length rules.
+    prose = "在旅行与学习之间，你留给明天的还有一个问题。\n" * 12
+
+    def fill(schema):
+        if schema["type"] == "string":
+            return prose
+        return {key: fill(value) for key, value in schema["properties"].items()}
+
+    async def post(_self, url, *, headers, json):
+        assert url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
+        assert headers["x-goog-api-key"] == config.lunamu_gemini_api_key
+        req = httpx.Request("POST", url)
+        calls.append(json)
+        if len(calls) == 1:
+            return httpx.Response(503, request=req)
+        schema = json["generationConfig"]["responseJsonSchema"]
+        return httpx.Response(200, request=req, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"text": "private reasoning", "thought": True}, {"text": encoded(fill(schema))}]}}],
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 30}})
+
+    encoded = json.dumps
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    payload = {"report_kind": "fortune", "year": 2026, "profile": {**PROFILE, "language": "zh"}, "lunamu": ANSWERS}
+    headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
+    with TestClient(create_app(config)) as http:
+        route = "/api/life-reports"
+        first = http.post(route, headers=headers, json=payload).json()
+        assert first["preview_state"] == "unavailable"
+        fresh = http.post(route, headers=headers, json=payload).json()
+        assert fresh["id"] == first["id"] and fresh["claim_code"] == first["claim_code"] and fresh["preview_state"] == "ready"
+        assert fresh["method"]["model"] == "gemini-4-hydrogen" and fresh["chart"]["engine"] == "Swiss Ephemeris"
+        assert fresh["natal"]["highlight"] == prose and fresh["natal"]["full"] is None
+        context = json.loads(calls[1]["contents"][0]["parts"][0]["text"])
+        assert set(context["answers"]["goals"]) == set(ANSWERS["goals"]) and "7点15分" in context["birth"]["date_time"]
+        assert len(fresh["chart"]["houses"]) == 12
+        assert http.post(route + "/" + fresh["id"] + "/lunamu-highlight", headers=headers).json() == {"text": prose}
+        assert http.post(route, headers=headers, json=payload).json()["natal"] == fresh["natal"] and len(calls) == 2
+        admin = http.app.state.h5_admin
+        http.portal.call(admin.line_delivery_action, fresh["id"], "confirm", "integration-test")
+        for _ in range(100):
+            with admin.store.connect() as db:
+                state = db.execute("SELECT full_state FROM life_reports WHERE id=%s", (fresh["id"],)).fetchone()["full_state"]
+            if state == "ready":
+                break
+            time.sleep(.05)
+        delivered = admin.line_contact_report(fresh["id"])
+        detail = delivered["natal"]["full"][2]["lunamu_detail"]
+        assert set(detail["areas"]) == {"love", "work", "money", "self"} and detail["week"]["act"] == prose
+        assert set(detail["goals"]) == set(ANSWERS["goals"]) and len(calls) == 3
+        assert http.get(route + "/" + fresh["id"], headers=headers).json()["natal"]["full"] is None
+        with admin.store.connect() as db:
+            rows = db.execute("SELECT phase,validated,model FROM report_model_usage WHERE report_id=%s ORDER BY id", (fresh["id"],)).fetchall()
+        assert [(r["phase"], r["validated"]) for r in rows] == [("preview", 0), ("preview", 1), ("full", 1)]
+        assert all(r["model"] == "gemini-4-hydrogen" for r in rows)
 
 
 @pytest.mark.parametrize("language, known", [("zh", True), ("th", False)])

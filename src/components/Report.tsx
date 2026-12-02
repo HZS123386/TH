@@ -38,12 +38,14 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
   const astro = ASTRO_COPY[language];
   const color = reading.color;
   const signature = reading.zodiac.label + ' · ' + reading.element.label;
+  const question = online?.headings.question ?? reading.question.prompt;
+  const advice = online?.passages.element_advice ?? reading.focusAdvice;
   const shareText = [
     'LUNAMU · ' + signature,
     ...(portrait ? [portrait.title] : []),
     reading.focus.label + ' · ' + reading.planet.label,
-    reading.question.prompt,
-    reading.focusAdvice,
+    question,
+    advice,
   ].join('\n');
   const insights = [
     ...(reading.relationship ? [{
@@ -56,7 +58,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
       label: reading.favoriteElement ? labels.favoriteElement + ' · ' + reading.focus.label : reading.focus.label,
       title: portrait ? online.headings.element : reading.focus.headline,
       text: portrait ? online.passages.element : reading.focus.reading, placement: !portrait && online?.passages.element,
-      advice: reading.focusAdvice,
+      advice,
     },
     {
       id: 'planet',
@@ -120,7 +122,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
       <article className="report-surface" aria-labelledby="report-reading-title" style={{ '--reading-tint': color?.tint ?? reading.element.tint } as CSSProperties}>
         <div className="grid items-center gap-x-8 gap-y-3 md:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
           <CelestialArtwork language={language} variant="report" zodiacGlyph={reading.zodiac.glyph}
-            tint={reading.element.tint} prompt={labels.elementPrompt(reading.element.label)} note={reading.element.message} />
+            tint={reading.element.tint} prompt={labels.elementPrompt(reading.element.label)} note={online?.passages.element_note ?? reading.element.message} />
           <div className="min-w-0 space-y-4">
             {portrait?.lead && <p className="reading-body font-medium text-cream">{portrait.lead}</p>}
             <header>
@@ -166,7 +168,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
           {portrait && online.overview && <p className="reading-body mt-2 text-sm">{online.overview}</p>}
           {online && Object.entries(online.passages).filter(([key]) => key.startsWith('lens_')).map(([key, text]) =>
             <p key={key} className="reading-body mt-2 text-sm">{text}</p>)}
-          {reading.natal?.rising && <p className="reading-body mt-2 text-sm">{reading.natal.rising}</p>}
+          {reading.natal?.rising && <p className="reading-body mt-2 text-sm">{online?.passages.rising ?? reading.natal.rising}</p>}
         </section>
 
         <div className="report-question mt-3 border-t border-white/10" data-expanded={questionOpen}>
@@ -175,8 +177,8 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
             <MessageCircle size={19} aria-hidden="true" /> <span>{labels.questionTitle}</span> <Plus size={18} aria-hidden="true" />
           </button>
           <div id={questionId} className="report-question-content" hidden={!questionOpen}>
-            <h3 className="mb-1 font-bold">{reading.question.prompt}</h3>
-            <p>{reading.question.guidance}</p>
+            <h3 className="mb-1 font-bold">{question}</h3>
+            <p>{online?.passages.question ?? reading.question.guidance}</p>
             {reading.futureGoals.map((goal) => online?.passages['goal_' + goal.id] &&
               <p key={goal.id} className="mt-2"><strong>{goal.label}</strong> · {online.passages['goal_' + goal.id]}</p>)}
           </div>
@@ -185,7 +187,8 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
 
       <div id={fullContentId} ref={fullContent} className="report-full-content flow-root" aria-hidden={fullReportOpen ? undefined : true}>
         <fieldset disabled={!fullReportOpen} className="min-w-0">
-          <ReportDetails language={language} reading={reading} sky={sky} />
+          <ReportDetails language={language} reading={reading} sky={sky}
+            generated={online?.full?.find((section) => section.key === 'planet_details')?.lunamu_detail} />
           {online?.full?.filter((section) => section.key === 'planet_details').map((section) =>
             <section key={section.key} className="report-detail-section">
               <h2 className="report-detail-title">{section.title}</h2>

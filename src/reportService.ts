@@ -5,6 +5,7 @@ import type { ColorPlanet } from './colorPlanets';
 import type { FutureGoalId } from './futureGoals';
 import type { GenderId, Language } from './language';
 import type { ElementId } from './natureElements';
+import type { FocusId } from './reading';
 import { getRegionPath, type City } from './regions';
 import type { RelationshipStatus } from './relationship';
 import { readEntry, reportOwner, saveEntry, uuid } from './session';
@@ -42,7 +43,13 @@ export function reportInput(birth: Date, minutes: number | null, city: City | nu
 }
 type Payload = ReturnType<typeof reportInput>;
 type Portrait = { title: string; text: string; lead?: string };
+export type GeneratedDetail = {
+  areas: Record<FocusId, { title: string; text: string; advice: string; question: string }>;
+  week: { observe: string; act: string; review: string };
+  goals: Record<string, string>;
+};
 type Section = { key: string; title: string; paragraphs: string[]; planet_paragraph_count?: number;
+  lunamu_detail?: GeneratedDetail;
   lunamu_voice?: Portrait;
   lunamu?: { key: string; title: string; text: string }[] };
 type ProviderPoint = { id: string; sign_index: number; longitude: number };
@@ -57,7 +64,8 @@ export type OnlineReading = { id: string; claim: string; overview: string; passa
   points: ProviderPoint[]; full: Section[] | null };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
 export function publishedReading(record: ResponseReport, language: string): OnlineReading {
-  if (!validId(record.id) || record.method?.name !== 'RoxyAPI Western Astrology' || record.format !== 'roxy-natal' ||
+  const supported = record.method?.name === 'RoxyAPI Western Astrology' || record.method?.name === 'Gemini 4 Hydrogen';
+  if (!validId(record.id) || !supported || record.format !== 'roxy-natal' ||
       record.preview_state !== 'ready' || record.input?.profile?.language !== language || !/^\d+$/.test(record.claim_code)) {
     throw Error('invalid_report');
   }

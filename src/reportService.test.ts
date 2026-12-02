@@ -31,6 +31,9 @@ describe('shared report contract', () => {
   it('only exposes full content after backend authorization', () => {
     expect(publishedReading(response, 'zh')).toMatchObject({ full: null, claim: '10345', passages: { relationship: '土星落点' } });
     expect(publishedReading({ ...response, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
+    const gemini = { ...response, method: { name: 'Gemini 4 Hydrogen' } };
+    expect(publishedReading(gemini, 'zh').full).toBeNull();
+    expect(publishedReading({ ...gemini, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
   });
   it('uses the same portrait and choice-specific headings the LINE reader receives', () => {
     const portrait = { title: '你留意到的停顿', text: '一次对话里的细节。' };
