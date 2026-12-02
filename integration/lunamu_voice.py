@@ -8,7 +8,7 @@ from .bazi_reports import InvalidBaziReport, language_matches
 from .lunamu import COLORS, ELEMENTS, GOALS, GOAL_ACTIONS, LENSES, RELATIONSHIPS
 
 
-VOICE_REVISION = 5
+VOICE_REVISION = 6
 HIGHLIGHT_REVISION = 2
 # Each pair is authored for its own language. The order follows the tropical zodiac.
 PORTRAITS = (
@@ -212,19 +212,6 @@ def chart_features(answers, points, group, aspects, aspect_names, language):
     return features
 
 
-def chinese_birth_clock(clock):
-    hour, minute = map(int, clock.split(":"))
-    hours = ("零", "一", "两", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
-    spoken_hour = hours[hour - 12 if hour > 12 else hour] + "点"
-    if minute == 0:
-        return spoken_hour + "整"
-    if minute == 30:
-        return spoken_hour + "半"
-    tens, ones = divmod(minute, 10)
-    prefix = ("零", "十", "二十", "三十", "四十", "五十")[tens]
-    return spoken_hour + prefix + ("零一二三四五六七八九"[ones] if ones else "") + "分"
-
-
 def birth_opening(profile, points, group, language, estimated, *, preview_feature=None):
     zh = language == "zh"
     column = 0 if zh else 1
@@ -245,8 +232,10 @@ def birth_opening(profile, points, group, language, estimated, *, preview_featur
         sun_tone = ZODIAC_ELEMENT_TONES[sun["sign_index"] % 4][column]
         other_tone = ZODIAC_ELEMENT_TONES[other["sign_index"] % 4][column] if other else ""
         if zh:
-            stamp = f"{day.year}年{day.month}月{day.day}日"
-            when = stamp + part + (chinese_birth_clock(clock) if clock else "")
+            when = f"{day.year}年{day.month}月{day.day}日"
+            if clock:
+                hour, minute = map(int, clock.split(":"))
+                when += f"{part}{hour - 12 if hour > 12 else hour}点{minute:02d}分"
             where = f"在{place}的天空下" if place else ""
             scene = f"{when}，你{where}与这个世界初次相遇。"
             sky = f"太阳落在{sun['sign_name']}"

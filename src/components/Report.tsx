@@ -1,4 +1,4 @@
-import { BookOpen, MessageCircle, Orbit, Plus, Telescope } from 'lucide-react';
+import { ArrowLeft, BookOpen, MessageCircle, Orbit, Plus, Telescope } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { ASTRO_COPY } from '../astrology';
@@ -96,7 +96,13 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
   return <>
     <section className="report route-enter" data-mode={reading.mode} aria-labelledby="page-title">
       <div className="report-intro">
-        <p className="eyebrow"><Orbit size={17} /> {labels.eyebrow}</p>
+        <div className="flex items-center justify-between gap-3">
+          <p className="eyebrow"><Orbit size={17} /> {labels.eyebrow}</p>
+          <button type="button" className="button button--quiet shrink-0 whitespace-nowrap text-sm"
+            onClick={onBack} title={astro.focusReturn}>
+            <ArrowLeft size={16} aria-hidden="true" /> {COPY[language].back}
+          </button>
+        </div>
         <h1 id="page-title" tabIndex={-1} className="step-title">
           {labels.titlePrefix}<span className="profile-name">{labels.defaultName}</span>{labels.titleSuffix}
         </h1>
