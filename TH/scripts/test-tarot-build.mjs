@@ -9,12 +9,14 @@ assert.match(html, /tarot-app-[^"']+\.js/);
 assert.match(html, /tarot-app-[^"']+\.css/);
 assert.doesNotMatch(html, /(?:content|core|motion|app)\.js/);
 
-const runtime = await readFile(path.join(root, 'tarot-runtime.js'), 'utf8');
+const runtime = await readFile(path.join(root, 'tarot-domain.js'), 'utf8');
 for (const contract of ['TarotCore', 'TarotReading', 'TarotAnalytics', 'TarotLine']) {
   assert.ok(runtime.includes(contract), `missing ${contract} in bundled runtime`);
 }
 assert.ok(runtime.length < 380_000, `tarot runtime is unexpectedly large: ${runtime.length}`);
-assert.ok((await stat(path.join(root, 'tarot-runtime.js.br'))).size < 90_000, 'tarot runtime Brotli is too large');
+assert.ok(!runtime.includes('innerHTML='), 'domain bundle must not render UI');
+assert.ok(!runtime.includes('TarotMotion'), 'legacy motion runtime must not ship');
+assert.ok((await stat(path.join(root, 'tarot-domain.js.br'))).size < 90_000, 'tarot domain Brotli is too large');
 
 const files = await readdir(path.join(root, 'assets'));
 assert.ok(files.some(file => /^tarot-app-.*\.js$/.test(file)));

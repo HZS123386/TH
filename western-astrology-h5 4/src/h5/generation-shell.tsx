@@ -1,7 +1,7 @@
-import {Suspense,lazy,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {Suspense,lazy,useEffect,useMemo,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {flushSync} from 'react-dom';
 import './generation-shell.css';
+import BirthForm from './birth-form';
 
 type Profile = {birth_date?:string};
 type GenerationState = {
@@ -26,15 +26,20 @@ type ShellLabels = {
 
 declare global {
   interface Window {
-    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>}>;
+    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>;[key:string]:unknown}>;
     fateH5?:{
       ownerKey?:()=>string;
       metaBrowser?:string;
       exportDocument?:(payload:string,format:string)=>Promise<string>;
       trackFailure?:(path:string,code:string,method:string)=>void;
+      trackActivity?:(payload:string,key:string,endpoint:string)=>void;
       reportReady?:()=>void;
+      today?:(zone:string)=>string;
+      visitContext?:()=>string;
+      warmReportExperience?:()=>Promise<unknown>;
+      trackViewReadingClick?:()=>Promise<void>;
     };
-    fateBoot?:{fail?:(reason?:string)=>void};
+    fateBoot?:{fail?:(reason?:string)=>void;ready?:()=>void};
     fateWarmReactReport?:()=>Promise<unknown>;
     fateOpenReactReport?:(reportId:string)=>boolean;
   }
@@ -59,6 +64,7 @@ window.fateWarmReactReport = () => import('./report-route');
 
 function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
   const [reportId,setReportId] = useState(reportIdFromLocation());
+  const information = /\/(privacy|support)\.html$/u.exec(location.pathname)?.[1] as 'privacy'|'support'|undefined;
   useEffect(() => {
     if (!reportId) return;
     const birth = document.getElementById('fate-birth');
@@ -75,9 +81,24 @@ function H5Root({host,initial}:{host:HTMLElement;initial:GenerationState}) {
     window.addEventListener('fate-react-report-open',open);
     return () => window.removeEventListener('fate-react-report-open',open);
   },[host]);
-  return reportId
+  return information ? <InformationPage kind={information}/>
+    : reportId
     ? <Suspense fallback={<GenerationShell initial={{...initial,reportId}}/>}><ReportRoute reportId={reportId}/></Suspense>
     : <GenerationShell initial={initial}/>;
+}
+
+function InformationPage({kind}:{kind:'privacy'|'support'}) {
+  const language=document.documentElement.lang;
+  const translations:Record<string,{privacyTitle:string;privacy:string[];supportTitle:string;support:string[];back:string}>={
+    zh:{privacyTitle:'隐私与资料使用说明',privacy:['出生资料仅用于排盘、生成解读及恢复您本人创建的报告。','报告访问凭据保存在当前浏览器；服务端会按隐私政策保存生成所需资料。','您可以联系支持团队查询或申请删除相关资料。'],supportTitle:'帮助与支持',support:['请保留报告编号，并说明所用浏览器、手机型号和遇到问题的步骤。','如果页面暂时无法打开，请先检查网络，再重新打开原链接。'],back:'返回首页'},
+    th:{privacyTitle:'นโยบายความเป็นส่วนตัวและการใช้ข้อมูล',privacy:['ข้อมูลวัน เวลา และสถานที่เกิดใช้เพื่อคำนวณดวง สร้างคำอ่าน และเปิดรายงานของคุณอีกครั้งเท่านั้น','ข้อมูลสำหรับเปิดรายงานจะเก็บไว้ในเบราว์เซอร์นี้ และระบบจัดเก็บข้อมูลที่จำเป็นตามนโยบายความเป็นส่วนตัว','ติดต่อทีมสนับสนุนเพื่อสอบถามหรือขอลบข้อมูลได้'],supportTitle:'ช่วยเหลือและติดต่อ',support:['โปรดเก็บเลขที่รายงาน พร้อมแจ้งเบราว์เซอร์ รุ่นโทรศัพท์ และขั้นตอนที่พบปัญหา','หากหน้าเว็บเปิดไม่ได้ชั่วคราว ให้ตรวจสอบเครือข่ายแล้วเปิดลิงก์เดิมอีกครั้ง'],back:'กลับหน้าหลัก'},
+    en:{privacyTitle:'Privacy and data use',privacy:['Birth details are used only to calculate the chart, generate the reading, and restore reports you created.','Report access credentials stay in this browser; required generation data is stored according to the privacy policy.','Contact support to ask about or request deletion of related data.'],supportTitle:'Help and support',support:['Keep the report ID and include your browser, phone model, and the steps that caused the issue.','If the page is temporarily unavailable, check the connection and reopen the original link.'],back:'Back to home'}
+  };
+  const copy=translations[language]||translations.en;
+  const title=kind==='privacy'?copy.privacyTitle:copy.supportTitle;
+  const paragraphs=kind==='privacy'?copy.privacy:copy.support;
+  useEffect(()=>{document.title=`FATE — ${title}`;window.fateBoot?.ready?.()},[title]);
+  return <main className="fate-information-page"><div className="fate-generation-status-brand">✦ FATE</div><h1>{title}</h1>{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}<a href="./">{copy.back}</a></main>;
 }
 
 window.fateOpenReactReport = reportId => {
@@ -221,27 +242,6 @@ function GenerationShell({initial}:{initial:GenerationState}) {
   </div>;
 }
 
-function BirthFormBridge({host}:{host:HTMLElement}) {
-  useLayoutEffect(() => {
-    if (!host.firstElementChild) {
-      const template = document.getElementById('fate-birth-template') as HTMLTemplateElement | null;
-      if (!template) {
-        window.fateBoot?.fail?.('react_birth_template_missing');
-        return;
-      }
-      host.append(template.content.cloneNode(true));
-    }
-    // Keep the proven form protocol while React owns when the DOM is mounted.
-    // Vite emits this as a cacheable compatibility chunk instead of inflating
-    // the first HTML response with another large inline script.
-    // @ts-expect-error The compatibility runtime is intentionally plain JS.
-    void import('../../web-client/web/birth-form.js').catch(() => {
-      window.fateBoot?.fail?.('react_birth_runtime_load');
-    });
-  },[host]);
-  return null;
-}
-
 const host = document.getElementById('fate-generation-status');
 if (host) {
   const initial = currentState(host);
@@ -254,5 +254,5 @@ if (host) {
 
 const birthHost = document.getElementById('fate-birth');
 if (birthHost) {
-  flushSync(() => createRoot(birthHost).render(<BirthFormBridge host={birthHost}/>));
+  createRoot(birthHost).render(<BirthForm/>);
 }

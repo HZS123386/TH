@@ -48,54 +48,62 @@ function get(path: string, headers: Record<string, string> = {}, method = "GET")
   });
 }
 
-it("compresses the actual Wasm response and preserves versioned engine caching", async () => {
-  const revision = (await readdir("site/engine"))[0];
-  const path = `engine/${revision}/skwasm.wasm`;
+async function reactChunk() {
+  const name = (await readdir("site")).find(file => /^report-route-[\w-]+\.js$/u.test(file));
+  if (!name) throw new Error("Missing React report chunk");
+  return name;
+}
+
+it("compresses the actual React chunk and preserves versioned caching", async () => {
+  const path = await reactChunk();
   const response = await get(path, { "Accept-Encoding": "gzip" });
   expect(response.status).toBe(200);
   expect(response.headers["content-encoding"]).toBe("gzip");
   expect(response.headers.vary).toBe("Accept-Encoding");
   expect(Number(response.headers["content-length"])).toBe(response.body.length);
   expect(response.body.equals(await readFile("site/" + path + ".gz"))).toBe(true);
+  expect(response.headers["content-type"]).toContain("javascript");
   expect(response.headers["cache-control"]).toContain("immutable");
   expect(gunzipSync(response.body).equals(await readFile("site/" + path))).toBe(true);
 });
 
 it("honors gzip rejection, HEAD requests and conditional cache validation", async () => {
+  const path = await reactChunk();
   const headers = { "Accept-Encoding": "gzip;q=0, br;q=0, *;q=1" };
-  const response = await get("main.dart.wasm", headers);
+  const response = await get(path, headers);
   expect(response.headers["content-encoding"]).toBeUndefined();
   expect(Number(response.headers["content-length"])).toBe(response.body.length);
-  expect(response.body.equals(await readFile("site/main.dart.wasm"))).toBe(true);
-  const head = await get("main.dart.wasm", { "Accept-Encoding": "gzip" }, "HEAD");
+  expect(response.body.equals(await readFile("site/" + path))).toBe(true);
+  const head = await get(path, { "Accept-Encoding": "gzip" }, "HEAD");
   expect(head.status).toBe(200);
   expect(head.headers["content-encoding"]).toBe("gzip");
   expect(head.body.length).toBe(0);
-  const cached = await get("main.dart.wasm", { "If-None-Match": String(head.headers.etag), "Accept-Encoding": "gzip" });
+  const cached = await get(path, { "If-None-Match": String(head.headers.etag), "Accept-Encoding": "gzip" });
   expect(cached.status).toBe(304);
   expect(cached.headers.vary).toBe("Accept-Encoding");
   expect(cached.body.length).toBe(0);
 });
 
 it("serves exact Brotli files with quality preferences, HEAD and representation-specific caching", async () => {
-  const response = await get("main.dart.wasm", { "Accept-Encoding": "gzip, br" });
+  const path = await reactChunk();
+  const response = await get(path, { "Accept-Encoding": "gzip, br" });
   expect(response.headers["content-encoding"]).toBe("br");
-  expect(response.headers["content-type"]).toBe("application/wasm");
-  expect(response.body.equals(await readFile("site/main.dart.wasm.br"))).toBe(true);
-  expect(brotliDecompressSync(response.body).equals(await readFile("site/main.dart.wasm"))).toBe(true);
-  const head = await get("main.dart.wasm", { "Accept-Encoding": "br" }, "HEAD");
+  expect(response.headers["content-type"]).toContain("javascript");
+  expect(response.body.equals(await readFile("site/" + path + ".br"))).toBe(true);
+  expect(brotliDecompressSync(response.body).equals(await readFile("site/" + path))).toBe(true);
+  const head = await get(path, { "Accept-Encoding": "br" }, "HEAD");
   expect(head.body.length).toBe(0);
   expect(Number(head.headers["content-length"])).toBe(response.body.length);
-  const cached = await get("main.dart.wasm", { "Accept-Encoding": "br", "If-None-Match": String(head.headers.etag) });
+  const cached = await get(path, { "Accept-Encoding": "br", "If-None-Match": String(head.headers.etag) });
   expect(cached.status).toBe(304);
-  const gzip = await get("main.dart.wasm", { "Accept-Encoding": "gzip;q=1, br;q=0.5", "If-None-Match": String(head.headers.etag) });
+  const gzip = await get(path, { "Accept-Encoding": "gzip;q=1, br;q=0.5", "If-None-Match": String(head.headers.etag) });
   expect(gzip.status).toBe(200);
   expect(gzip.headers["content-encoding"]).toBe("gzip");
   expect(gzip.headers.etag).not.toBe(head.headers.etag);
-  const identity = await get("main.dart.wasm", { "Accept-Encoding": "identity;q=1, br;q=0.5" });
+  const identity = await get(path, { "Accept-Encoding": "identity;q=1, br;q=0.5" });
   expect(identity.headers["content-encoding"]).toBeUndefined();
-  expect(identity.body.equals(await readFile("site/main.dart.wasm"))).toBe(true);
-  expect((await get("main.dart.wasm", { "Accept-Encoding": "*;q=0" })).status).toBe(406);
+  expect(identity.body.equals(await readFile("site/" + path))).toBe(true);
+  expect((await get(path, { "Accept-Encoding": "*;q=0" })).status).toBe(406);
 });
 
 it("keeps the video byte-range response uncompressed for mobile playback", async () => {

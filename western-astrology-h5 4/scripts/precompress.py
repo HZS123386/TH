@@ -4,8 +4,8 @@ import gzip
 import sys
 
 root = Path(sys.argv[1]).resolve()
-if not (root / 'index.html').is_file() or not (root / 'main.dart.js').is_file():
-    raise SystemExit('Expected a completed Flutter web build directory')
+if not (root / 'index.html').is_file() or not (root / 'h5-shell.js').is_file():
+    raise SystemExit('Expected a completed React web build directory')
 try:
     from zopfli.gzip import compress
 except ModuleNotFoundError as error:
@@ -16,7 +16,7 @@ except ModuleNotFoundError as error:
 saved = 0
 count = 0
 for source in sorted(root.rglob('*')):
-    if not source.is_file() or source.suffix not in {'.wasm', '.js', '.mjs'} or source.stat().st_size < 1024:
+    if not source.is_file() or source.suffix not in {'.js', '.mjs'} or source.stat().st_size < 1024:
         continue
     target = source.with_name(source.name + '.gz')
     original = source.read_bytes()

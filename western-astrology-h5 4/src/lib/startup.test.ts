@@ -512,10 +512,11 @@ it("keeps the landing form independent from Flutter startup", () => {
   expect(page.location.replace).not.toHaveBeenCalled();
 });
 
-it("preloads the Dart runtime on Flutter pages but not on the native landing entry", () => {
-  expect(buildSource).toContain("writeFile(indexPath,index.replace(runtimeSlot,''))");
-  expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index.replace(runtimeSlot,''))");
-  expect(buildSource).toContain("writeFile(path.join(generated,page),index.replace(runtimeSlot,runtimePreload))");
+it("publishes every H5 route from the React-only entry", () => {
+  expect(buildSource).toContain("writeFile(indexPath,index)");
+  expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index)");
+  expect(buildSource).toContain("writeFile(path.join(generated,page),index)");
+  expect(buildSource).not.toContain("flutter(['build','web'");
 });
 
 it("keeps report.html on the React route without starting Flutter", () => {

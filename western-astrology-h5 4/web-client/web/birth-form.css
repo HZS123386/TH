@@ -34,7 +34,7 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 #fate-birth * { box-sizing:border-box; }
 /* Keep the header in its own row so viewport changes cannot shift it over the portrait. */
 #fate-birth .birth-header { flex:none; width:100%; max-width:900px; height:58px; margin:0 auto; padding:0 21px;
-  display:flex; align-items:center; justify-content:space-between; background:#110b1ff2; }
+  position:relative; z-index:30; display:flex; align-items:center; justify-content:space-between; background:#110b1ff2; }
 #birth-content { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
 #birth-language-picker { position:relative; z-index:3; max-width:55%; }
 #birth-language,#birth-languages button { border:0; color:#eac788; background:transparent; font:inherit; cursor:pointer; }
@@ -114,7 +114,7 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 }
 .birth-location { position:relative; }
 .birth-location.options-open { z-index:20; isolation:isolate; }
-#birth-options-shield { position:fixed; z-index:1; inset:0; background:transparent; touch-action:none; }
+#birth-options-shield { position:fixed; z-index:1; top:58px; right:0; bottom:0; left:0; background:transparent; touch-action:none; }
 #birth-city { position:relative; z-index:2; }
 #birth-options { position:absolute; z-index:3; top:100%; margin-top:3px; width:100%; overflow:auto;
   max-height:min(185px,calc(var(--fate-viewport-height,100dvh) * .3)); border:1px solid #816a82; border-radius:9px; background:#20162d;

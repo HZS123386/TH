@@ -66,8 +66,9 @@ const server=createServer(async(req,res)=>{
   }
   if(!selected){res.writeHead(406,{'Vary':'Accept-Encoding'}).end();return;}
   const etag=`W/"${encodedInfo.size.toString(16)}-${encodedInfo.mtimeMs.toString(16)}${encoding?'-'+encoding:''}"`;
-  const versionedEngine=/^engine\/[a-f0-9]{40}\//.test(path.relative(root,file).split(path.sep).join('/'));
-  const headers={'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':versionedEngine?'public, max-age=31536000, immutable':'no-cache',ETag:etag};
+  const relative=path.relative(root,file).split(path.sep).join('/');
+  const versionedAsset=/^engine\/[a-f0-9]{40}\//.test(relative)||/-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(relative);
+  const headers={'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':versionedAsset?'public, max-age=31536000, immutable':'no-cache',ETag:etag};
   if(canCompress)headers.Vary='Accept-Encoding';
   if(encoding)headers['Content-Encoding']=encoding;
   if(req.headers['if-none-match']===etag){res.writeHead(304,headers).end();return;}

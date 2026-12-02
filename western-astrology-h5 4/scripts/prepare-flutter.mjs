@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { mkdir, readFile, readdir, writeFile, cp } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile, cp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -66,7 +66,11 @@ for(const script of ['Myanmar','Khmer','Lao']) {
  await cp(path.join(target,'assets','fonts',`NotoSans${script}-Regular.ttf`),path.join(target,'web','fonts','pdf',`NotoSans${script}-Regular.ttf`));
  await cp(path.join(target,'assets','fonts',`OFL-${script}.txt`),path.join(target,'web','fonts','pdf',`OFL-${script}.txt`));
 }
-await build({entryPoints:[path.join(root,'src','lib','pdfRuntime.ts')],bundle:true,splitting:true,format:'esm',minify:true,outdir:path.join(target,'web','runtime'),entryNames:'report-pdf',chunkNames:'[name]-[hash]'});
+// Generated website modules belong in tmp. Keeping them out of web/ prevents a
+// routine build from overwriting a developer's in-progress runtime changes.
+const runtimeOutput=path.join(root,'tmp','react-runtime');
+await rm(runtimeOutput,{recursive:true,force:true});
+await build({entryPoints:[path.join(root,'src','lib','pdfRuntime.ts')],bundle:true,splitting:true,format:'esm',minify:true,outdir:runtimeOutput,entryNames:'report-pdf',chunkNames:'[name]-[hash]'});
 // Synthetic fixtures stay inside tests, outside the Flutter asset manifest.
 const fixtureModule = path.join(root,'tmp','flutter-fixtures.mjs');
 await build({entryPoints:[path.join(root,'tests','fixtures','lifeReport.ts')],bundle:true,platform:'node',format:'esm',outfile:fixtureModule});

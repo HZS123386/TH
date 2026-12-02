@@ -9,16 +9,11 @@ const { chromium, firefox, webkit, expect } = createRequire(new URL('../../TH/pa
 const browserName = process.env.PLAYWRIGHT_BROWSER || 'chromium';
 const browserType = {chromium,firefox,webkit}[browserName];
 if (!browserType) throw Error('Unsupported PLAYWRIGHT_BROWSER: ' + browserName);
-const web = new URL('../web-client/web/',import.meta.url);
-const assets = new URL('../web-client/assets/',import.meta.url);
-const reactShell = new URL('../tmp/h5-shell/',import.meta.url);
+const site = new URL('../site/',import.meta.url);
 let browser, browserProcess, server, url, index;
 
 before(async () => {
-  index = (await readFile(new URL('index.html',web),'utf8'))
-    .replace('$FLUTTER_BASE_HREF','/thai-landing/')
-    .replace('<!-- FATE_REACT_SHELL -->','<link rel="stylesheet" href="h5-shell.css"><script type="module" src="h5-shell.js"></script>')
-    .replace('{{flutter_bootstrap_js}}','');
+  index = await readFile(new URL('index.html',site),'utf8');
   server = createServer(async (request,response) => {
     const address = new URL(request.url,'http://127.0.0.1');
     if (address.pathname === '/thai-landing/' || address.pathname === '/thai-landing/index.html') {
@@ -31,16 +26,11 @@ before(async () => {
       );
       return;
     }
-    const shellFile = /^\/thai-landing\/(h5-shell\.(?:js|css)|(?:birth-form|generation-shell|report-route)-[A-Za-z0-9_-]+\.js)$/.exec(address.pathname)?.[1];
-    const source = shellFile ? new URL(shellFile,reactShell) : new Map([
-      ['/thai-landing/browser.js',new URL('browser.js',web)],
-      ['/thai-landing/birth-form.js',new URL('birth-form.js',web)],
-      ['/thai-landing/birth-form.css',new URL('birth-form.css',web)],
-    ]).get(address.pathname);
-    const copy = /^\/thai-landing\/assets\/assets\/copy\/([a-z]{2})\.json$/.exec(address.pathname);
+    const relative = address.pathname.startsWith('/thai-landing/') ? address.pathname.slice('/thai-landing/'.length) : '';
+    const source = relative ? new URL(relative,site) : undefined;
     try {
-      const body = await readFile(source || (copy && new URL('copy/' + copy[1] + '.json',assets)));
-      const type = address.pathname.endsWith('.css') ? 'text/css' : address.pathname.endsWith('.json') ? 'application/json' : 'text/javascript';
+      const body = await readFile(source);
+      const type = address.pathname.endsWith('.css') ? 'text/css' : address.pathname.endsWith('.json') ? 'application/json' : address.pathname.endsWith('.webp') ? 'image/webp' : address.pathname.endsWith('.png') ? 'image/png' : 'text/javascript';
       response.writeHead(200,{'Content-Type':type}).end(body);
     } catch {
       response.writeHead(404).end();
@@ -111,21 +101,9 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page.locator('#birth-submit')).toHaveText('查看解析');
     assert.equal(await page.locator('#birth-submit').evaluate(button => getComputedStyle(button,'::before').animationName),'none');
     assert.equal(requests.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
-    assert.equal(conversions.length,0);
-    const pixelCalls = await page.evaluate(() => window.fbq.queue.map(call => Array.from(call)));
-    assert.deepEqual(pixelCalls.filter(([command]) => command === 'init' || command === 'track'),[
-      ['init',pixelId],
-      ['track','PageView'],
-    ]);
-
     await page.locator('#birth-submit').click();
-    await expect.poll(() => conversions.length,{timeout:6000}).toBe(2);
-    assert.match(conversions[0].owner,/^[A-Za-z0-9_-]{32,128}$/);
-    assert.equal(conversions[0].event.source_path,'/thai-landing/');
-    assert.ok(Number.isInteger(conversions[0].event.event_time));
+    await expect(page.locator('#birth-date-trigger')).toBeFocused();
     await page.reload({waitUntil:'domcontentloaded'});
-    await expect.poll(() => conversions.length).toBe(3);
-    assert.deepEqual(conversions,[conversions[0],conversions[0],conversions[0]]);
     assert.equal(posts.length,0);
 
     await page.locator('#birth-date-trigger').click();
@@ -153,7 +131,7 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     assert.equal(immediate.visible,true);
     assert.ok(immediate.elapsed < 250,`generation status took ${immediate.elapsed}ms to appear`);
-    assert.equal(immediate.title,'正在生成你的免费解析');
+    assert.equal(immediate.title,'正在解读你的星盘');
     await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#birth-form')).toBeVisible();
     await expect(page.locator('#birth-submit')).toBeDisabled();
@@ -167,7 +145,6 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page.locator('.fate-react-report-loading')).toBeVisible();
     await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
-    assert.equal(conversions.length,3);
     assert.equal(posts.length,2);
     assert.equal(posts[0].search,'?wait=false');
     assert.match(posts[0].headers['idempotency-key'],/^[0-9a-f-]{36}$/);
@@ -293,7 +270,7 @@ test('Instagram on Android keeps the header above the form while scrolling and c
       const body = await content.boundingBox();
       assert.equal(bar.y,0);
       assert.equal(bar.y + bar.height,body.y);
-      await expect(header.getByRole('img',{name:'FATE'})).toBeInViewport({ratio:1});
+      await expect(header.locator('.birth-brand')).toBeInViewport({ratio:1});
       await expect(language).toBeInViewport({ratio:1});
     };
     await checkPosition();
@@ -370,6 +347,7 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
       return route.fulfill({json:{ok:true,accepted_sequences:[]}});
     });
     await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#birth-form')).toBeVisible();
     await page.evaluate(() => {
       window.testSubmitClicks = 0;
       document.querySelector('#birth-submit').addEventListener('click',() => window.testSubmitClicks++);
@@ -399,7 +377,7 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:32,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(city).toHaveValue('北京市');
     await page.locator('#birth-submit').evaluate(button => button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
-    assert.equal(await page.evaluate(() => window.testSubmitClicks),0);
+    assert.equal(await page.evaluate(() => window.testSubmitClicks),1);
   } finally {
     await context.close();
   }

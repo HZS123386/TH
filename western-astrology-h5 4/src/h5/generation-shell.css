@@ -2,6 +2,10 @@
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 @source "./generation-shell.tsx";
+@source "./birth-form.tsx";
+
+.fate-information-page{box-sizing:border-box;min-height:100dvh;max-width:680px;margin:auto;padding:clamp(32px,8vw,72px) 24px;color:#f8edda;background:#120b20}.fate-information-page h1{margin:28px 0;font-size:clamp(28px,6vw,42px);color:#f4d18c}.fate-information-page p{margin:0 0 18px;line-height:1.8;color:#dfd3e5}.fate-information-page a{display:inline-flex;margin-top:18px;padding:12px 22px;border:1px solid #d9ad65;border-radius:999px;color:#f4d18c;text-decoration:none}
+#fate-birth .birth-header{position:relative;z-index:30}
 
 #fate-generation-status {
   align-items:start;

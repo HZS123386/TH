@@ -9,16 +9,13 @@ const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const tarotRoot = path.join(projectRoot, 'backend', 'tarot_web');
 const reactRoot = path.join(tarotRoot, 'react');
 const buildRoot = path.join(tarotRoot, 'dist');
-const runtimeFiles = [
+const domainFiles = [
   'content.js',
   'card-images.js',
   'core.js',
-  'motion.js',
   'line-handoff.js',
-  'ambience.js',
   'analytics.js',
   'reading.js',
-  'app.js',
 ];
 
 async function assetFiles(directory: string, prefix = ''): Promise<Array<{ name: string; source: Buffer }>> {
@@ -36,14 +33,14 @@ function tarotAssets(): Plugin {
   return {
     name: 'fate-tarot-assets',
     async generateBundle() {
-      const source = (await Promise.all(runtimeFiles.map(file => readFile(path.join(tarotRoot, file), 'utf8'))))
+      const source = (await Promise.all(domainFiles.map(file => readFile(path.join(tarotRoot, file), 'utf8'))))
         .join('\n;\n');
-      const compiled = await transformWithEsbuild(source, 'tarot-runtime.js', {
+      const compiled = await transformWithEsbuild(source, 'tarot-domain.js', {
         minify: true,
         target: 'es2020',
         legalComments: 'none',
       });
-      this.emitFile({ type: 'asset', fileName: 'tarot-runtime.js', source: compiled.code });
+      this.emitFile({ type: 'asset', fileName: 'tarot-domain.js', source: compiled.code });
       for (const asset of await assetFiles(path.join(tarotRoot, 'assets'))) {
         this.emitFile({ type: 'asset', fileName: asset.name, source: asset.source });
       }
