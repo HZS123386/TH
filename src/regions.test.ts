@@ -1,7 +1,13 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { getCity, getRegionCatalog, getRegionPath, loadRegions, searchCities } from './regions';
+import usRows from './data/us-regions.json?raw';
+import { localTimeAt } from './astrology';
+import { reportInput } from './reportService';
 
-beforeAll(async () => { await loadRegions(); });
+beforeAll(async () => {
+  const asset = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(usRows));
+  try { await loadRegions(); } finally { asset.mockRestore(); }
+});
 
 describe('birthplace directory', () => {
   it('loads every Thai administrative level and all Chinese province-level regions without duplicate entries', () => {
@@ -14,11 +20,9 @@ describe('birthplace directory', () => {
     expect(all.filter((city) => city.country === 'TH' && city.level === 'city')).toHaveLength(929); // 928 districts plus Pattaya city.
     expect(all.filter((city) => city.country === 'TH' && city.level === 'district')).toHaveLength(7436);
     expect(all.filter((city) => city.country === 'CN' && city.level === 'district')).toHaveLength(3244);
-    for (const city of all) {
-      expect(Number.isFinite(city.latitude) && Math.abs(city.latitude) <= 90).toBe(true);
-      expect(Number.isFinite(city.longitude) && Math.abs(city.longitude) <= 180).toBe(true);
-      if (city.parentId) expect(getCity(city.parentId)).toBeDefined();
-    }
+    expect(all.find((city) => !Number.isFinite(city.latitude) || Math.abs(city.latitude) > 90 ||
+      !Number.isFinite(city.longitude) || Math.abs(city.longitude) > 180 ||
+      (city.parentId && !getCity(city.parentId)) || city.relatedCountyIds?.some((id) => !getCity(id)))).toBeUndefined();
     for (const zone of new Set(all.map((city) => city.zone))) {
       expect(() => new Intl.DateTimeFormat('en', { timeZone: zone })).not.toThrow();
     }
@@ -59,6 +63,51 @@ describe('birthplace directory', () => {
     expect(getCity('taipei')?.zone).toBe('Asia/Taipei');
     expect(searchCities('Narathiwat', 'TH')[0].zone).toBe('Asia/Bangkok');
     expect(getRegionCatalog().filter((city) => city.coordinateAccuracy === 'shared-region-center')).toHaveLength(18);
+  });
+
+  it('covers the US states, DC, inhabited territories, counties, places and local subdivisions', () => {
+    const us = getRegionCatalog().filter((c) => c.country === 'US');
+    expect(searchCities('', 'US')).toHaveLength(56);
+    expect(us.filter((c) => c.id.startsWith('us-c'))).toHaveLength(3235);
+    expect(us.filter((c) => c.level === 'city')).toHaveLength(32642);
+    expect(us.filter((c) => c.id.startsWith('us-d'))).toHaveLength(36360);
+    expect(searchCities('USA')[0].level).toBe('province');
+    expect(searchCities('美国', 'TH')).toEqual([]);
+    for (const [place, zone] of Object.entries({ 'San Juan PR': 'America/Puerto_Rico', 'Hagatna GU': 'Pacific/Guam',
+      'Garapan MP': 'Pacific/Saipan', 'Pago Pago AS': 'Pacific/Pago_Pago', 'Charlotte Amalie VI': 'America/St_Thomas' })) {
+      expect(searchCities(place)[0]?.zone).toBe(zone);
+    }
+  });
+
+  it('finds US places by translated name, state abbreviation and county, including multi-county cities', () => {
+    for (const query of ['洛杉矶', 'ลอสแอนเจลิส', 'Los Angeles, CA']) {
+      const la = searchCities(query)[0];
+      expect(la.id).toBe('us-p0644000');
+      expect(getRegionPath(la, 'zh-CN')).toBe('美国 · 加利福尼亚州 · 洛杉矶县');
+    }
+    expect(searchCities('Brooklyn NY')[0]?.id).toBe('us-d3604710022');
+    expect(searchCities('Portland OR')[0]?.id).toBe('us-p4159000');
+    expect(searchCities('Portland ME')[0]?.id).toBe('us-p2360545');
+    expect(searchCities('Queens County NYC').some((c) => c.id === 'us-p3651000')).toBe(true);
+    expect(getRegionPath(getCity('us-p3651000')!, 'th')).toBe('สหรัฐอเมริกา · รัฐนิวยอร์ก');
+  });
+
+  it('uses the selected US location and its historical timezone in the report', () => {
+    const ny = searchCities('纽约市')[0];
+    const date = new Date('1990-07-01T00:00:00Z');
+    expect(localTimeAt(date, 720, ny.zone).toISOString()).toBe('1990-07-01T16:00:00.000Z');
+    expect(localTimeAt(new Date('1990-01-01T00:00:00Z'), 720, ny.zone).getUTCHours()).toBe(17);
+    expect(searchCities('Phoenix AZ')[0]?.zone).toBe('America/Phoenix');
+    expect(searchCities('Window Rock AZ')[0]?.zone).toBe('America/Denver');
+    expect(searchCities('Adak AK')[0]?.zone).toBe('America/Adak');
+    const { profile } = reportInput(date, 720, ny, { gender: 'female', relationship: 'single', goals: ['travel'],
+      color: 'blue', element: 'water' }, 'th', 2026);
+    expect(profile).toMatchObject({ country_code: 'US', timezone: 'America/New_York', latitude: ny.latitude,
+      longitude: ny.longitude, birthplace: 'สหรัฐอเมริกา · รัฐนิวยอร์ก · นิวยอร์ก', birth_time: '12:00' });
+    const guam = searchCities('Hagatna GU')[0];
+    expect(getRegionPath(guam, 'zh-CN')).toBe('美国 · 关岛');
+    expect(reportInput(date, 720, guam, { gender: 'male', relationship: 'single', goals: ['travel'],
+      color: 'blue', element: 'water' }, 'zh-CN', 2026).profile).toMatchObject({ country_code: 'GU', timezone: 'Pacific/Guam' });
   });
 
   it('reuses the loaded catalog on repeated requests and leaves unmatched searches empty', async () => {

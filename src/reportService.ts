@@ -35,7 +35,7 @@ export function reportInput(birth: Date, minutes: number | null, city: City | nu
     report_kind: 'fortune' as const, year,
     profile: { birth_date: birth.toISOString().slice(0, 10), birth_time: minutes === null ? null : formatBirthTime(minutes),
       timezone: city?.zone ?? 'Asia/Bangkok', birthplace: place.join(' · ').slice(0, 100),
-      country_code: city && city.country !== 'other' ? city.country : null,
+      country_code: city && city.country !== 'other' ? city.territoryCode ?? city.country : null,
       latitude: city?.latitude ?? null, longitude: city?.longitude ?? null,
       gender: answers.gender === 'nonbinary' ? null : answers.gender, language: language === 'th' ? 'th' : 'zh' },
     lunamu: { ...answers, goals: [...answers.goals].sort() },

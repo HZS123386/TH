@@ -73,20 +73,21 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
   const [query, setQuery] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadedSources, setLoadedSources] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [visibleCount, setVisibleCount] = useState(40);
   useEffect(followCityKeyboard, []);
   useEffect(() => {
     let active = true;
     setCatalogStatus('loading');
-    loadRegions().then(() => { if (active) setCatalogStatus('ready'); })
+    loadRegions(() => { if (active) setLoadedSources((count) => count + 1); }).then(() => { if (active) setCatalogStatus('ready'); })
       .catch(() => { if (active) setCatalogStatus('error'); });
     return () => { active = false; };
   }, [attempt]);
   const city = getCity(selected);
   const inputValue = query ?? (city ? `${getRegionPath(city, language)} · ${city.name[language]}` : '');
   const searchTerm = inputValue.trim();
-  const results = useMemo(() => searchTerm ? searchCities(searchTerm) : [], [searchTerm, catalogStatus]);
+  const results = useMemo(() => searchTerm ? searchCities(searchTerm) : [], [searchTerm, loadedSources]);
   return (
     <section className="astro-instrument astro-origin-step mx-auto max-w-xl" aria-labelledby="page-title">
       <div className="route-enter">
@@ -109,7 +110,7 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
             {catalogStatus === 'error' && <p className="astro-catalog-status" role="status">{labels.regionsError}
               <button type="button" className="underline underline-offset-4" onClick={() => setAttempt((previous) => previous + 1)}>{labels.regionsRetry}</button>
             </p>}
-            {catalogStatus === 'ready' && <>
+            {(catalogStatus === 'ready' || results.length > 0) && <>
               <p className="sr-only" role="status">{labels.resultCount(results.length)}</p>
               <div className="astro-city-options" role="group" aria-label={labels.results}>
                 {results.slice(0, visibleCount).map((option) => {
@@ -136,7 +137,7 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
       <div className="astro-origin-footer">
         <div className="journey-actions">
           <button className="button button--quiet" type="button" onClick={onBack}>{copy.back}</button>
-          <button className="button button--primary" type="button" disabled={!city || catalogStatus === 'loading'} onClick={() => onCity(selected)}>{copy.next}</button>
+          <button className="button button--primary" type="button" disabled={!city || (catalogStatus === 'loading' && !loadedSources)} onClick={() => onCity(selected)}>{copy.next}</button>
           <button className="button button--quiet astro-city-skip" type="button" onClick={() => onCity(null)}>{labels.cityUnknown}</button>
         </div>
       </div>

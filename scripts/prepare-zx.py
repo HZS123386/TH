@@ -56,7 +56,7 @@ def install(stage):
         elif source.name != "index.html":
             shutil.copy2(source, site / source.name)
     for source in build.rglob("*"):
-        if source.suffix in {".js", ".css", ".html", ".svg"} and source.stat().st_size >= 1024:
+        if source.suffix in {".js", ".css", ".html", ".svg", ".json"} and source.stat().st_size >= 1024:
             (site / (source.relative_to(build).as_posix() + ".gz")).write_bytes(gzip.compress(source.read_bytes(), mtime=0))
     entry = site / "index.html.next"
     shutil.copyfile(build / "index.html", entry)

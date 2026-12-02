@@ -4,16 +4,17 @@ import { ASTRO_COPY } from '../astrology';
 import type { getCity } from '../astrology';
 import type { Language } from '../language';
 import landMap from '../assets/birth-globe-land.svg';
+import americasMap from '../assets/birth-globe-americas.svg';
 
 const RADIUS = 166;
 const CENTER = { x: 240, y: 225 };
 const radians = (degrees: number) => degrees * Math.PI / 180;
 
 // Matches the local Natural Earth land asset's orthographic projection.
-function project(latitude: number, longitude: number) {
+function project(latitude: number, longitude: number, western: boolean) {
   const phi = radians(latitude);
-  const lambda = radians(longitude - 110);
-  const tilt = radians(18);
+  const lambda = radians(longitude - (western ? -102 : 110));
+  const tilt = radians(western ? 26 : 18);
   return {
     x: CENTER.x + RADIUS * Math.cos(phi) * Math.sin(lambda),
     y: CENTER.y - RADIUS * (Math.cos(tilt) * Math.sin(phi) - Math.sin(tilt) * Math.cos(phi) * Math.cos(lambda)),
@@ -21,10 +22,10 @@ function project(latitude: number, longitude: number) {
   };
 }
 
-function gridLine(points: Array<[number, number]>) {
+function gridLine(points: Array<[number, number]>, western: boolean) {
   let visible = false;
   return points.map(([latitude, longitude]) => {
-    const point = project(latitude, longitude);
+    const point = project(latitude, longitude, western);
     if (point.depth <= 0) { visible = false; return ''; }
     const command = visible ? 'L' : 'M';
     visible = true;
@@ -32,15 +33,18 @@ function gridLine(points: Array<[number, number]>) {
   }).join('');
 }
 
-const GRATICULE = [
-  ...Array.from({ length: 12 }, (_, index) => gridLine(Array.from({ length: 61 }, (_, step) => [step * 3 - 90, index * 30 - 180]))),
-  ...[-60, -30, 0, 30, 60].map((latitude) => gridLine(Array.from({ length: 121 }, (_, step) => [latitude, step * 3 - 180]))),
-].join('');
+const GRATICULES = [false, true].map((western) => [
+  ...Array.from({ length: 12 }, (_, index) => gridLine(Array.from({ length: 61 }, (_, step) => [step * 3 - 90, index * 30 - 180]), western)),
+  ...[-60, -30, 0, 30, 60].map((latitude) => gridLine(Array.from({ length: 121 }, (_, step) => [latitude, step * 3 - 180]), western)),
+].join(''));
 const STARS = Array.from({ length: 17 }, (_, index) => ({ x: 22 + (index * 113) % 432, y: 30 + (index * 73) % 360 }));
 
 export function BirthGlobe({ city, language }: { city: ReturnType<typeof getCity>; language: Language }) {
   const id = useId().replace(/:/g, '');
-  const point = project(city?.latitude ?? 13.7563, city?.longitude ?? 100.5018);
+  const latitude = city?.latitude ?? 13.7563;
+  const longitude = city?.longitude ?? 100.5018;
+  const western = city?.country === 'US' && project(latitude, longitude, true).depth > project(latitude, longitude, false).depth;
+  const point = project(latitude, longitude, western);
   return (
     <figure className="astro-city-figure" data-city={city?.id ?? 'unselected'}>
       <svg className="birth-globe-visual" viewBox="0 0 480 480" aria-hidden="true" focusable="false">
@@ -77,8 +81,8 @@ export function BirthGlobe({ city, language }: { city: ReturnType<typeof getCity
         <circle cx="240" cy="225" r="181" fill="none" stroke="#8adbe9" strokeWidth=".7" strokeDasharray="25 175 50 310" opacity=".3" />
         <circle cx="240" cy="225" r={RADIUS} fill={`url(#${id}-ocean)`} />
         <g clipPath={`url(#${id}-sphere)`}>
-          <path d={GRATICULE} fill="none" stroke="#9bcde8" strokeWidth=".65" opacity=".14" />
-          <image href={landMap} width="480" height="480" />
+          <path d={GRATICULES[western ? 1 : 0]} fill="none" stroke="#9bcde8" strokeWidth=".65" opacity=".14" />
+          <image href={western ? americasMap : landMap} width="480" height="480" />
           <circle cx="240" cy="225" r={RADIUS} fill={`url(#${id}-shade)`} />
           <rect className="birth-globe-scan" x="60" y="40" width="360" height="105" fill={`url(#${id}-scan)`} />
           <circle cx="240" cy="225" r="164.5" fill="none" stroke={`url(#${id}-rim)`} strokeWidth="3" opacity=".34" />
