@@ -32,6 +32,14 @@ describe('shared report contract', () => {
     expect(publishedReading(response, 'zh')).toMatchObject({ full: null, claim: '10345', passages: { relationship: '土星落点' } });
     expect(publishedReading({ ...response, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
   });
+  it('uses the same portrait and choice-specific headings the LINE reader receives', () => {
+    const portrait = { title: '你留意到的停顿', text: '一次对话里的细节。' };
+    const first = { ...preview[0], title: portrait.title, paragraphs: [portrait.text, '出生星盘依据'], lunamu_voice: portrait };
+    const reading = publishedReading({ ...response, natal: { preview: [first, preview[1]], full: null } }, 'zh');
+    expect(reading.portrait).toEqual(portrait);
+    expect(reading.headings.relationship).toBe('已订婚');
+    expect(reading.overview).toBe('出生星盘依据');
+  });
   it('rejects the wrong language, legacy fallback and incomplete provider responses', () => {
     expect(() => publishedReading(response, 'th')).toThrow();
     expect(() => publishedReading({ ...response, method: { name: 'local' } }, 'zh')).toThrow();

@@ -6,6 +6,7 @@ import pytest
 
 from backend.app.main import create_app
 from backend.app import landing_features
+from backend.app.lunamu_voice import editorial_reading
 from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings, transport  # shared Roxy transport fixture
 
 
@@ -35,6 +36,10 @@ def test_lunamu_reading_and_claim(postgres_url, transport, language, known):
             assert not {"ascendant", "moon"} & {p["id"] for p in report["chart"]["planets"]}
         core = report["natal"]["preview"][1]
         passages = {p["key"]: p["text"] for p in core["lunamu"]}
+        portrait = report["natal"]["preview"][0]["lunamu_voice"]
+        assert portrait["text"] == report["natal"]["preview"][0]["paragraphs"][0]
+        assert portrait["title"] == report["natal"]["preview"][0]["title"]
+        assert ("timing" in passages) == known
         assert {"relationship", "color", "element", "lens_sun", "goal_education", "goal_travel"} <= passages.keys()
         assert all(p in "\n".join(core["paragraphs"]) for p in passages.values())
         assert http.post(route, headers=headers, json=payload).json()["id"] == report["id"]
@@ -67,6 +72,30 @@ def test_lunamu_reading_and_claim(postgres_url, transport, language, known):
         assert all(passages[key] != other_passages[key] for key in ("relationship", "element", "color"))
         assert "goal_friends" in other_passages and "goal_travel" not in other_passages
         assert len(transport[0]) == 1  # Same birth, recalculated reading, reused provider calculation.
+
+
+def test_lunamu_voice_uses_the_readers_aspects_and_local_transit_date():
+    names = {"sun": ("太阳", "白羊座", 0), "moon": ("月亮", "双子座", 2),
+             "mercury": ("水星", "白羊座", 0), "venus": ("金星", "金牛座", 1), "saturn": ("土星", "天秤座", 6)}
+    points = [{"id": key, "label": v[0], "sign_name": v[1], "sign_index": v[2]} for key, v in names.items()]
+    chart = {"precision": "exact", "planets": points, "aspects": [
+        {"planet1": "venus", "planet2": "mercury", "type": "sextile", "orb": 1.17},
+        {"planet1": "sun", "planet2": "moon", "type": "square", "orb": 2.34}]}
+    transits = {"state": "ready", "events": [{"datetime": "2026-12-27T22:00:00Z", "body": "Venus", "target": "Mercury",
+                 "aspect": "SEXTILE", "significance": 78, "orb": .18}]}
+    words = {"sextile": "六分相", "square": "四分相"}
+    def read(answers, sky):
+        portrait, passages = editorial_reading(answers, sky, "zh", words, transits, "Asia/Bangkok", lambda k: "已核对的星位")
+        return portrait, {p["key"]: p for p in passages}
+    portrait, rows = read({**ANSWERS, "goals": ["education", "friends"]}, chart)
+    assert "1.17°" in rows["element"]["text"] and "2.34°" in rows["relationship"]["text"]
+    assert "2026年12月28日" in rows["timing"]["text"] and "0.18°" in rows["timing"]["text"]
+    assert "上完课" in rows["color"]["title"] and "下课后" in rows["color"]["text"]
+    other_chart = {**chart, "precision": "estimated", "aspects": [], "planets": [
+        {**points[0], "sign_index": 1, "sign_name": "金牛座"}, *points[2:]]}
+    other, rows = read({**ANSWERS, "goals": ["marriage"], "relationship": "single", "gender": "female"}, other_chart)
+    assert other["title"] != portrait["title"] and "金星落在金牛座" in other["text"]
+    assert "timing" not in rows and "°" not in rows["element"]["text"] and "独立" in rows["color"]["text"]
 
 
 def test_lunamu_meta_dedup_and_privacy(postgres_url, monkeypatch):

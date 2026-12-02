@@ -40,6 +40,7 @@ def install(stage):
         git(stage, *apply, *pending, patch)
     backend = stage / "TH/backend"
     shutil.copyfile(ROOT / "integration/lunamu.py", backend / "app/lunamu.py")
+    shutil.copyfile(ROOT / "integration/lunamu_voice.py", backend / "app/lunamu_voice.py")
     shutil.copyfile(renderer, backend / "app/lunamu-line.mjs")
     migration = "20261202_lunamu_click.py"
     shutil.copyfile(ROOT / "integration" / migration, backend / "migrations/versions" / migration)

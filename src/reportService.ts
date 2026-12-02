@@ -42,6 +42,7 @@ export function reportInput(birth: Date, minutes: number | null, city: City | nu
 }
 type Payload = ReturnType<typeof reportInput>;
 type Section = { key: string; title: string; paragraphs: string[]; planet_paragraph_count?: number;
+  lunamu_voice?: { title: string; text: string };
   lunamu?: { key: string; title: string; text: string }[] };
 type ProviderPoint = { id: string; sign_index: number; longitude: number };
 type ResponseReport = {
@@ -51,6 +52,7 @@ type ResponseReport = {
   chart?: { planets: ProviderPoint[]; precision: string };
 };
 export type OnlineReading = { id: string; claim: string; overview: string; passages: Record<string, string>;
+  portrait?: { title: string; text: string }; headings: Record<string, string>;
   points: ProviderPoint[]; full: Section[] | null };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
 export function publishedReading(record: ResponseReport, language: string): OnlineReading {
@@ -58,7 +60,8 @@ export function publishedReading(record: ResponseReport, language: string): Onli
       record.preview_state !== 'ready' || record.input?.profile?.language !== language || !/^\d+$/.test(record.claim_code)) {
     throw Error('invalid_report');
   }
-  const overview = record.natal?.preview?.find((s) => s.key === 'chart_overview')?.paragraphs;
+  const opening = record.natal?.preview?.find((s) => s.key === 'chart_overview');
+  const overview = opening?.paragraphs;
   const items = record.natal?.preview?.find((s) => s.key === 'core_configurations')?.lunamu;
   if (!Array.isArray(overview) || !overview.length || !overview.every((p) => typeof p === 'string' && p.trim()) ||
       !Array.isArray(items) || !items.some((p) => p.key === 'relationship') || !items.some((p) => p.key === 'element') ||
@@ -68,7 +71,11 @@ export function publishedReading(record: ResponseReport, language: string): Onli
   const points = record.chart?.planets;
   if (!Array.isArray(points) || !points.some((p) => p.id === 'sun') || !points.every((p) =>
     Number.isInteger(p.sign_index) && p.sign_index >= 0 && p.sign_index < 12 && Number.isFinite(p.longitude))) throw Error('missing_chart');
-  return { id: record.id, claim: record.claim_code, overview: overview.join(' '), points,
+  const portrait = opening?.lunamu_voice;
+  const hasPortrait = typeof portrait?.title === 'string' && !!portrait.title.trim() && typeof portrait.text === 'string' && !!portrait.text.trim();
+  return { id: record.id, claim: record.claim_code, overview: (hasPortrait ? overview.slice(1) : overview).join(' '), points,
+    portrait: hasPortrait ? portrait : undefined,
+    headings: Object.fromEntries(items.map((p) => [p.key, p.title])),
     passages: Object.fromEntries(items.map((p) => [p.key, p.text])),
     full: record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null };
 }

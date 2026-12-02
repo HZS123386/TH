@@ -28,6 +28,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
   const [questionOpen, setQuestionOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'copy' | 'copied' | 'select'>('copy');
   const online = remote.reading;
+  const portrait = online?.portrait;
   const fullReportOpen = !!online?.full;
   const delivery = deliveryCopy[language];
   const fullContent = useRef<HTMLDivElement>(null);
@@ -39,27 +40,29 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
   const signature = reading.zodiac.label + ' · ' + reading.element.label;
   const shareText = [
     'LUNAMU · ' + signature,
+    ...(portrait ? [portrait.title] : []),
     reading.focus.label + ' · ' + reading.planet.label,
     reading.question.prompt,
     reading.focusAdvice,
   ].join('\n');
   const insights = [
     ...(reading.relationship ? [{
-      id: 'relationship', label: COPY[language].reveal.relationship, title: reading.relationship.label,
-      text: reading.relationship.reading, placement: online?.passages.relationship,
+      id: 'relationship', label: portrait ? COPY[language].reveal.relationship + ' · ' + reading.relationship.label : COPY[language].reveal.relationship,
+      title: portrait ? online.headings.relationship : reading.relationship.label,
+      text: portrait ? online.passages.relationship : reading.relationship.reading, placement: !portrait && online?.passages.relationship,
     }] : []),
     {
       id: 'focus',
       label: reading.favoriteElement ? labels.favoriteElement + ' · ' + reading.focus.label : reading.focus.label,
-      title: reading.focus.headline,
-      text: reading.focus.reading, placement: online?.passages.element,
+      title: portrait ? online.headings.element : reading.focus.headline,
+      text: portrait ? online.passages.element : reading.focus.reading, placement: !portrait && online?.passages.element,
       advice: reading.focusAdvice,
     },
     {
       id: 'planet',
       label: labels.energyPlanet + ' · ' + reading.planet.label,
-      title: reading.planet.energy,
-      text: reading.planet.reading, placement: online?.passages.color,
+      title: portrait ? online.headings.color : reading.planet.energy,
+      text: portrait ? online.passages.color : reading.planet.reading, placement: !portrait && online?.passages.color,
     },
   ];
 
@@ -116,11 +119,11 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
             <header>
               <p className="reading-kicker">{labels.zodiac} · {reading.zodiac.label}</p>
               <h2 id="report-reading-title" className="mt-1 text-[clamp(1.55rem,3.2vw,2.4rem)] leading-tight font-bold text-balance">
-                {reading.zodiac.headline}
+                {portrait?.title ?? reading.zodiac.headline}
               </h2>
-              <p className="reading-body mt-2">{reading.zodiac.reading}</p>
-              {reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
-              {online && <p className="reading-body mt-2">{online.overview}</p>}
+              <p className="reading-body mt-2">{portrait?.text ?? reading.zodiac.reading}</p>
+              {!portrait && reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
+              {!portrait && online && <p className="reading-body mt-2">{online.overview}</p>}
             </header>
             <dl className="space-y-3.5">
               {insights.map(({ id, label, title, text, advice, placement }) => (
@@ -138,6 +141,10 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
                   )}
                 </div>
               ))}
+              {online?.passages.timing && <div>
+                <dt><strong>{online.headings.timing}</strong></dt>
+                <dd className="reading-body mt-1">{online.passages.timing}</dd>
+              </div>}
             </dl>
           </div>
         </div>
@@ -147,6 +154,7 @@ export function Report({ language, reading, sky, remote, onBack, onReset }: Prop
             <Telescope size={19} aria-hidden="true" /> {astro.reportSky}
           </h3>
           <SkyReadout sky={sky} language={language} planet={reading.planet.id} />
+          {portrait && online.overview && <p className="reading-body mt-2 text-sm">{online.overview}</p>}
           {online && Object.entries(online.passages).filter(([key]) => key.startsWith('lens_')).map(([key, text]) =>
             <p key={key} className="reading-body mt-2 text-sm">{text}</p>)}
           {reading.natal?.rising && <p className="reading-body mt-2 text-sm">{reading.natal.rising}</p>}
