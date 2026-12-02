@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { inputFor, reportFixture } from "../../tests/fixtures/lifeReport";
-import { hasLifePreview, isLifeReport, lifeLabels, personalTopicKeys, legacyPersonalTopicKeys, marriagePreviewKeys, marriageTopicKeys, relationshipTopicKeys, previewGenerationProgress, reportGenerationProgress, type LifeReport } from "./lifeReport";
+import { hasLifePreview, isLifeReport, lifeLabels, lifeSignature, personalTopicKeys, legacyPersonalTopicKeys, marriagePreviewKeys, marriageTopicKeys, relationshipTopicKeys, previewGenerationProgress, reportGenerationProgress, type LifeReport } from "./lifeReport";
 import { reportContent } from "./reportContent";
 import { reportHtml } from "./reading";
 import { languages } from "./locales";
@@ -74,6 +74,26 @@ it("exports the Roxy natal sections for the edition the user can read", () => {
   expect(isLifeReport(report)).toBe(true);
   expect(reportGenerationProgress(report).phase).toBe("ready");
   expect(reportHtml(report, lifeLabels(report))).toContain("&lt;planet_details&gt;");
+});
+
+it("renders four Swiss reading excerpts and exports the stored edition after unlock", () => {
+  const keys = ["identity", "tensions", "life_scene", "timing"] as const;
+  const preview = keys.map(key => ({key, title: key, paragraphs: [`First ${key}. Second sentence.`]}));
+  const full = preview.map(s => ({...s, paragraphs: [s.paragraphs[0] + " Private third sentence."]}));
+  const report: LifeReport = {
+    ...reportFixture({...inputFor("zh"), report_kind: "marriage"}), version: "swiss-gemini-natal-1", format: "roxy-natal",
+    preview_state: "ready", full_state: "not_started", access: "preview", preview: null, chapters: [], plan: null,
+    natal: {preview, full: null}, progress: {completed: 0, total: 4}, generation_progress: undefined,
+    catalog: keys.map(key => ({key, title: key, questions: [], houses: [], ready: false})),
+  };
+  expect(isLifeReport(report)).toBe(true);
+  const html = reportHtml(report, lifeLabels(report));
+  expect(lifeSignature({...report.input, focus: "career"})).not.toEqual(lifeSignature({...report.input, focus: "wealth"}));
+  for (const s of preview) expect(html).toContain(s.paragraphs[0]);
+  expect(html).not.toContain("Private third sentence");
+  const unlocked: LifeReport = {...report, access: "full", full_state: "ready", progress: {completed: 4,total: 4}, natal: {preview,full}};
+  expect(isLifeReport(unlocked)).toBe(true);
+  expect(reportHtml(unlocked, lifeLabels(unlocked))).toContain("Private third sentence");
 });
 
 describe("personal Western report contract and export", () => {

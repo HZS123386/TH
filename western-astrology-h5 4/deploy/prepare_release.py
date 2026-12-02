@@ -110,6 +110,7 @@ def prepare(release: Path, version: str):
     }
     # Carry the configured writers and live checkout separately from the application archive.
     optional = [
+        'H5_GEMINI_API_KEY', 'H5_GEMINI_MODEL',
         'FORTUNE_FALLBACK_PROVIDER', 'WESTERN_REPORT_PROVIDER', 'WESTERN_REPORT_MODEL',
         'WESTERN_REVIEW_ENABLED', 'WESTERN_REVIEW_PROVIDER', 'WESTERN_REVIEW_MODEL',
         'WESTERN_REVIEW_FALLBACK_PROVIDER', 'WESTERN_REVIEW_FALLBACK_MODEL',

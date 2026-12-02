@@ -336,7 +336,7 @@ class BaziReports:
     def model_input(self, bundle):
         return {key: value for key, value in bundle.items() if key != "fixed_translations"}
 
-    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None):
+    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None, model=None):
         report_id, phase = report_usage_context.get()
         usage = usage if isinstance(usage, dict) else {}
         def count(value):
@@ -345,7 +345,7 @@ class BaziReports:
         with self.store.connect() as db:
             db.execute("INSERT INTO report_model_usage(created,report_id,phase,stage,reading,provider,model,request_id,"
                        "prompt_tokens,completion_tokens,cached_tokens,usage_received,validated,error_code,duration_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                       (time.time(), report_id, phase, bundle.get("stage", "reading"), bundle["reading"], self.provider, self.config.model,
+                       (time.time(), report_id, phase, bundle.get("stage", "reading"), bundle["reading"], self.provider, model or self.config.model,
                         request_id[:200] if isinstance(request_id, str) else None,
                         count(usage.get("prompt_tokens")), count(usage.get("completion_tokens")),
                         count(details.get("cached_tokens")) if isinstance(details, dict) else 0,
