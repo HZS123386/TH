@@ -10,6 +10,15 @@ const languages:{id:Language;label:string}[]=[{id:'th',label:'ภาษาไท
 const noticeVersion='h5-data-use-3';
 const focusOptions: NatalFocus[] = ['relationship', 'career', 'wealth', 'general'];
 const submissionKey='fate-birth-submission';
+const submissionBudgetMs = 17000;
+
+function savedSubmission() {
+  try {
+    const saved = sessionStorage.getItem(submissionKey);
+    if (saved) return JSON.parse(saved);
+  } catch {}
+  return history.state?.[submissionKey];
+}
 
 export function saveSubmission(record:unknown) {
   try {
@@ -67,7 +76,35 @@ export default function BirthForm(){
   useEffect(()=>{const menu=document.getElementById('birth-options');if(!menu)return;let gesture:{pointer:number;y:number;scroll:number;moved:boolean}|undefined;const down=(event:PointerEvent)=>{if(!(event.target as Element).closest('button'))return;gesture={pointer:event.pointerId,y:event.clientY,scroll:menu.scrollTop,moved:false}};const move=(event:PointerEvent)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const delta=gesture.y-event.clientY;if(Math.abs(delta)>6)gesture.moved=true;if(!gesture.moved)return;menu.scrollTop=gesture.scroll+delta;event.preventDefault();event.stopPropagation()};const up=(event:PointerEvent)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const moved=gesture.moved;gesture=undefined;if(moved){event.preventDefault();event.stopPropagation();return}const button=(event.target as Element).closest<HTMLButtonElement>('button[role="option"]');const index=button?[...menu.querySelectorAll('button[role="option"]')].indexOf(button):-1;if(index>=0&&options[index]){event.preventDefault();event.stopPropagation();choose(options[index])}};menu.addEventListener('pointerdown',down);menu.addEventListener('pointermove',move,{passive:false});menu.addEventListener('pointerup',up);menu.addEventListener('pointercancel',up);return()=>{menu.removeEventListener('pointerdown',down);menu.removeEventListener('pointermove',move);menu.removeEventListener('pointerup',up);menu.removeEventListener('pointercancel',up)}},[options,language]);
   const visit=()=>{try{return JSON.parse(window.fateH5?.visitContext?.()||'{}')}catch{return {}}};
   const track=(action:string)=>{try{const context=visit();const owner=context.id&&window.fateH5?.ownerKey?.();if(owner)window.fateH5?.trackActivity?.(JSON.stringify({...context,activity:{page:'birth_form',action}}),owner,'/api/landing/visits')}catch{}};
-  const request=async(path:string,body?:unknown,id?:string)=>{const owner=window.fateH5?.ownerKey?.()||'';const context=visit();const headers:Record<string,string>={'Accept-Language':language,'X-Report-Key':owner};if(context.id)headers['X-Visit-Id']=context.id;if(body)headers['Content-Type']='application/json';if(id)headers['Idempotency-Key']=id;let last:unknown;for(let i=0;i<3;i++){const controller=new AbortController();const timer=setTimeout(()=>controller.abort(),15000);try{const response=await fetch(path,{method:body?'POST':'GET',headers,cache:'no-store',signal:controller.signal,body:body?JSON.stringify(body):undefined});if(!response.ok)throw Object.assign(Error(response.status===429?'busy':'network'),{status:response.status});return await response.json()}catch(error){last=error;if(i===2||(error as {status?:number}).status&&Number((error as {status?:number}).status)<500)break}finally{clearTimeout(timer)}await new Promise(resolve=>setTimeout(resolve,300*(i+1)))}throw last};
+  const request = async (path:string, body?:unknown, id?:string, deadline = performance.now() + submissionBudgetMs) => {
+    const owner = window.fateH5?.ownerKey?.() || '';
+    const context = visit();
+    const headers:Record<string,string> = {'Accept-Language':language,'X-Report-Key':owner};
+    if (context.id) headers['X-Visit-Id'] = context.id;
+    if (body) headers['Content-Type'] = 'application/json';
+    if (id) headers['Idempotency-Key'] = id;
+    let last:unknown = Error('network');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(),Math.min(8000,remaining));
+      try {
+        const response = await fetch(path,{method:body ? 'POST' : 'GET',headers,cache:'no-store',signal:controller.signal,
+          body:body ? JSON.stringify(body) : undefined});
+        if (!response.ok) throw Object.assign(Error(response.status === 429 ? 'busy' : 'network'),{status:response.status});
+        return await response.json();
+      } catch (error) {
+        last = error;
+        const status = (error as {status?:number}).status;
+        if (status && status < 500) break;
+      } finally { window.clearTimeout(timer); }
+      const delay = 300 * (attempt + 1);
+      if (attempt === 2 || performance.now() + delay >= deadline) break;
+      await new Promise(resolve => window.setTimeout(resolve,delay));
+    }
+    throw last;
+  };
   const openReport = (report:LifeReport) => {
     const id = report?.id;
     if (typeof id !== 'string' || !/^[-_A-Za-z0-9]{8,128}$/.test(id)) throw Error('bad');
@@ -85,13 +122,101 @@ export default function BirthForm(){
       location.reload();
     }
   };
-  const submit=async(event:FormEvent)=>{event.preventDefault();if(busy)return;track('click_generate_report');if(!date||date<'1901-01-01'||date>maxDate){setMessage(copy.ui.invalidDate);document.getElementById('birth-date-trigger')?.focus();track('invalid_form');return}if(!unknown&&!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)){setMessage(copy.ui.timeRequired);document.getElementById('birth-time-trigger')?.focus();track('invalid_form');return}if(!place||place.countryCode!==country||!place.timeZone){setMessage(copy.ui.invalidPlace);cityRef.current?.focus();setOptionsOpen(true);track('invalid_form');return}setBusy(true);setMessage('');document.activeElement instanceof HTMLElement&&document.activeElement.blur();const input={report_kind:focus==='relationship'?'marriage':'fortune',focus,profile:{display_name:'',birth_date:date,birth_time:unknown?null:time,birthplace:`${place.nameEnglish||''}, ${place.countryCode}`,timezone:place.timeZone,language,country_code:place.countryCode,location_id:place.id||null,latitude:null,longitude:null},year:new Date().getFullYear()};window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{profile:input.profile}}));const status=document.getElementById('fate-generation-status');if(status)status.hidden=false;const context=visit();const record={id:uuid(),owner:window.fateH5?.ownerKey?.()||'',input,place,language,path:location.pathname+location.search,visit:context};try{const [config,consent]=await Promise.all([request('/api/landing/config'),request('/api/landing/consents',{notice_version:noticeVersion,granted:true})]);if(config?.notice_version!==noticeVersion||consent?.accepted!==true)throw Error('consent');track('generate');saveSubmission({...record,sent:true});const report=await request('/api/life-reports?wait=false',{...input,...(context.id?{landing_visit:context}:{})},record.id);openReport(report)}catch(error){setBusy(false);if(status)status.hidden=true;setMessage((error as Error).message==='consent'?copy.jy.consentError:(error as Error).message==='bad'?copy.ui.badResult:copy.ui.network)}};
-  useEffect(()=>{let active=true;let saved:any;try{saved=JSON.parse(sessionStorage.getItem(submissionKey)||'null')}catch{}saved=saved||history.state?.[submissionKey];if(!saved?.id||saved.path!==location.pathname+location.search||saved.owner!==window.fateH5?.ownerKey?.())return;
+  const submit = async (event:FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    track('click_generate_report');
+    if (!date || date < '1901-01-01' || date > maxDate) {
+      setMessage(copy.ui.invalidDate);
+      document.getElementById('birth-date-trigger')?.focus();
+      track('invalid_form');
+      return;
+    }
+    if (!unknown && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      setMessage(copy.ui.timeRequired);
+      document.getElementById('birth-time-trigger')?.focus();
+      track('invalid_form');
+      return;
+    }
+    if (!place || place.countryCode !== country || !place.timeZone) {
+      setMessage(copy.ui.invalidPlace);
+      cityRef.current?.focus();
+      setOptionsOpen(true);
+      track('invalid_form');
+      return;
+    }
+    setBusy(true);
+    setMessage('');
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    const input = {report_kind:focus === 'relationship' ? 'marriage' : 'fortune',focus,
+      profile:{display_name:'',birth_date:date,birth_time:unknown ? null : time,birthplace:`${place.nameEnglish || ''}, ${place.countryCode}`,
+        timezone:place.timeZone,language,country_code:place.countryCode,location_id:place.id || null,latitude:null,longitude:null},
+      year:new Date().getFullYear()};
+    const startedAt = performance.now();
+    const deadline = startedAt + submissionBudgetMs;
+    window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{profile:input.profile,startedAt}}));
+    const status = document.getElementById('fate-generation-status');
+    if (status) status.hidden = false;
+    const owner = window.fateH5?.ownerKey?.() || '';
+    const path = location.pathname + location.search;
+    const previous = savedSubmission();
+    const sameSubmission = previous?.sent === true && previous.owner === owner && previous.path === path
+      && JSON.stringify(previous.input) === JSON.stringify(input);
+    const context = visit();
+    const record = {id:sameSubmission ? previous.id : uuid(),owner,input,place,language,path,visit:context};
+    try {
+      const [config,consent] = await Promise.all([request('/api/landing/config',undefined,undefined,deadline),
+        request('/api/landing/consents',{notice_version:noticeVersion,granted:true},undefined,deadline)]);
+      if (config?.notice_version !== noticeVersion || consent?.accepted !== true) throw Error('consent');
+      track('generate');
+      saveSubmission({...record,sent:true});
+      const report = await request('/api/life-reports?wait=false',{...input,...(context.id ? {landing_visit:context} : {})},record.id,deadline);
+      openReport(report);
+    } catch (error) {
+      setBusy(false);
+      if (status) status.hidden = true;
+      const reason = (error as Error).message;
+      setMessage(reason === 'consent' ? copy.jy.consentError : reason === 'bad' ? copy.ui.badResult
+        : reason === 'busy' ? copy.generation.busy : copy.ui.network);
+    }
+  };
+  useEffect(()=>{let active=true;const saved=savedSubmission();if(!saved?.id||saved.path!==location.pathname+location.search||saved.owner!==window.fateH5?.ownerKey?.())return;
     if (saved.sent !== true) {
       saveSubmission(null);
       return;
     }
-    setBusy(true);const status=document.getElementById('fate-generation-status');if(status)status.hidden=false;window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{profile:saved.input?.profile}}));void (async()=>{try{let report;try{report=await request('/api/life-reports/submissions/'+encodeURIComponent(saved.id))}catch(error){if((error as {status?:number}).status!==404)throw error}if(!report){report=await request('/api/life-reports?wait=false',{...saved.input,...(saved.visit?.id?{landing_visit:saved.visit}:{})},saved.id)}if(active)openReport(report)}catch{if(active){setBusy(false);if(status)status.hidden=true;setMessage(copy.ui.network)}}})();return()=>{active=false}},[]);
+    const profile = saved.input?.profile;
+    if (profile?.birth_date && Number.isFinite(Date.parse(profile.birth_date + 'T00:00:00Z'))) {
+      setDate(profile.birth_date);
+      setTime(profile.birth_time || '');
+      setUnknown(profile.birth_time === null);
+      if (saved.place?.id && saved.place.timeZone) {
+        setPlace(saved.place);
+        setCity(placeName(saved.place));
+      }
+    }
+    setBusy(true);
+    const status = document.getElementById('fate-generation-status');
+    if (status) status.hidden = false;
+    window.dispatchEvent(new CustomEvent('fate-generation-state',{detail:{profile:saved.input?.profile}}));
+    const deadline = performance.now() + submissionBudgetMs;
+    void (async () => {
+      try {
+        let report;
+        try { report = await request('/api/life-reports/submissions/' + encodeURIComponent(saved.id),undefined,undefined,deadline); }
+        catch (error) { if ((error as {status?:number}).status !== 404) throw error; }
+        if (!report) report = await request('/api/life-reports?wait=false',{...saved.input,...(saved.visit?.id ? {landing_visit:saved.visit} : {})},saved.id,deadline);
+        if (active) openReport(report);
+      } catch {
+        if (active) {
+          setBusy(false);
+          if (status) status.hidden = true;
+          setMessage(copy.ui.network);
+        }
+      }
+    })();
+    return () => { active = false; };
+  },[]);
   const optionPointer=(_event:ReactPointerEvent<HTMLButtonElement>,_item:Place)=>{};
   return <><header className="birth-header"><div className="birth-brand">✦ FATE</div><div id="birth-language-picker"><button type="button" id="birth-language" aria-haspopup="listbox" aria-expanded={languageOpen} disabled={busy} onClick={()=>setLanguageOpen(value=>!value)}>{languages.find(item=>item.id===language)?.label}</button><div id="birth-languages" role="listbox" hidden={!languageOpen}>{languages.map(item=><button type="button" key={item.id} data-language={item.id} aria-current={item.id===language} onClick={()=>{setLanguage(item.id);setLanguageOpen(false)}}>{item.label}</button>)}</div></div></header><div id="birth-content"><section className="birth-portrait"><img src="assets/assets/images/astrologer-900.webp" alt="" width="1199" height="1312" decoding="async"/><div className="birth-name"><strong>{words.name}</strong><small>{words.role}</small></div><div className="birth-caption"><h1>{words.headline}</h1><p>{words.note}</p></div></section><form id="birth-form" noValidate onSubmit={submit}><h2>{words.formTitle}</h2><p className="birth-hint">{words.formCaption}</p><label htmlFor="birth-date-trigger"><span id="birth-date-label">{copy.jy.date}</span><small>{copy.jy.calendar}</small></label><input id="birth-date" type="date" min="1901-01-01" max={maxDate} value={date} readOnly required hidden/><button className="birth-picker-trigger" id="birth-date-trigger" type="button" aria-haspopup="dialog" aria-controls="birth-picker" aria-labelledby="birth-date-label birth-date-value" disabled={busy} onClick={()=>setPicker('date')}><span id="birth-date-value">{dateLabel}</span><span className="birth-picker-icon birth-picker-calendar" aria-hidden="true"/></button><div className="birth-row"><label id="birth-time-label" htmlFor="birth-time-trigger">{copy.jy.time}</label><label className="birth-check"><input type="checkbox" id="birth-unknown" checked={unknown} disabled={busy} onChange={event=>setUnknown(event.target.checked)}/><span>{copy.jy.unknown}</span></label></div><input id="birth-time" type="time" value={time} readOnly required hidden disabled={unknown}/><button className="birth-picker-trigger" id="birth-time-trigger" type="button" aria-haspopup="dialog" aria-controls="birth-picker" aria-labelledby="birth-time-label birth-time-value" disabled={unknown||busy} onClick={()=>setPicker('time')}><span id="birth-time-value">{time||'--:--'}</span><span className="birth-picker-icon birth-picker-clock" aria-hidden="true"/></button><label htmlFor="birth-city">{copy.jy.city}</label><div className={`birth-location ${optionsOpen?'options-open':''}`}><div id="birth-options-shield" aria-hidden="true" hidden={!optionsOpen}
     onPointerDown={event=>{
