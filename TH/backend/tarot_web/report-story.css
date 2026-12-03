@@ -7,7 +7,8 @@ body.report-v8 .report-v5-shell.report-story-shell{width:calc(100% - 32px);max-w
 .report-cover>h1{font:400 27px/1.48 var(--serif);letter-spacing:.025em;color:#f1dec0;margin:0 auto 11px;max-width:410px;text-wrap:balance;overflow-wrap:anywhere}
 .report-cover>.reading-meta{justify-content:center;display:flex;flex-wrap:wrap;gap:4px 7px;font-size:10px;line-height:1.7;color:#b39bb9;margin:0}
 .report-mira-note{display:flex;gap:12px;align-items:flex-start;text-align:left;margin:22px 0 14px;padding:15px 14px;border:1px solid #a98d6b3b;border-radius:10px;background:linear-gradient(115deg,#49344850,#2a203728)}
-.report-mira-note>img{width:40px;height:40px;flex:0 0 40px;border-radius:50%;object-fit:cover;object-position:50% 18%;border:1px solid #e2be836b;filter:saturate(.8)}
+.report-mira-portrait{width:40px;height:40px;flex:0 0 40px;overflow:hidden;border:1px solid #e2be836b;border-radius:8px;background:#251832;filter:saturate(.8)}
+.report-mira-portrait img{width:100%;height:100%;object-fit:cover;transform:scale(1.9);transform-origin:center top}
 .report-mira-note>div{min-width:0;flex:1}
 .report-mira-note strong{display:block;font-weight:400;font-size:12px;line-height:1.7;color:#e0c4bb;margin-bottom:4px}
 .report-mira-note p{font-size:12px;line-height:1.85;color:#c5afcc;margin:0}
@@ -16,6 +17,7 @@ body.report-v8 .report-v5-shell.report-story-shell{width:calc(100% - 32px);max-w
 .report-spread-stage:after{content:"✧";position:absolute;z-index:-1;top:3px;left:50%;transform:translateX(-50%);font:16px/1 Georgia,serif;color:#c2a46c99}
 body.report-v8 .report-story-shell .report-spread-stage .report-spread{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px;width:100%;max-width:327px;margin:0 auto}
 body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="1"]{grid-template-columns:1fr;max-width:119px}
+body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="4"]{grid-template-columns:repeat(4,minmax(0,1fr));gap:9px 6px;max-width:360px}
 body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="5"]{grid-template-columns:repeat(4,minmax(0,1fr));gap:11px 8px;max-width:360px}
 body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="5"]>.report-card,body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="5"]>.report-card:last-child{grid-column:auto;min-width:0}
 body.report-v8 .report-story-shell .report-spread-stage .report-spread[data-count="5"]>.report-card:first-child{grid-column:1/-1;width:88px;justify-self:center;margin-bottom:0}
@@ -141,7 +143,7 @@ html[lang=th] .report-purchase-bar .primary{font-size:12px;line-height:1.6;lette
  body.report-v8 .report-v5-shell.report-story-shell{width:calc(100% - 28px)}
  .report-cover>h1{font-size:24px}
  .report-mira-note{padding:12px 10px;gap:10px}
- .report-mira-note>img{width:34px;height:34px;flex-basis:34px}
+ .report-mira-portrait{width:34px;height:34px;flex-basis:34px}
  .report-mira-note p{font-size:11px}
  .report-spread-stage{padding-left:2px;padding-right:2px}
  body.report-v8 .report-story-shell .report-spread-stage .report-spread{gap:10px}

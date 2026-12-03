@@ -20,15 +20,72 @@
       positions:[{zh:'当前处境',th:'สถานการณ์ปัจจุบัน'},{zh:'方向一的吸引',th:'สิ่งที่ดึงดูดในทางเลือกแรก'},{zh:'方向一的代价',th:'สิ่งที่ต้องแลกในทางเลือกแรก'},{zh:'方向二的吸引',th:'สิ่งที่ดึงดูดในทางเลือกที่สอง'},{zh:'方向二的代价',th:'สิ่งที่ต้องแลกในทางเลือกที่สอง'}]
     }
   };
-  function matchSpread(question){
-    const text=String(question||'').trim().toLowerCase();
-    // Explicit alternatives take priority over "today". A bare "怎么选择" is not enough.
-    const explicitChoice=/二选一|两难|要不要|该不该|(?:辞职|离职|跳槽|换工作|分手|复合|表白|放下|继续|联系|离开|接受|拒绝).{0,8}(?:吗|么|好不好)|是否.{0,24}(?:辞职|离职|分手|复合|表白|继续|联系|离开)|选(?:择)?哪(?:一|个|条|种|边)|两个(?:方向|选择|选项|方案)|两(?:条路|种选择)|(?:继续|坚持).{0,18}(?:或|还是|与|和).{0,8}(?:放下|放弃|结束|分手)|(?:放下|放弃|结束|分手).{0,18}(?:或|还是|与|和).{0,8}(?:继续|坚持)|ลาออก|เลือก.{0,48}(?:ระหว่าง|หรือ)|(?:ควร|จะ).{0,48}(?:หรือไม่|ดีไหม)|(?:ไปต่อ|อยู่ต่อ).{0,30}(?:หรือ|พอ|หยุด|ออก)|สองทางเลือก|สองตัวเลือก|ตัดสินใจระหว่าง/iu.test(text);
-    const chineseAlternative=/(?:继续|放下|分手|复合|辞职|留下|跳槽|表白|主动|等待|联系|接受|拒绝|离开|换工作|坚持|放弃|选|选择|方案|方向).{0,24}还是.{1,28}/u.test(text);
-    const thaiAlternative=/(?:ไปต่อ|เลิก|อยู่ต่อ|จากไป|เริ่ม|หยุด|บอก|รอ|ติดต่อ|รับ|ปฏิเสธ).{0,24}หรือ.{1,28}/u.test(text);
-    if(explicitChoice||chineseAlternative||thaiAlternative)return {spreadId:'decision',reason:{zh:'问题里有明确的取舍或两个方向，适合把各自的吸引与代价放在一起比较。',th:'คำถามมีการตัดสินใจหรือสองทางเลือกชัดเจน จึงเหมาะกับการเปรียบเทียบสิ่งที่ดึงดูดและสิ่งที่ต้องแลกของแต่ละทาง'}};
-    if(/今天|此刻|今日|当下|一句|提醒|现在先做什么|วันนี้|ตอนนี้|ขณะนี้|เตือนใจ|ข้อความสั้น|คำแนะนำสั้น/iu.test(text))return {spreadId:'single',reason:{zh:'问题聚焦今天、此刻或一个提醒，用一张牌集中看眼前可以尝试的一步。',th:'คำถามเน้นวันนี้ ตอนนี้ หรือข้อเตือนใจ จึงใช้ไพ่หนึ่งใบเพื่อมองก้าวเล็ก ๆ ที่ลองทำได้ตรงหน้า'}};
-    return {spreadId:'relationship',reason:{zh:'先从现状、卡点和建议梳理问题，三张解析牌阵能提供三个清晰的观察角度。',th:'เริ่มทำความเข้าใจจากสถานการณ์ สิ่งที่ติดค้าง และคำแนะนำ ผังไพ่สามใบจึงให้มุมมองที่ชัดเจนสามด้าน'}};
+  const localized = ([zh, th]) => ({ zh, th });
+  const questionSpreads = [
+    ['universal', ['万能三牌阵', 'ผังไพ่สามใบแบบอิสระ'], ['围绕你问的这件事，用三张牌从不同角度看看。', 'ใช้ไพ่สามใบมองเรื่องที่คุณถามจากคนละมุม'],
+      [['第 1 张', 'ใบที่ 1'], ['第 2 张', 'ใบที่ 2'], ['第 3 张', 'ใบที่ 3']]],
+    ['timeline', ['时间流', 'ลำดับเวลา'], ['看这件事过去发生了什么、现在到了哪一步，接下来可能怎么变。', 'ดูว่าเกิดอะไรขึ้นก่อนหน้านี้ ตอนนี้อยู่ตรงไหน และต่อไปอาจเปลี่ยนยังไง'],
+      [['过去', 'อดีต'], ['现在', 'ปัจจุบัน'], ['未来', 'แนวโน้มในอนาคต']]],
+    ['triangle', ['圣三角', 'สามเหลี่ยม'], ['看事情是怎么开始的、现在是什么情况、接下来可能会怎样。', 'ดูว่าเรื่องนี้เริ่มจากอะไร ตอนนี้เป็นยังไง และต่อไปอาจเกิดอะไรขึ้น'],
+      [['问题原因', 'สาเหตุของปัญหา'], ['问题状况', 'สภาพปัญหา'], ['将来结果', 'ผลที่อาจเกิดขึ้น']]],
+    ['other-perspective', ['他心她心', 'มุมมองของอีกฝ่าย'], ['看对方现在的状态、可能在想什么，以及接下来可能会怎么做。', 'ดูว่าตอนนี้อีกฝ่ายเป็นยังไง เขาอาจคิดอะไร และต่อไปอาจทำอะไร'],
+      [['对方当前状态', 'สถานะของอีกฝ่ายตอนนี้'], ['对方真实想法', 'สิ่งที่อีกฝ่ายอาจคิด'], ['行动倾向', 'แนวโน้มการกระทำ']]],
+    ['crush', ['暗恋牌阵', 'คนที่แอบชอบ'], ['看对方对你的印象、可能怎么想你，以及你可以试着做什么。', 'ดูว่าเขาประทับใจอะไรในตัวคุณ เขาอาจคิดยังไงกับคุณ และคุณลองทำอะไรได้บ้าง'],
+      [['TA对你的印象', 'ความประทับใจที่มีต่อคุณ'], ['TA对你的想法', 'สิ่งที่เขาอาจคิดเกี่ยวกับคุณ'], ['指引牌', 'ไพ่แนะนำ']]],
+    ['love-triangle', ['爱情三角', 'สามมุมของความรัก'], ['看你现在的感受、对方的状态，以及你们接下来可能怎么相处。', 'ดูว่าตอนนี้คุณรู้สึกยังไง อีกฝ่ายเป็นยังไง และต่อไปคุณสองคนอาจเข้าหากันแบบไหน'],
+      [['你的状态', 'สถานะของคุณ'], ['对方状态', 'สถานะของอีกฝ่าย'], ['发展趋势', 'แนวโน้มความสัมพันธ์']]],
+    ['reunion', ['复合评估', 'ประเมินการกลับมาคบกัน'], ['看当初为什么分开、现在各自过得怎样、还有什么没解决，以及有没有机会再联系。', 'ดูว่าทำไมถึงเลิกกัน ตอนนี้แต่ละคนเป็นยังไง ยังมีเรื่องไหนค้างอยู่ และมีโอกาสกลับมาคุยกันไหม'],
+      [['分手原因', 'เหตุที่เลิกกัน'], ['双方现状', 'สถานะของทั้งสองฝ่าย'], ['复合障碍', 'อุปสรรคในการกลับมาคบ'], ['复合机会', 'โอกาสกลับมาคบ']]],
+    ['breakup-choice', ['分手抉择', 'ตัดสินใจเรื่องการเลิกรา'], ['看让你想分开的原因、让你想留下的理由、分开后的变化，以及哪条路更适合你。', 'ดูเหตุที่อยากเลิก เหตุที่ยังอยากอยู่ต่อ อะไรอาจเปลี่ยนถ้าแยกกัน และทางไหนเหมาะกับคุณกว่า'],
+      [['分手原因', 'เหตุที่คิดจะเลิก'], ['挽留价值', 'คุณค่าของการประคองความสัมพันธ์'], ['分手影响', 'ผลของการเลิกรา'], ['最佳选择', 'ทางเลือกที่เหมาะสม']]],
+    ['crisis', ['危机处理', 'รับมือภาวะวิกฤต'], ['看眼前是什么问题、会带来什么影响、各方怎么想，以及可以先做哪一步。', 'ดูว่าปัญหาตรงหน้าคืออะไร อาจกระทบอะไรบ้าง แต่ละฝ่ายคิดยังไง และควรเริ่มทำอะไร'],
+      [['问题本质', 'แก่นของปัญหา'], ['威胁程度', 'ระดับความเสี่ยง'], ['双方立场', 'จุดยืนของทั้งสองฝ่าย'], ['解决建议', 'แนวทางแก้ไข']]],
+    ['exam', ['考试牌阵', 'เรื่องการสอบ'], ['看你准备得怎样、哪里可能比较难，以及考试可能会有什么结果。', 'ดูว่าคุณพร้อมแค่ไหน ตรงไหนอาจยาก และผลสอบอาจออกมาแบบไหน'],
+      [['准备程度', 'ระดับความพร้อม'], ['考试难度', 'ความยากของการสอบ'], ['可能结果', 'ผลที่เป็นไปได้']]],
+    ['career', ['职业发展', 'เส้นทางอาชีพ'], ['看工作现状、手头的机会、可能遇到的难处，以及下一步可以往哪走。', 'ดูว่างานตอนนี้เป็นยังไง มีโอกาสอะไร อาจติดตรงไหน และก้าวต่อไปไปทางไหนดี'],
+      [['当前状况', 'สถานการณ์ปัจจุบัน'], ['机遇', 'โอกาส'], ['挑战', 'ความท้าทาย'], ['发展方向', 'ทิศทางการเติบโต']]],
+    ['lost-item', ['失物寻找', 'ตามหาของหาย'], ['回想东西最后出现时的情况，看看有什么线索、可以先去哪里找。', 'นึกถึงตอนที่เห็นของครั้งสุดท้าย ดูว่ามีเบาะแสอะไรและควรเริ่มหาที่ไหน'],
+      [['物品状态', 'สภาพของสิ่งของ'], ['方位提示', 'เบาะแสเรื่องตำแหน่ง'], ['寻找建议', 'คำแนะนำในการค้นหา']]],
+    ['short-term', ['短期运势', 'แนวโน้มระยะสั้น'], ['看你这几天的状态、事情可能怎么变，以及现在可以先做什么。', 'ดูว่าช่วงนี้คุณเป็นยังไง อะไรอาจเปลี่ยน และตอนนี้เริ่มทำอะไรได้บ้าง'],
+      [['近期状态', 'สถานะช่วงนี้'], ['发展方向', 'ทิศทางต่อจากนี้'], ['建议', 'คำแนะนำ']]],
+    ['relationship-assessment', ['关系评估', 'ประเมินความสัมพันธ์'], ['三张牌分别看你怎么想、对方是什么态度，以及你们接下来可能会怎么相处。', 'ไพ่สามใบจะดูว่าคุณคิดยังไง อีกฝ่ายมีท่าทียังไง และความสัมพันธ์อาจเป็นยังไงต่อ'],
+      [['你的看法', 'มุมมองของคุณ'], ['对方态度', 'ท่าทีของอีกฝ่าย'], ['关系走向', 'แนวโน้มความสัมพันธ์']]],
+    ['conflict', ['化解矛盾', 'คลี่คลายความขัดแย้ง'], ['看分歧从哪来、对方可能怎么想、怎么开口比较好，以及谈过之后可能会怎样。', 'ดูว่าเริ่มไม่ลงรอยกันตรงไหน อีกฝ่ายอาจคิดอะไร ควรเริ่มคุยยังไง และหลังคุยแล้วอาจเป็นยังไงต่อ'],
+      [['问题原因', 'สาเหตุของปัญหา'], ['对方心态', 'มุมคิดของอีกฝ่าย'], ['解决方法', 'วิธีคลี่คลาย'], ['发展趋势', 'แนวโน้มต่อจากนี้']]],
+    ['two-options', ['二选一', 'เปรียบเทียบสองทางเลือก'], ['先看你现在的情况，再按你提到的顺序看看每个选择可能带来什么。', 'ดูสถานการณ์ของคุณก่อน แล้วเทียบทีละทางตามลำดับที่คุณเล่าว่าแต่ละทางอาจพาไปเจออะไร'],
+      [['现状分析', 'วิเคราะห์สถานการณ์ตอนนี้'], ['选择A结果', 'ผลของทางเลือก A'], ['选择B结果', 'ผลของทางเลือก B']]],
+  ].map(([id, name, description, positions]) => ({
+    id, name: localized(name), description: localized(description), count: positions.length,
+    positions: positions.map(localized), questionFirst: true,
+  }));
+  for (const spread of questionSpreads) spreads[spread.id] = spread;
+
+  // Match the question's intent before matching its subject or time frame.
+  function validFocus(focus) {
+    return !!focus && ['zh', 'th'].every(lang => typeof focus[lang] === 'string' &&
+      focus[lang].trim() === focus[lang] && focus[lang].length >= 2 && focus[lang].length <= 32 &&
+      !/[\x00\r\n<>]/u.test(focus[lang])) && /[\u3400-\u9fff]/u.test(focus.zh) && /[\u0e01-\u0e5b]/u.test(focus.th);
+  }
+
+  function validFocuses(focus) {
+    return Array.isArray(focus) && focus.length === 3 && focus.every(validFocus) &&
+      ['zh', 'th'].every(lang => new Set(focus.map(item => item[lang])).size === 3);
+  }
+
+  function cardPositions(report) {
+    const spread = spreads[report?.spreadId] || spreads.relationship;
+    const planned = report?.questionPlan?.positions;
+    if (planned?.length === spread.count) return planned.map(position => position.name);
+    const focus = report?.cards?.map(card => card.focus) || report?.focus;
+    return spread.id === 'universal' && validFocuses(focus) ? focus : spread.positions;
+  }
+
+  function payloadCards(report) {
+    const focus = report.cards.map(card => card.focus);
+    if (report.spreadId === 'universal' && validFocuses(focus)) {
+      return report.cards.map(({ id, reversed, focus }) => ({ id, reversed, focus }));
+    }
+    return report.cards.map(({ id, reversed }) => ({ id, reversed }));
   }
   function clarifyQuestion(question){
     // Only exact broad phrases need a follow-up; short but specific questions pass through.
@@ -59,5 +116,5 @@
   function validCards(cards,n){return Array.isArray(cards)&&cards.length===n&&cards.every(c=>c&&typeof c==='object'&&Number.isInteger(c.id)&&c.id>=0&&c.id<22&&typeof c.reversed==='boolean')&&new Set(cards.map(c=>c.id)).size===n}
   function validReport(r){const spreadId=r?.spreadId===undefined?'relationship':r.spreadId;const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;return !!r&&!!spread&&typeof r.id==='string'&&/^MIRA-[A-Z0-9-]+$/.test(r.id)&&typeof r.topic==='string'&&typeof r.question==='string'&&r.question.length<=180&&Number.isFinite(r.created)&&validCards(r.cards,spread.count)&&typeof r.unlocked==='boolean'}
   function makeReport(topic,question,cards,spreadId='relationship'){const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;if(!spread)throw new Error('Unknown spread');if(!validCards(cards,spread.count))throw new Error('Select '+spread.count+' different cards');return {id:'MIRA-'+Date.now().toString(36).toUpperCase()+'-'+randomInt(1679616).toString(36).padStart(4,'0').toUpperCase(),topic,question:String(question||'').trim().slice(0,180),spreadId,cards:cards.map(c=>({...c})),created:Date.now(),unlocked:false,plan:[false,false,false],messages:[]}}
-  root.TarotCore={randomInt,shuffle,validCards,validReport,makeReport,spreads,matchSpread,clarifyQuestion};
+  root.TarotCore={randomInt,shuffle,validCards,validReport,makeReport,spreads,questionSpreads,clarifyQuestion,cardPositions,validFocuses,payloadCards};
 })(typeof window==='undefined'?globalThis:window);
