@@ -77,12 +77,11 @@
   inset: -12%;
   border-radius: 50%;
   background: radial-gradient(circle, var(--folio-tint), transparent 67%);
-  opacity: .3;
-  transition: opacity .9s;
+  opacity: .55;
 }
-.folio-portrait[data-lit="true"]::before { opacity: .55; }
 .folio-dial { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--folio-light); stroke: currentColor; }
-.folio-dial-orbit { stroke-dasharray: 503; stroke-opacity: .66; animation: folio-trace 1.5s cubic-bezier(.3,.6,.3,1) both; }
+.folio-dial-orbit { stroke-dasharray: 503; stroke-opacity: .66; }
+.folio-orbit-light { opacity: 0; transform-origin: 90px 90px; transition: opacity .4s; }
 .folio-zodiac {
   position: absolute;
   inset: 12%;
@@ -93,23 +92,21 @@
 }
 .folio-zodiac .zodiac-emblem {
   animation: none;
-  opacity: 0;
-  transform: scale(.83);
+  transform: scale(1.02);
   mix-blend-mode: screen;
-  transition: transform 1.35s cubic-bezier(.16,.75,.2,1), opacity .88s;
 }
-.folio-portrait[data-lit="true"] .zodiac-emblem { opacity: 1; transform: scale(1.02); }
 .folio-birthlight {
   position: absolute;
   inset: 17%;
   border-radius: 50%;
   background: radial-gradient(circle, #fff3ce, transparent 61%);
   transform: scale(.3);
-  opacity: .65;
+  opacity: 0;
 }
-.folio-portrait[data-lit="true"] .folio-birthlight { animation: folio-flash .88s ease-out both; }
 @keyframes folio-trace { from { stroke-dashoffset: 503; } to { stroke-dashoffset: 0; } }
 @keyframes folio-flash { 23% { transform: scale(.7); opacity: .85; } to { transform: scale(1.15); opacity: 0; } }
+@keyframes folio-orbit { to { transform: rotate(360deg); } }
+@keyframes folio-zodiac-in { from { opacity: 0; transform: scale(.83); } to { opacity: 1; transform: scale(1.02); } }
 
 .folio-file {
   border-block: 1px solid #b298c13d;
@@ -137,8 +134,6 @@
 .folio-fact dt { color: #c7b9d1; }
 .folio-fact dt svg { flex-shrink: 0; color: var(--folio-light); }
 .folio-fact dd { text-align: right; color: #f7eff1; overflow-wrap: anywhere; }
-.folio-fact, .folio-placement { transition: opacity .36s, transform .42s, visibility .36s; }
-.folio-fact[data-visible="false"], .folio-placement[data-visible="false"] { visibility: hidden; opacity: 0; transform: translateY(.38rem); }
 .folio-placements {
   padding: .82rem 0 .15rem;
 }
@@ -157,7 +152,7 @@
 .folio-sign-name { font-size: .92rem; line-height: 1.45; font-weight: 660; }
 .folio-approx { margin-top: .75rem; color: #c6b8cb; font-size: .74rem; line-height: 1.55; text-align: center; text-wrap: pretty; }
 
-.folio-guide { margin: 0 .35rem .7rem; animation: folio-appear .42s ease-out both; }
+.folio-guide { margin: 0 .35rem .7rem; }
 .folio-guide-avatar {
   position: relative;
   width: 2.8rem;
@@ -180,17 +175,28 @@
   line-height: 1.5;
 }
 .folio-guide-name { color: #f3c897; font-size: .69rem; font-weight: 700; margin-bottom: .06rem; }
-.folio-guide-text {
-  mask-image: linear-gradient(#000 41%, transparent 60%);
-  mask-size: 100% 300%;
-  animation: folio-ink .62s ease-out both;
-}
-@keyframes folio-ink { from { mask-position: 0 100%; } to { mask-position: 0 0; } }
-.folio-action { margin-top: .82rem; }
-.folio-continue { width: min(100%, 21rem); animation: folio-appear .33s ease-out both; }
+.folio-action { gap: .25rem; min-height: 3.25rem; margin-top: .82rem; }
+.folio-status { @apply flex items-center justify-center gap-2 text-center; color: #d7c9d8; font-size: .86rem; }
+.folio-status svg { flex-shrink: 0; color: var(--folio-light); }
+.folio-continue { width: min(100%, 21rem); }
 .folio-skip { display: inline-flex; min-height: 2.75rem; align-items: center; gap: .42rem; color: var(--color-mist); padding-inline: .7rem; font-size: .83rem; }
 .folio-skip:hover { color: var(--color-cream); }
 @keyframes folio-appear { from { opacity: 0; transform: translateY(.4rem); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .report-reveal[data-animate="true"] .folio-dial-orbit { animation: folio-trace 1.5s ease-out both; }
+  .report-reveal[data-animate="true"] .folio-zodiac .zodiac-emblem { animation: folio-zodiac-in 1s ease-out both; }
+  .report-reveal[data-animate="true"] .folio-birthlight { animation: folio-flash .88s ease-out both; }
+  .folio-orbit-light { animation: folio-orbit 5s linear infinite paused; }
+  .report-reveal[data-animate="true"][data-phase="loading"] .folio-orbit-light { opacity: 1; animation-play-state: running; }
+  .report-reveal[data-animate="true"][data-phase="loading"] .folio-fact,
+  .report-reveal[data-animate="true"] .folio-placement { animation: folio-appear .55s ease-out var(--folio-delay) both; }
+  .report-reveal[data-animate="true"] .folio-guide,
+  .report-reveal[data-animate="true"] .folio-continue { animation: folio-appear .42s ease-out both; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .folio-skip { display: none; }
+}
 
 @media (max-height: 730px) and (max-width: 40rem) {
   .report-reveal { padding-top: .62rem; }

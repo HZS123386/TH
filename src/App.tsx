@@ -75,6 +75,7 @@ export function App() {
   const signature = needsReading && regionsReady && birthDate && answers && time !== undefined
     ? JSON.stringify(reportInput(birthDate, time, getCity(city) ?? null, answers, language, today.getUTCFullYear())) : null;
   const remote = useRemoteReport(signature);
+  const visiblePage = page === 'report' && !remote.reading ? 'reveal' : page;
   const natal = chart && remote.reading ? reportChart(chart, remote.reading.points) : chart;
   const astrologyReading = needsReading && favoriteElement && birthDate && favoriteColor && natal && gender
     ? createReading({
@@ -100,18 +101,19 @@ export function App() {
   }, [page, birth, time, city, gender, relationship, futureGoals, favoriteColor, favoriteElement]);
 
   useEffect(() => {
-    if (page === 'report') track('preview_report');
-    else if (page === 'home') track('welcome');
-    else if (page === 'reveal') track('generating_preview', 'generate');
+    if (visiblePage === 'report') track('preview_report');
+    else if (visiblePage === 'home') track('welcome');
+    else if (visiblePage === 'reveal') track('generating_preview', page === 'reveal' ? 'generate' : 'view');
     else track('birth_form');
-  }, [page]);
+  }, [visiblePage, page]);
   const reportId = remote.reading?.id;
   const full = !!remote.reading?.full;
   useEffect(() => {
-    if (page !== 'report') return;
-    if (reportId) { track(full ? 'full_report' : 'preview_report', 'report_ready'); trackReport(reportId, 'seen'); }
-    else if (remote.failed) track('generating_preview', 'generation_failed');
-  }, [page, reportId, full, remote.failed]);
+    if (visiblePage === 'report' && reportId) {
+      track(full ? 'full_report' : 'preview_report', 'report_ready');
+      trackReport(reportId, 'seen');
+    } else if (visiblePage === 'reveal' && remote.failed) track('generating_preview', 'generation_failed');
+  }, [visiblePage, reportId, full, remote.failed]);
 
   useLayoutEffect(() => {
     document.documentElement.lang = language;
@@ -120,11 +122,11 @@ export function App() {
   }, [language, copy]);
 
   useEffect(() => {
-    if (previousPage.current === page) return;
-    previousPage.current = page;
+    if (previousPage.current === visiblePage) return;
+    previousPage.current = visiblePage;
     document.getElementById('page-title')?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
-  }, [page]);
+  }, [visiblePage]);
 
   function changeLanguage(nextLanguage: Language) {
     saveLanguage(nextLanguage);
@@ -194,7 +196,7 @@ export function App() {
         </header>
 
         <main id="main-content">
-          {(currentStep >= 0 || page === 'reveal') && <div className="inner-trail">{trail}</div>}
+          {(currentStep >= 0 || visiblePage === 'reveal') && <div className="inner-trail">{trail}</div>}
 
           {page === 'home' && (
             <section className="home-hero route-enter" aria-labelledby="page-title">
@@ -232,13 +234,18 @@ export function App() {
             onSelect={(color) => { setFavoriteColor(color); goForward(); }} />}
           {page === 'focus' && <FocusStep language={language} value={favoriteElement}
             onSelect={(element) => { setFavoriteElement(element); goForward(); }} onBack={goBack} />}
-          {page === 'reveal' && astrologyReading && sky && natal && gender && (
-            <ReportReveal language={language} reading={astrologyReading} sky={sky} chart={natal}
-              highlight={remote.reading?.highlight} highlightFailed={remote.highlightFailed} onRetry={remote.retry}
+          {visiblePage === 'reveal' && astrologyReading && sky && natal && gender && (
+            <ReportReveal key={language} language={language} reading={astrologyReading} sky={sky} chart={natal}
+              highlight={remote.reading?.highlight} highlightFailed={remote.highlightFailed}
+              onRetry={() => {
+                if (remote.failed) track('generating_preview', 'retry_generation');
+                remote.retry();
+              }}
               gender={gender} reportStatus={remote.reading ? 'ready' : remote.failed ? 'failed' : 'loading'} onContinue={() => setPage('report')} />
           )}
-          {page === 'report' && astrologyReading && sky && (
-            <Report language={language} reading={astrologyReading} sky={sky} remote={remote}
+          {visiblePage === 'report' && remote.reading && astrologyReading && sky && (
+            <Report language={language} reading={astrologyReading} sky={sky} online={remote.reading}
+              onRetryGuide={remote.highlightFailed ? remote.retry : undefined}
               onBack={() => setPage('focus')} onReset={restart} />
           )}
         </main>
