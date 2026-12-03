@@ -140,6 +140,20 @@ body.report-v12 .tarot-payment-choice input {
   accent-color: #f2d18f;
 }
 
+body.report-v12 .tarot-payment-brand {
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+  text-align: center;
+}
+
+body.report-v12 .tarot-payment-brand img {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: .35rem;
+  object-fit: contain;
+}
+
 body.report-v12 .tarot-payment-submit {
   min-height: 3rem;
 }

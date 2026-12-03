@@ -29,7 +29,12 @@ let questionAnalysisRequest=null;
 let reflectionRequest=null;
 const drawDraftSaves=new WeakMap();
 const paymentJobs=new WeakSet();
-const paymentMethods={FM_ANTOM_TRUEMONEY:'TrueMoney',FM_ANTOM_LINEPAY:'LINE Pay'};
+const defaultPaymentMethod='FM_ANTOM_TRUEMONEY';
+const paymentMethods={
+ FM_ANTOM_TRUEMONEY:{label:'TrueMoney',icon:'assets/payment-truemoney.webp'},
+ FM_ANTOM_LINEPAY:{label:'LINE Pay',icon:'assets/payment-line-pay.webp'},
+};
+const selectedPaymentMethod=report=>paymentStates.get(report)?.method??defaultPaymentMethod;
 let checkoutOptions=null, loadingCheckout=false;
 let motionBusy=false,motionEpoch=0,drawNeedsShuffle=false,freshReportId=null,motionEnabled=!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const L=v=>typeof v==='string'?v:(v?.[lang]||v?.zh||'');
@@ -536,10 +541,11 @@ function reportDelivery(r){
  else if(checkoutOptions.reason==='return_origin_mismatch')status=t('此预览地址可查看支付框。请从支持付款的地址打开报告。','ที่อยู่นี้ใช้ดูตัวอย่าง โปรดเปิดคำอ่านจากที่อยู่ที่รองรับการชำระเงิน');
  else if(!checkoutOptions.enabled)status=t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน');
  else if(paymentPreparations.get(r)?.finishedAt===null)status=t('正在准备付款…','กำลังเตรียมการชำระเงิน…');
- const choices=Object.entries(paymentMethods).map(([code,label])=>`
+ const method=selectedPaymentMethod(r);
+ const choices=Object.entries(paymentMethods).map(([code,{label,icon}])=>`
   <label class="tarot-payment-choice">
-   <input type="radio" name="tarot-payment-method" value="${code}" ${code===state.method?'checked':''}>
-   <span>${label}</span>
+   <input type="radio" name="tarot-payment-method" value="${code}" ${code===method?'checked':''}>
+   <span class="tarot-payment-brand"><img src="${icon}" width="28" height="28" alt=""><span>${label}</span></span>
   </label>`).join('');
  return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
   <h2 id="tarot-payment-title">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
@@ -547,7 +553,7 @@ function reportDelivery(r){
    <fieldset class="tarot-payment-options" ${busy?'disabled':''}>
     <legend>${t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>${choices}
    </fieldset>
-   <button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled||!state.method?'disabled':''}>${t('前往付款','ไปชำระเงิน')}</button>
+   <button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${t('前往付款','ไปชำระเงิน')}</button>
    ${r.checkoutStarted&&state.state!=='none'?`<button type="button" class="text-button" data-action="check-payment" ${busy?'disabled':''}>${t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>`:''}
    ${checkoutOptions===false?`<button type="button" class="text-button" data-action="retry-checkout-options">${t('重新加载','โหลดอีกครั้ง')}</button>`:''}
    <p class="line-receipt-note" role="status">${status}</p>
@@ -638,7 +644,7 @@ function preparePayment(r,onSelection=false){
 }
 
 async function createPayment(r){
- const method=paymentStates.get(r)?.method;
+ const method=selectedPaymentMethod(r);
  if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||paidWithoutReading(paymentStates.get(r)?.state)||!checkoutOptions?.enabled)return;
  const payload=savePaymentReport(r);
  if(!payload){
