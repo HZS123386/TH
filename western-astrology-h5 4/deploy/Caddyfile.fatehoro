@@ -5,7 +5,7 @@ fatehoro.top {
         @fate_admin path /admin/* /api/admin /api/admin/*
         reverse_proxy @fate_admin astro-life-report:8000
 
-        @tarotApi path /api/tarot/readings /api/tarot/status /api/tarot/receipts /api/tarot/activity /api/tarot/pixel/reveal /api/tarot/payment /api/tarot/payment/status /api/tarot/draw-drafts /api/tarot/question-analysis
+        @tarotApi path /api/tarot/readings /api/tarot/status /api/tarot/receipts /api/tarot/activity /api/tarot/pixel/reveal /api/tarot/payment /api/tarot/payment/prepare /api/tarot/payment/status /api/tarot/draw-drafts /api/tarot/question-analysis /api/tarot/spread-focus
         handle @tarotApi {
             header Cache-Control "no-store"
             reverse_proxy astro-life-report:8000
