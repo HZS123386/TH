@@ -267,6 +267,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
   },[ready,percent,ReportPage]);
 
   if (revealed && ready && report && ReportPage) return <ReportPage report={report} onOpen={entry?.navigate}
+    onReport={next=>{setReport(next);setEntry(current=>current?{...current,accepted:next}:{id:next.id,accepted:next})}}
     onRetryPreview={report.can_retry_preview ? retryPreview : undefined} retryingPreview={retrying}
     previewError={readIssue === 'failed' ? copy?.generation?.queryError : undefined}/>;
   const steps = [labels.basics,labels.placements,labels.reading];

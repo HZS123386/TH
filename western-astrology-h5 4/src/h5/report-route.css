@@ -49,6 +49,24 @@
 .report-copy-number { border:0; background:none; color:var(--report-gold); font:inherit; padding:7px 12px; cursor:pointer; }
 .report-line .report-claim-hint { margin:2px 0 12px; font-size:13px; }
 .report-line-button { display:block; padding:13px 12px; min-height:51px; box-sizing:border-box; border:1px solid #ffe29b; border-radius:12px; background:linear-gradient(115deg,#d9a957,#f1d49d,#e1b673); box-shadow:0 4px 18px #e6b96a38; color:#2b192f; font-weight:700; font-size:15px; text-decoration:none; }
+.report-payment-entry { margin:16px 0; padding:14px; border:1px solid #e4bc7866; border-radius:13px; background:#1b112b; text-align:center; }
+.report-payment-entry p { margin:0 0 8px; color:var(--report-muted); }
+.report-payment-entry>strong { display:block; margin-bottom:10px; color:var(--report-gold); font-size:24px; }
+.report-payment-button,.report-payment-methods button { width:100%; min-height:46px; border:1px solid #ffe29b; border-radius:11px; background:linear-gradient(115deg,#d9a957,#f1d49d,#e1b673); color:#2b192f; font:700 15px/1.3 inherit; }
+.report-payment-backdrop { position:fixed; inset:0; z-index:30; display:grid; place-items:center; box-sizing:border-box; padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom)); background:#08040dcc; }
+.report-payment-dialog { box-sizing:border-box; width:min(100%,440px); max-height:100%; overflow:auto; overscroll-behavior:contain; padding:22px; border:1px solid #806690; border-radius:20px; background:#211633; box-shadow:0 18px 54px #0008; color:var(--report-cream); }
+.report-payment-dialog h2 { margin:0 0 16px; color:var(--report-gold); font-size:21px; }
+.report-payment-dialog p { margin:10px 0; }
+.report-payment-total { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; padding:12px 14px; border:1px solid #e4bc7844; border-radius:12px; background:#e4bc7810; }
+.report-payment-total strong { color:var(--report-gold); font-size:25px; }
+.report-payment-methods { display:grid; gap:9px; margin:14px 0; }
+.report-test-card { display:grid; grid-template-columns:1fr 1fr; gap:9px; margin:14px 0; }
+.report-test-card button,.report-test-card input { min-height:42px; box-sizing:border-box; border:1px solid #806690; border-radius:9px; padding:9px; background:#150d24; color:var(--report-cream); font:inherit; }
+.report-test-card button:first-child,.report-test-card input:first-of-type,.report-test-card .report-payment-button { grid-column:1/-1; }
+.report-payment-error { color:#ffb9b9; }
+.report-payment-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:16px; }
+.report-payment-actions button { min-height:40px; border:1px solid #e4bc7855; border-radius:9px; padding:8px 12px; background:transparent; color:var(--report-gold); font:inherit; }
+.report-payment-actions button:disabled { opacity:.5; }
 .report-contents { background:linear-gradient(125deg,#4c3263,#241732); border-color:#dfb675; padding:16px 12px; }
 .report-contents h2,.report-about h2 { color:#ffe3aa; font-size:15px; }
 .report-badges { margin:16px 0 0; padding:0; list-style:none; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px 10px; }
