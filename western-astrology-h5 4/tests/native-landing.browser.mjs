@@ -142,7 +142,7 @@ test('the native landing form creates a report without loading or waiting for Fl
     await expect(page).toHaveURL(/report\.html\?id=native-accepted-report&lang=zh$/);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
-    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('.fate-generation-panel')).toBeVisible();
     await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(posts.length,2);
@@ -228,7 +228,7 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     assert.equal(requested.some(path => path.endsWith('/report-loading-animated.webp')),false);
-    await expect(page.locator('.fate-react-report-loading')).toBeVisible();
+    await expect(page.locator('.fate-generation-panel')).toBeVisible();
     await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.equal(await page.evaluate(() => window.fateBoot.openingReportId),'embedded-accepted-report');
@@ -376,6 +376,9 @@ test('iOS Safari keeps the city field above the keyboard and blocks dropdown tap
     await option.dispatchEvent('pointerdown',{pointerType:'touch',pointerId:32,isPrimary:true,buttons:1,clientX:100,clientY:100});
     await option.dispatchEvent('pointerup',{pointerType:'touch',pointerId:32,isPrimary:true,buttons:0,clientX:100,clientY:100});
     await expect(city).toHaveValue('北京市');
+    await page.locator('#birth-submit').evaluate(button => button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,clientX:100,clientY:100})));
+    assert.equal(await page.evaluate(() => window.testSubmitClicks),0);
+    await page.waitForTimeout(550);
     await page.locator('#birth-submit').evaluate(button => button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
     assert.equal(await page.evaluate(() => window.testSubmitClicks),1);
   } finally {
