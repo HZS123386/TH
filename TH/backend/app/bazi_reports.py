@@ -351,14 +351,15 @@ class BaziReports:
                         count(details.get("cached_tokens")) if isinstance(details, dict) else 0,
                         int(type(usage.get("prompt_tokens")) is int and type(usage.get("completion_tokens")) is int), int(validated), error_code, duration_ms))
 
-    async def write(self, bundle, *, correction=None):
+    async def write(self, bundle, *, correction=None, model=None):
         config = self.config
+        model = model or config.model
         progress = report_progress_context.get()
         provider = self.provider
         model_input = self.model_input(bundle)
         if correction:
             model_input["correction"] = correction
-        payload = {"model": config.model, "messages": [{"role": "system", "content": self.prompt(bundle)}, {"role": "user", "content": json.dumps(model_input, ensure_ascii=False, separators=(",", ":"))}],
+        payload = {"model": model, "messages": [{"role": "system", "content": self.prompt(bundle)}, {"role": "user", "content": json.dumps(model_input, ensure_ascii=False, separators=(",", ":"))}],
                    "response_format": self.response_format(bundle), "stream": True, "max_tokens": self.max_output_tokens}
         repair_fields = correction.get("fields", {}) if correction else {}
         if repair_fields:
@@ -417,11 +418,13 @@ class BaziReports:
             payload["response_format"] = {"type": "json_object"}
         if provider == "qwen":
             payload["enable_thinking"] = False
-        if provider in ("qwen", "kimi", "openai"):
+        if provider in ("qwen", "kimi", "openai", "deepseek"):
             payload["stream_options"] = {"include_usage": True}
         if provider == "openai":
             payload["max_completion_tokens"] = payload.pop("max_tokens")
-        if provider in ("openai", "deepseek") and config.reasoning_effort:
+        if provider == "deepseek" and config.reasoning_effort == "none":
+            payload["thinking"] = {"type": "disabled"}
+        elif provider in ("openai", "deepseek") and config.reasoning_effort:
             payload["reasoning_effort"] = config.reasoning_effort
         if provider == "kimi" and config.model.startswith("kimi-k3"):
             payload["max_completion_tokens"] = payload.pop("max_tokens")
@@ -523,6 +526,9 @@ class BaziReports:
             if repair_fields:
                 try:
                     replacements = json.loads(raw)
+                    if bundle.get("stage") == "natal_expression" and isinstance(replacements, dict):
+                        # Even if the writer returns a full draft, apply only the sections needing repair.
+                        replacements = {name: replacements[name] for name in repair_fields if name in replacements}
                     if not isinstance(replacements, dict) or set(replacements) != set(repair_fields):
                         raise ValueError("unexpected repair fields")
                     candidate = replace_report_fields(json.loads(correction["draft"]), repair_fields, replacements)
@@ -556,7 +562,7 @@ class BaziReports:
         finally:
             # Provider tokens include failed validation and repair calls as well.
             self.record_model_usage(bundle, usage, request_id, validated, error_code=error_code,
-                                    duration_ms=round((time.monotonic() - started) * 1000))
+                                    duration_ms=round((time.monotonic() - started) * 1000), model=model)
 
 
     async def generate(self, bundle, owner, network, *, deadline=None):

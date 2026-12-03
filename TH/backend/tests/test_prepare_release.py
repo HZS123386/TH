@@ -48,6 +48,8 @@ def test_fixed_output_rotates_and_removes_stale_build_files(release):
 
 
 def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
+    with (release.TH / '.env').open('a', encoding='utf-8') as config:
+        config.write('H5_NATAL_PROVIDER=pyephem-deepseek\nDEEPSEEK_MODEL=deepseek-flash\nDEEPSEEK_API_KEY=test-deepseek-secret\n')
     (release.TH / 'data').mkdir()
     (release.TH / 'data/sabai.db').write_bytes(b'private user data')
     release.main()
@@ -55,13 +57,14 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
     runtime = (latest / 'runtime.env').read_text()
     assert 'APP_ENV=production' in runtime and 'ROXY_ENABLED=true' in runtime
     assert 'LIFE_ASTROLOGY_PROVIDER=roxy' in runtime and 'ROXY_API_KEY=test-roxy-secret' in runtime
+    assert 'H5_NATAL_PROVIDER=pyephem-deepseek' in runtime and 'DEEPSEEK_MODEL=deepseek-flash' in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:
         names = archive.getnames()
         assert not any('.env' in name or 'sabai.db' in name for name in names)
         for member in archive.getmembers():
             if member.isfile():
                 body = archive.extractfile(member).read()
-                assert b'test-roxy-secret' not in body and b'test-qwen-secret' not in body
+                assert all(s not in body for s in (b'test-roxy-secret', b'test-qwen-secret', b'test-deepseek-secret'))
 
 
 def test_runtime_carries_live_payment_and_configured_report_writers(release):

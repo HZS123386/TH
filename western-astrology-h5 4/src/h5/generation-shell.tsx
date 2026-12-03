@@ -22,7 +22,7 @@ type ShellLabels = {
 
 declare global {
   interface Window {
-    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>;generation?:Record<string,string>;[key:string]:unknown}>;
+    fateBirthCopies?:Record<string,{shell?:Partial<ShellLabels>;generation?:Record<string,string>;ui?:Record<string,string>;[key:string]:unknown}>;
     fateH5?:{
       ownerKey?:()=>string;
       metaBrowser?:string;
@@ -54,6 +54,8 @@ const defaults:Record<string,ShellLabels> = {
 };
 
 const loadReportView = () => import('./report-route');
+const progressRequestTimeoutMs = 8000;
+const preferModelForMs = 15000;
 window.fateWarmReactReport = loadReportView;
 
 function InformationPage({kind}:{kind:'privacy'|'support'}) {
@@ -85,18 +87,55 @@ function GenerationShell({host}:{host:HTMLElement}) {
   const [report,setReport] = useState<LifeReport|null>(null);
   const [ReportPage,setReportPage] = useState<ReportView>();
   const [chunkFailed,setChunkFailed] = useState(false);
-  const [readFailed,setReadFailed] = useState(false);
+  const [readIssue,setReadIssue] = useState<'reconnecting'|'failed'>();
+  const [retrying,setRetrying] = useState(false);
   const [percent,setPercent] = useState(0);
   const [revealed,setRevealed] = useState(false);
+  const [preferModelUntil,setPreferModelUntil] = useState(0);
   const language = profile?.language || document.documentElement.lang || 'th';
   const copy = window.fateBirthCopies?.[language];
   const labels = {...(defaults[language] || defaults.th),...copy?.shell};
-  const ready = report?.preview_state === 'ready';
+  const waitingForModel = !!preferModelUntil && !revealed && report?.natal?.source === 'pyephem_local' && report.natal.refining;
+  const ready = report?.preview_state === 'ready' && !waitingForModel;
   const terminal = !!report && ['limited','unavailable','unconfigured'].includes(report.preview_state);
+
+  async function retryPreview() {
+    if (!entry || !report?.can_retry_preview || retrying) return;
+    setRetrying(true);
+    setReadIssue(undefined);
+    const path = '/api/life-reports/' + encodeURIComponent(entry.id) + '/retry-preview';
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(),15000);
+    try {
+      const response = await fetch(path,{method:'POST',cache:'no-store',signal:controller.signal,headers:{
+        'Accept-Language':language,'X-Report-Key':window.fateH5?.ownerKey?.() || '',
+      }});
+      if (!response.ok) throw Error(String(response.status));
+      const next:LifeReport = await response.json();
+      if (next.id !== entry.id || !next.input?.profile) throw Error('invalid_report');
+      if (!revealed) setPercent(0);
+      setChunkFailed(false);
+      setReport(next);
+      setEntry({...entry,accepted:next});
+    } catch {
+      setReadIssue('failed');
+      // The retry may have been accepted before its response was lost.
+      setEntry({...entry,accepted:undefined});
+      window.fateH5?.trackFailure?.(path,'react_preview_retry','POST');
+    } finally {
+      window.clearTimeout(timeout);
+      setRetrying(false);
+    }
+  }
 
   useEffect(() => {
     const start = (event:Event) => {
-      setProfile((event as CustomEvent<{profile?:Profile}>).detail?.profile);
+      const detail = (event as CustomEvent<{profile?:Profile;startedAt?:number}>).detail;
+      // Let the report view download while the form submission is in flight.
+      void loadReportView().catch(() => {});
+      setProfile(detail?.profile);
+      setPreferModelUntil(detail?.startedAt === undefined ? 0 : detail.startedAt + preferModelForMs);
+      setRevealed(false);
       setPercent(0);
     };
     window.fateOpenReactReport = (id,accepted,navigate) => {
@@ -104,6 +143,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
       if (window.fateBoot) (window.fateBoot as {openingReportId?:string}).openingReportId = id;
       host.hidden = false;
       const snapshot = accepted?.id === id && accepted.input?.profile ? accepted : undefined;
+      setReadIssue(undefined);
       setReport(snapshot || null);
       setEntry({id,accepted:snapshot,navigate});
       return true;
@@ -116,15 +156,26 @@ function GenerationShell({host}:{host:HTMLElement}) {
   },[host]);
 
   useEffect(() => {
+    if (!preferModelUntil) return;
+    // The accepted response already contains a readable chart, even if all later reads stall.
+    const timer = window.setTimeout(() => setPreferModelUntil(0),Math.max(0,preferModelUntil - performance.now()));
+    return () => window.clearTimeout(timer);
+  },[preferModelUntil]);
+
+  useEffect(() => {
     if (!entry) return;
     const birth = document.getElementById('fate-birth');
     if (birth) birth.hidden = true;
     document.documentElement.removeAttribute('data-birth-visible');
     let active = true;
+    const deadline = window.setTimeout(() => setChunkFailed(true),preferModelForMs);
     loadReportView().then(module => {
-      if (active) setReportPage(() => module.default);
-    }).catch(() => { if (active) setChunkFailed(true); });
-    return () => { active = false; };
+      if (active) {
+        setReportPage(() => module.default);
+        setChunkFailed(false);
+      }
+    }).catch(() => { if (active) setChunkFailed(true); }).finally(() => window.clearTimeout(deadline));
+    return () => { active = false; window.clearTimeout(deadline); };
   },[entry]);
 
   useEffect(() => {
@@ -135,38 +186,66 @@ function GenerationShell({host}:{host:HTMLElement}) {
         || value.access === 'full' && ['pending','queued','generating'].includes(value.full_state);
     };
     if (entry.accepted && !needsRead(entry.accepted)) return;
-    const controller = new AbortController();
     const path = '/api/life-reports/' + encodeURIComponent(entry.id);
+    let disposed = false;
+    let finished = false;
+    let pending:AbortController|undefined;
     let timer = 0;
     let failures = 0;
     const poll = async () => {
+      const request = new AbortController();
+      pending = request;
+      // A stalled status read must not block the next check of this report.
+      const deadline = window.setTimeout(() => request.abort(),progressRequestTimeoutMs);
       try {
         const owner = window.fateH5?.ownerKey?.() || '';
-        const response = await fetch(path,{signal:controller.signal,cache:'no-store',
+        const response = await fetch(path,{signal:request.signal,cache:'no-store',
           headers:{'Accept-Language':language,...(owner ? {'X-Report-Key':owner} : {})}});
         if (!response.ok) throw Error(String(response.status));
         const next:LifeReport = await response.json();
         if (next?.id !== entry.id || !next.input?.profile) throw Error('invalid_report');
-        if (controller.signal.aborted) return;
+        if (disposed) return;
         setReport(next);
-        setReadFailed(false);
+        setReadIssue(undefined);
         failures = 0;
-        if (!needsRead(next)) return;
+        if (!needsRead(next)) {
+          finished = true;
+          return;
+        }
       } catch {
-        if (controller.signal.aborted) return;
+        if (disposed) return;
         failures++;
-        if (failures >= 3) setReadFailed(true);
+        setPreferModelUntil(0);
+        setReadIssue(failures >= 3 ? 'failed' : 'reconnecting');
         window.fateH5?.trackFailure?.(path,'react_report_read','GET');
+      } finally {
+        window.clearTimeout(deadline);
+        pending = undefined;
       }
       timer = window.setTimeout(poll,failures ? Math.min(6000,1000 * 2 ** failures) : 2500);
     };
+    const resume = () => {
+      if (disposed || finished || pending || document.hidden) return;
+      window.clearTimeout(timer);
+      void poll();
+    };
+    window.addEventListener('online',resume);
+    document.addEventListener('visibilitychange',resume);
     void poll();
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    return () => {
+      disposed = true;
+      window.removeEventListener('online',resume);
+      document.removeEventListener('visibilitychange',resume);
+      window.clearTimeout(timer);
+      pending?.abort();
+    };
   },[entry,language]);
 
-  const written = Math.min(100,Math.max(0,Number(report?.preview_generation_progress?.percent) || 0));
+  const progress = waitingForModel ? report?.natal?.refinement_percent : report?.preview_generation_progress?.percent;
+  const written = Math.min(100,Math.max(0,Number(progress) || 0));
   const chartShare = 18;
-  const stage = report?.generation_queue?.state === 'generating' ? chartShare : report?.preview_state === 'generating' ? 10 : entry ? 7 : profile ? 4 : 0;
+  const chartReady = waitingForModel || report?.generation_queue?.state === 'generating';
+  const stage = chartReady ? chartShare : report?.preview_state === 'generating' ? 10 : entry ? 7 : profile ? 4 : 0;
   const target = ready ? 100 : written > 0 ? chartShare + Math.ceil(written * (99-chartShare)/100) : stage;
   useEffect(() => {
     if (percent >= target || terminal) return;
@@ -180,16 +259,19 @@ function GenerationShell({host}:{host:HTMLElement}) {
     return () => window.clearTimeout(timer);
   },[ready,percent,ReportPage]);
 
-  if (revealed && ready && report && ReportPage) return <ReportPage report={report} onOpen={entry?.navigate}/>;
+  if (revealed && ready && report && ReportPage) return <ReportPage report={report} onOpen={entry?.navigate}
+    onRetryPreview={report.can_retry_preview ? retryPreview : undefined} retryingPreview={retrying}
+    previewError={readIssue === 'failed' ? copy?.generation?.queryError : undefined}/>;
   const steps = [labels.basics,labels.placements,labels.reading];
   const completedSteps = percent === 100 ? 3 : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
   const birthDate = report?.input.profile.birth_date || profile?.birth_date;
   let status = labels.calculating || labels.preparing;
-  if (report?.generation_queue?.state === 'generating') status = labels.preparing;
+  if (chartReady) status = labels.preparing;
   if (written > 0) status = labels.writing || labels.preparing;
   if (written >= 90) status = labels.validating || status;
+  if (readIssue) status = copy?.generation?.reconnecting || status;
   if (ready) status = labels.complete;
-  const failure = terminal ? copy?.generation?.previewFailed : (chunkFailed || readFailed) && copy?.generation?.queryError;
+  const failure = chunkFailed ? (copy?.ui?.network || copy?.generation?.queryError) : readIssue === 'failed' && copy?.generation?.queryError;
   return <div className="fate-generation-panel mx-auto w-full max-w-[560px]">
     <div className="fate-generation-status-brand select-none" aria-hidden="true">✦ FATE</div>
     <h1 id="fate-generation-status-title">{labels.title}</h1>
@@ -203,16 +285,17 @@ function GenerationShell({host}:{host:HTMLElement}) {
           <span>{index < completedSteps ? '✓' : index + 1}</span>{step}
         </li>)}
       </ol>
-      <p id="fate-generation-status-message" role="status">{status}</p>
-      <div className="fate-generation-meter-row">
+      <p id="fate-generation-status-message" role="status">{terminal ? copy?.generation?.previewFailed : status}</p>
+      {!terminal && <div className="fate-generation-meter-row">
         <div className="fate-generation-meter" role="progressbar" aria-label={labels.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <span className="fate-shell-progress" style={{width:percent + '%'}}><i aria-hidden="true">✦</i></span>
         </div>
         <strong data-testid="generation-percent">{percent}%</strong>
-      </div>
+      </div>}
     </section>
-    {failure && <div className="fate-react-report-error" role="alert">
-      <p>{failure}</p>
+    {(terminal || failure) && <div className="fate-react-report-error" role="alert">
+      {failure && <p>{failure}</p>}
+      {report?.can_retry_preview && <button className="me-2" type="button" onClick={retryPreview} disabled={retrying}>{copy?.generation?.retry}</button>}
       {terminal ? <a href={'./?lang='+encodeURIComponent(language)} onClick={() => saveSubmission(null)}>{copy?.generation?.back}</a>
         : <button type="button" onClick={() => location.reload()}>{copy?.generation?.retry}</button>}
     </div>}

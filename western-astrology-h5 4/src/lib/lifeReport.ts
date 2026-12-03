@@ -26,8 +26,11 @@ type MarriageTopic = typeof marriagePreviewKeys[number] | typeof marriageTopicKe
 const natalPreviewKeys = ["chart_overview", "core_configurations"] as const;
 const natalTopicKeys = [...natalPreviewKeys, "planet_details"] as const;
 const layeredNatalKeys = ["identity", "tensions", "life_scene", "timing"] as const;
-type NatalTopic = typeof natalTopicKeys[number] | typeof layeredNatalKeys[number];
+const expressionPreviewKeys = ["opening", "personality", "tension"] as const;
+const expressionKeys = [...expressionPreviewKeys, "resources", "timing", "action"] as const;
+type NatalTopic = typeof natalTopicKeys[number] | typeof layeredNatalKeys[number] | typeof expressionKeys[number];
 function natalKeys(report: LifeReport, preview = false): readonly NatalTopic[] {
+  if (report.version?.startsWith("pyephem-deepseek-natal-")) return preview ? expressionPreviewKeys : expressionKeys;
   return report.version?.startsWith("swiss-gemini-natal-") ? layeredNatalKeys : preview ? natalPreviewKeys : natalTopicKeys;
 }
 export type ReportTopic = Reading | FortuneTopicKey | typeof personalTopicKeys[number] | typeof legacyPersonalTopicKeys[number] | RelationshipTopic | MarriageTopic | NatalTopic;
@@ -67,7 +70,7 @@ export interface LifeReport {
   format?: "western-compact" | "western-personal" | "thai-marriage" | "roxy-natal" | "legacy";
   personal?: PersonalReading | null;
   marriage?: { preview: MarriageSection[] | null; full: MarriageSection[] | null };
-  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; source?: "gemini" | "swiss_local"; refining?: boolean };
+  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; source?: "deepseek" | "pyephem_local" | "gemini" | "swiss_local"; refining?: boolean; refinement_percent?: number };
   title: string;
   input: LifeInput;
   reference_period?: { start: string; end: string };
@@ -78,6 +81,7 @@ export interface LifeReport {
   time_accuracy?: { mode: "exact" | "estimated"; assumed_local_time: string | null };
   price: { amount: number; currency: string; display: string; mode: "direct" | "payso_test" | "sunlands_order_only" };
   preview_state: LifeState;
+  can_retry_preview?: boolean;
   generation_queue?: { state: string; position?: number | null };
   full_state: LifeState;
   access: "preview" | "full";
@@ -389,6 +393,7 @@ function validReadingSections(sections: ReadingSection[] | null | undefined, key
 }
 
 export function natalPreviewOpening(report: LifeReport) {
+  if (report.version?.startsWith("pyephem-deepseek-natal-")) return readingSections(report).find(section => section.key === "opening");
   if (!['swiss-gemini-natal-2','swiss-gemini-natal-3'].includes(report.version) || report.access === 'full' && report.full_state === 'ready') return undefined;
   return report.natal?.preview?.find(section => section.key === 'identity');
 }

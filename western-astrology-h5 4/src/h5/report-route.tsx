@@ -12,7 +12,27 @@ const words = {
   en:{retry:'Try again',deleteAsk:'Delete this report?'},
 };
 
-export default function ReportRoute({report,onOpen}:{report:LifeReport;onOpen?:()=>void}) {
+const chartPreviewLabels:Record<string,[string,string]> = {
+  zh:['星盘基础解读','星盘基础解读 · 正在补充个性化解读'],
+  th:['คำอ่านพื้นฐานจากดวงกำเนิด','คำอ่านพื้นฐานจากดวงกำเนิด · กำลังจัดทำคำอ่านเฉพาะบุคคล'],
+  en:['Birth chart reading','Birth chart reading · Your personalized reading is being prepared'],
+  vi:['Luận giải lá số cơ bản','Luận giải lá số cơ bản · Đang soạn phần luận giải cá nhân'],
+  my:['အခြေခံဇာတာဖတ်ချက်','အခြေခံဇာတာဖတ်ချက် · သင့်အတွက် အသေးစိတ်ဖတ်ချက်ကို ပြင်ဆင်နေသည်'],
+  km:['ការបកស្រាយផែនទីកំណើត','ការបកស្រាយផែនទីកំណើត · កំពុងរៀបចំការបកស្រាយផ្ទាល់ខ្លួន'],
+  lo:['ຄຳອ່ານດວງກຳເນີດ','ຄຳອ່ານດວງກຳເນີດ · ກຳລັງກຽມຄຳອ່ານສ່ວນຕົວ'],
+  ms:['Bacaan carta kelahiran','Bacaan carta kelahiran · Tafsiran peribadi anda sedang disediakan'],
+  id:['Bacaan bagan kelahiran','Bacaan bagan kelahiran · Tafsiran pribadi Anda sedang disiapkan'],
+};
+
+type ReportProps = {
+  report:LifeReport;
+  onOpen?:()=>void;
+  onRetryPreview?:()=>void;
+  retryingPreview?:boolean;
+  previewError?:string;
+};
+
+export default function ReportRoute({report,onOpen,onRetryPreview,retryingPreview,previewError}:ReportProps) {
   const reportId = report.id;
   const lang = report.input.profile.language;
   const copy = lang === 'zh' || lang === 'th' ? words[lang] : words.en;
@@ -75,6 +95,13 @@ export default function ReportRoute({report,onOpen}:{report:LifeReport;onOpen?:(
       </header>
       <div className="report-scroll">
         <div className="report-byline flex items-center"><img src="assets/assets/images/fate-brand-gold.png" alt="FATE" height="18"/></div>
+        {report.natal?.source === 'pyephem_local' && <aside className="mb-3 text-sm text-[var(--report-muted)]">
+          <span role="status">{(chartPreviewLabels[lang] || chartPreviewLabels.en)[report.natal.refining ? 1 : 0]}</span>
+          {onRetryPreview && <button className="ms-2 underline" type="button" disabled={retryingPreview} onClick={onRetryPreview}>
+            {window.fateBirthCopies?.[lang]?.generation?.retry || copy.retry}
+          </button>}
+          {previewError && <p role="alert">{previewError}</p>}
+        </aside>}
         <ReportReading report={report}/>
         {!full && <ReportClaim report={report}/>}
         <footer className="report-footer">

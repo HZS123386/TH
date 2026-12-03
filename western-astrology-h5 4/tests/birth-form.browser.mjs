@@ -705,6 +705,98 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
   }
 });
 
+test('a stalled generation status request reconnects and opens the same report', {timeout:35000}, async () => {
+  const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  let reads = 0, submissions = 0, documents = 0;
+  try {
+    await page.route('**/*',route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (request.resourceType() === 'document') documents++;
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      if (request.method() === 'POST' && address.pathname.startsWith('/api/life-reports')) submissions++;
+      if (request.method() === 'GET' && address.pathname === '/api/life-reports/' + fixture.id) {
+        reads++;
+        if (reads === 1) return route.fulfill({json:{...fixture,preview:null,preview_state:'generating',
+          generation_queue:{state:'generating'},preview_generation_progress:{percent:0}}});
+        if (reads === 2) return; // Leave this request unanswered for the browser to abort.
+        return route.fulfill({json:fixture});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url + 'report.html?id=' + fixture.id + '&lang=zh',{waitUntil:'domcontentloaded'});
+    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuenow','18');
+    await expect(page.locator('#fate-generation-status-message')).toContainText('重新查询生成进度',{timeout:15000});
+    await expect(page.locator('article.report-reading')).toBeVisible({timeout:8000});
+    assert.equal(new URL(page.url()).searchParams.get('id'),fixture.id);
+    assert.deepEqual({reads,submissions,documents},{reads:3,submissions:0,documents:1});
+  } finally { await page.close(); }
+});
+
+test('a lost submission reply reuses the receipt and a slow writer updates the readable report in place',
+  {timeout:65000}, async () => {
+    const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+    const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+    const localText = '从出生星盘可以读出你的行动节奏。';
+    const modelText = '面对计划变动，你常常先确认手里的安排。';
+    const issuedKeys = [];
+    let allowReply = false, refined = false, documents = 0;
+    const report = () => ({...fixture,format:'roxy-natal',version:'pyephem-deepseek-natal-1',preview_state:'ready',
+      claim_code:'12345',natal:{source:refined ? 'deepseek' : 'pyephem_local',refining:!refined,full:null,preview:[
+        {key:'opening',title:'出生时的星空',paragraphs:[refined ? modelText : localText]},
+        {key:'personality',title:'人格底色',paragraphs:['行动前，你愿意先了解情况。']},
+        {key:'tension',title:'内在拉扯',paragraphs:['把担心的事说清楚，会比较容易作选择。']},
+      ]}});
+    try {
+      await page.route('**/*',route => {
+        const request = route.request(), address = new URL(request.url());
+        if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+        if (request.resourceType() === 'document') documents++;
+        if (!address.pathname.startsWith('/api/')) return route.continue();
+        const reply = json => route.fulfill({json});
+        if (address.pathname === '/api/thai-locations') return reply({items:[beijing],total:1});
+        if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+        if (address.pathname === '/api/landing/consents') return reply({accepted:true});
+        if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+          issuedKeys.push(request.headers()['idempotency-key']);
+          fixture.input = request.postDataJSON();
+          if (allowReply) return reply(report());
+          return;
+        }
+        if (address.pathname === '/api/life-reports/' + fixture.id) return reply(report());
+        return reply({ok:true});
+      });
+      await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
+      await page.locator('#birth-date-trigger').click();
+      await page.locator('#birth-picker-confirm').click();
+      await page.locator('#birth-unknown').check();
+      await page.locator('#birth-city').fill('北京');
+      await page.getByRole('option',{name:/北京/}).first().click();
+      const submit = page.locator('#birth-submit');
+      await submit.click();
+      await expect(page.locator('#fate-generation-status')).toBeVisible();
+      await expect(submit).toBeEnabled({timeout:20500});
+      await expect(page.locator('#birth-message')).toHaveText(/\S/);
+      await expect(page.locator('#birth-city')).toHaveValue('北京市');
+      assert.ok(issuedKeys.length > 0 && issuedKeys[0]);
+      const lostAttempts = issuedKeys.length;
+      allowReply = true;
+      await submit.click();
+      const reading = page.locator('article.report-reading');
+      await expect(reading).toContainText(localText,{timeout:19500});
+      assert.ok(issuedKeys.length > lostAttempts);
+      assert.equal(new Set(issuedKeys).size,1);
+      assert.equal(new URL(page.url()).searchParams.get('id'),fixture.id);
+      await expect(page.locator('.report-line')).toBeVisible();
+      refined = true;
+      await expect(reading).toContainText(modelText,{timeout:7000});
+      await expect(reading).not.toContainText(localText);
+      assert.equal(new URL(page.url()).searchParams.get('id'),fixture.id);
+      assert.equal(documents,1);
+    } finally { await page.close(); }
+  });
+
 for (const kind of ['natal-preview','marriage-preview','natal-full','natal-opening']) {
   test('saved React report layout: ' + kind, async () => {
     const page = await browser.newPage({viewport:{width:390,height:780},locale:'zh-CN'});

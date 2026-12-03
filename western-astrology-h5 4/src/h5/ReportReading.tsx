@@ -147,7 +147,7 @@ export function ReportReading({report}:ReadingProps) {
     : sectioned ? readingSections(report) : [];
   const title = sectioned || complete ? report.title : personal ? copy.personal.freeTitle : copy.report.freeTitle;
   const opening = natalPreviewOpening(report);
-  const metadata = natal && !complete && !opening
+  const metadata = opening ? '' : natal && !complete
     ? [profile.birth_date,profile.birth_time,profile.birthplace].filter(Boolean).join(' · ')
     : complete && !personal ? profile.birthplace : !sectioned && !personal && !complete ? copy.report.freeHint : '';
   return <article className={'report-reading report-card' + (complete ? ' report-complete' : '')} aria-label={title}>
