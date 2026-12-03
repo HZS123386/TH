@@ -55,6 +55,7 @@ const defaults:Record<string,ShellLabels> = {
 
 const loadReportView = () => import('./report-route');
 window.fateWarmReactReport = loadReportView;
+let birthRoot:ReturnType<typeof createRoot>|undefined;
 
 function InformationPage({kind}:{kind:'privacy'|'support'}) {
   const language=document.documentElement.lang;
@@ -105,7 +106,13 @@ function GenerationShell({host}:{host:HTMLElement}) {
       host.hidden = false;
       const snapshot = accepted?.id === id && accepted.input?.profile ? accepted : undefined;
       setReport(snapshot || null);
-      setEntry({id,accepted:snapshot,navigate});
+      setEntry({id,accepted:snapshot});
+      navigate?.();
+      window.setTimeout(() => {
+        birthRoot?.unmount();
+        birthRoot = undefined;
+        document.getElementById('fate-birth')?.replaceChildren();
+      },0);
       return true;
     };
     window.addEventListener('fate-generation-state',start);
@@ -230,4 +237,7 @@ if (host) {
 }
 
 const birthHost = document.getElementById('fate-birth');
-if (birthHost && !initialReport && !information) createRoot(birthHost).render(<BirthForm/>);
+if (birthHost && !initialReport && !information) {
+  birthRoot = createRoot(birthHost);
+  birthRoot.render(<BirthForm/>);
+}

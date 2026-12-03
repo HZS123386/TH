@@ -361,7 +361,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await page.locator('#birth-form').evaluate(form => form.requestSubmit());
     releasePost();
     await page.waitForFunction(id => sessionStorage.getItem('active-preview') === id,fixture.id);
-    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
+    assert.equal(new URL(page.url()).pathname,new URL(url + 'report.html').pathname);
     await page.waitForFunction(id => window.fateBoot?.openingReportId === id,fixture.id);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
@@ -372,7 +372,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect.poll(() => reads.length).toBeGreaterThan(0);
     assert.ok(reads.every(query => query === ''));
     release();
-    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
+    assert.equal(new URL(page.url()).pathname,new URL(url + 'report.html').pathname);
     assert.equal(generated.input.user_question,undefined);
     assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
@@ -436,6 +436,13 @@ test('Instagram Android generation does not create a planet animation', async ()
     await expect(page.locator('video[src$="report-loading-inline.mp4"]')).toHaveCount(0);
     await expect(page.locator('img[src*="report-loading-animated.webp"]')).toHaveCount(0);
     await expect(page.locator('.fate-generation-lite')).toHaveCount(0);
+    await page.goto(url + '?lang=th',{waitUntil:'domcontentloaded'});
+    await expect(page.locator('#birth-form')).toBeVisible();
+    await page.evaluate(report => {
+      window.fateOpenReactReport(report.id,report,() => history.replaceState(history.state,'','report.html?id='+report.id+'&lang=th'));
+    },fixture);
+    await expect(page.locator('#fate-birth')).toBeEmpty();
+    await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:15000});
     assert.deepEqual(errors,[]);
   } finally {
     await context.close();
@@ -633,6 +640,7 @@ test('Facebook Android shows generation immediately before the report request co
     releasePost();
     await expect(page).toHaveURL(new RegExp('report\\.html\\?id=' + fixture.id),{timeout:15000});
     await expect.poll(() => reportDocuments).toBe(0);
+    await expect(page.locator('#fate-birth')).toBeEmpty();
     await page.goto('about:blank',{waitUntil:'commit'});
     assert.deepEqual(errors,[]);
   } finally {
@@ -694,6 +702,23 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     assert.equal(documents,1);
     releaseEngine();
     await expect(page.locator('.fate-react-report-page article.report-reading')).toBeVisible({timeout:30000});
+    await expect(page.locator('#fate-generation-status')).toHaveClass(/fate-showing-report/);
+    const reportLayout = await page.evaluate(() => {
+      const host = document.getElementById('fate-generation-status');
+      const page = document.querySelector('.fate-react-report-page');
+      const frame = document.querySelector('.report-frame');
+      const card = document.querySelector('.report-card');
+      return {
+        hostPadding:getComputedStyle(host).padding,
+        pageTop:page.getBoundingClientRect().top,
+        frameTop:frame.getBoundingClientRect().top,
+        cardShadow:getComputedStyle(card).boxShadow,
+      };
+    });
+    assert.equal(reportLayout.hostPadding,'0px');
+    assert.equal(reportLayout.pageTop,0);
+    assert.equal(reportLayout.frameTop,0);
+    assert.equal(reportLayout.cardShadow,'none');
     await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
     await expect(page.locator('#fate-flutter')).toBeHidden();
     assert.equal(documents,1);

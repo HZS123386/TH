@@ -20,8 +20,11 @@ export default function ReportRoute({report,onOpen}:{report:LifeReport;onOpen?:(
   const [feedback,setFeedback] = useState('');
   const [actionError,setActionError] = useState('');
   useLayoutEffect(() => {
+    const host = document.getElementById('fate-generation-status');
+    host?.classList.add('fate-showing-report');
     onOpen?.();
     window.fateH5?.reportReady?.();
+    return () => host?.classList.remove('fate-showing-report');
   },[reportId,onOpen]);
 
   const action = async (name:'pdf'|'html') => {

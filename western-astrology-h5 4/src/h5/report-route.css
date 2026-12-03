@@ -8,6 +8,7 @@
   background:#0b0715; color:var(--report-cream); font:14px/1.55 system-ui,-apple-system,"Noto Sans Thai","Noto Sans SC",sans-serif;
   text-align:start; color-scheme:dark;
 }
+#fate-generation-status.fate-showing-report { padding:0; overflow:hidden; background:#0b0715; }
 .report-frame { width:min(100%,900px); min-height:0; background:#130c24; }
 .report-header { flex:none; box-sizing:border-box; height:58px; display:flex; align-items:center; padding-inline:21px; background:#110b1f; }
 .report-header a { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:0 8px; color:var(--report-gold); text-decoration:none; font-size:22px; }
@@ -80,3 +81,7 @@
 .report-tools p { margin:8px 0; }
 @media (min-width:700px) { .fate-react-report-page { padding-inline:max(24px,env(safe-area-inset-left)); } }
 @media (min-width:700px) and (min-height:600px) { .fate-react-report-page { padding-block:max(24px,env(safe-area-inset-top)); } }
+html[data-embedded-browser=meta][data-meta-platform=android] .fate-react-report-page { padding-top:0; }
+html[data-embedded-browser=meta] .report-card { box-shadow:none; }
+html[data-embedded-browser=meta] .report-scroll { background:#130c24; }
+html[data-embedded-browser=meta] .report-section { content-visibility:auto; contain-intrinsic-size:auto 320px; }
