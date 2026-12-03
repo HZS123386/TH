@@ -19,7 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
-from . import gemini_natal, marriage_report, swiss_natal, thai
+from . import deepseek_natal, gemini_natal, marriage_report, pyephem_natal, swiss_natal, thai
 from .astrology import (
     CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, NATAL_REPORT_COPY, NATAL_REPORT_FORMAT, NATAL_REPORT_KEYS,
     NATAL_REPORT_VERSION, NATAL_TEXT_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION,
@@ -40,6 +40,7 @@ from .report_languages import REGIONAL_LANGUAGES
 from .thai_readings import HOUSES, copy_for, grounding
 
 logger = logging.getLogger(__name__)
+LOCAL_NATAL_SOURCES = ["swiss_local", "pyephem_local"]
 PERSONAL_CATALOG = {
     "zh": ("天赋与发展方向", "机会节点一", "机会节点二", "机会节点三"),
     "th": ("พรสวรรค์และแนวทางพัฒนา", "จังหวะโอกาสที่หนึ่ง", "จังหวะโอกาสที่สอง", "จังหวะโอกาสที่สาม"),
@@ -248,9 +249,12 @@ class LifeReports:
         self.settings = settings
         if settings.life_astrology_provider not in ("thai", "roxy"):
             raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
+        if settings.h5_natal_provider not in ("", "pyephem-deepseek"):
+            raise ValueError("invalid H5_NATAL_PROVIDER")
         # Domain adapters own calculations/evidence; report access and generation remain here.
         self.adapters = {"astrology": RoxyAstrology(settings, store)}
         self.gemini = gemini_natal.GeminiNatalWriter(store, settings, model_slots)
+        self.deepseek = deepseek_natal.DeepSeekNatalWriter(store, settings, model_slots)
         self.writer = LifeWriter(store, settings, model_slots)
         self.fast_preview_writer = self.writer
         primary = settings.providers.get(settings.fortune_provider)
@@ -279,6 +283,13 @@ class LifeReports:
     def row(self, report_id, owner):
         with self.store.connect() as db:
             result = db.execute("SELECT * FROM life_reports WHERE id=%s AND owner=%s", (report_id, owner)).fetchone()
+            if result and not result["preview"]:
+                chart = json.loads(result["chart"])
+                if chart.get("provider") == "pyephem" and chart.get("status") == "ready":
+                    # Older jobs saved their chart without a preview. Keep any concurrent model result.
+                    preview = deepseek_natal.local_preview(chart, LifeInput.model_validate_json(result["input"]))
+                    result = db.execute("UPDATE life_reports SET preview=COALESCE(preview,%s) "
+                                        "WHERE id=%s AND owner=%s RETURNING *", (encoded(preview), report_id, owner)).fetchone()
         if not result:
             raise HTTPException(404, "life_report_not_found")
         return dict(result)
@@ -376,7 +387,7 @@ class LifeReports:
             row = self.submitted_row(db, owner, submission_id)
         if not row:
             raise HTTPException(404, "life_submission_not_found")
-        return self.public(row)
+        return self.public(row) if row["preview"] else self.get(row["id"], owner)
 
     async def create(self, body, owner, network, *, wait=True, submission_id=None):
         snapshot = body.model_dump(mode="json", exclude=None if body.career else {"career"})
@@ -393,24 +404,28 @@ class LifeReports:
         if body.career and body.career.focus is None:
             snapshot["career"].pop("focus")
         roxy_selected = self.settings.life_astrology_provider == "roxy"
-        is_natal = ((roxy_selected or bool(self.settings.h5_gemini_api_key)) and body.report_kind in ("marriage", "fortune")
+        pyephem_selected = self.settings.h5_natal_provider == "pyephem-deepseek"
+        is_natal = ((pyephem_selected or roxy_selected or bool(self.settings.h5_gemini_api_key)) and body.report_kind in ("marriage", "fortune")
                     and not (body.career or body.career_question or body.relationship or body.user_question))
-        # An explicit Roxy selection owns both calculation and writing, even if a Gemini key is configured.
-        use_gemini = is_natal and not roxy_selected
+        use_pyephem = is_natal and pyephem_selected
+        use_gemini = is_natal and not (roxy_selected or use_pyephem)
         is_marriage = body.report_kind == "marriage" and not is_natal
-        use_roxy = roxy_selected and not body.career and not is_marriage
+        use_roxy = roxy_selected and not (body.career or is_marriage or use_pyephem)
         marriage_date = datetime.now(ZoneInfo("Asia/Bangkok")).date().isoformat() if is_marriage else None
         if body.relationship and not use_roxy:
             raise HTTPException(503, "life_astrology_unavailable")
         # New writing settings create a fresh report; saved report IDs retain their original content.
         writing = RELATIONSHIP_WRITING_VERSION if body.relationship else PERSONAL_WRITING_VERSION
-        version = (swiss_natal.VERSION if use_gemini else NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
+        version = (pyephem_natal.VERSION if use_pyephem else swiss_natal.VERSION if use_gemini else NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
                    else f"{WESTERN_VERSION}:{writing}" if use_roxy
                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
         identity = [version, snapshot]
-        if use_gemini:
+        if use_gemini or use_pyephem:
             reference_date = datetime.now(timezone.utc).date().isoformat()
-            identity.extend([reference_date, self.settings.h5_gemini_model])
+            model = self.settings.h5_gemini_model
+            if use_pyephem:
+                model = self.deepseek.config.model if self.deepseek.config else ""
+            identity.extend([reference_date, model])
         if is_marriage:
             identity.extend([thai.ENGINE_VERSION, marriage_date])
         if use_roxy and not is_natal:
@@ -427,13 +442,18 @@ class LifeReports:
                                  config.reasoning_effort if config else None])
         fingerprint = hashlib.sha256(encoded(identity).encode()).hexdigest()
         local_error = None
-        if use_gemini:
+        if use_gemini or use_pyephem:
             # Finish local calculation before taking the submission lock; a simultaneous retry can wait on it.
             try:
-                swiss_chart = await asyncio.to_thread(swiss_natal.calculate, body.profile, date.fromisoformat(reference_date))
-                swiss_chart["model"] = self.settings.h5_gemini_model
-                focus = body.focus or ("relationship" if body.report_kind == "marriage" else "career")
-                local_sections = gemini_natal.local_preview(swiss_chart, body.profile, focus)
+                engine = pyephem_natal if use_pyephem else swiss_natal
+                async with self.calculation_slots:
+                    local_chart = await asyncio.to_thread(engine.calculate, body.profile, date.fromisoformat(reference_date))
+                local_chart["model"] = model
+                if use_pyephem:
+                    local_reading = deepseek_natal.local_preview(local_chart, body)
+                else:
+                    focus = body.focus or ("relationship" if body.report_kind == "marriage" else "career")
+                    local_reading = {"source": "swiss_local", "sections": gemini_natal.local_preview(local_chart, body.profile, focus)}
             except ValueError as error:
                 if str(error) not in ("birth_time_invalid", "natal_birthplace_invalid"):
                     raise
@@ -472,11 +492,11 @@ class LifeReports:
                              "domain": "astrology", "version": version}
                     if is_natal:
                         chart["presentation"] = NATAL_REPORT_FORMAT
-                        if use_gemini:
+                        if use_pyephem or use_gemini:
                             if local_error:
                                 raise HTTPException(422, local_error)
-                            chart = swiss_chart
-                            initial_preview = encoded({"source": "swiss_local", "sections": local_sections})
+                            chart = local_chart
+                            initial_preview = encoded(local_reading)
                     elif is_marriage:
                         chart["reference_date"] = marriage_date
                     # Reuse concurrent submissions and retry a colliding claim code.
@@ -521,23 +541,38 @@ class LifeReports:
         if row["preview"]:
             if row["preview_state"] == "queued":
                 self.wake_dispatcher()
-            return self.public(row)
+            return await self.preview_result(row, owner, wait=wait)
         return await self.start_preview_generation(row, body, owner, network, wait=wait)
 
     async def start_preview_generation(self, row, body, owner, network, *, wait=False):
         # Retries reuse the persisted input/chart and cannot duplicate an active job.
         with self.store.connect() as db:
             db.execute("UPDATE life_reports SET preview_state='queued',preview_network=%s,lease='',lease_until=0,generation_progress='{}' "
-                       "WHERE id=%s AND preview IS NULL AND lease_until<%s AND "
+                       "WHERE id=%s AND preview_state=%s AND (preview IS NULL OR preview::jsonb->>'source'='pyephem_local') AND lease_until<%s AND "
                        "(preview_state NOT IN ('queued','generating') OR "
                        "(preview_state='generating' AND preview_network=''))",
-                       (network, row["id"], time.time()))
+                       (network, row["id"], row["preview_state"], time.time()))
         self.wake_dispatcher()
         return await self.preview_result(self.row(row["id"], owner), owner, wait=wait)
 
+    @staticmethod
+    def can_retry_preview(row, chart):
+        return (row["preview_state"] == "unavailable" and (not row["preview"] or json.loads(row["preview"]).get("source") == "pyephem_local")
+                and chart.get("provider") == "pyephem" and chart.get("status") == "ready")
+
+    async def retry_preview(self, report_id, owner, network):
+        row = self.row(report_id, owner)
+        if self.can_retry_preview(row, json.loads(row["chart"])):
+            body = LifeInput.model_validate_json(row["input"])
+            return await self.start_preview_generation(row, body, owner, network)
+        return self.public(row)
+
     async def preview_result(self, current, owner, *, wait):
         if wait:
-            while not current["preview"] and current["preview_state"] in ("queued", "generating"):
+            deadline = time.monotonic() + 15
+            while current["preview_state"] in ("queued", "generating"):
+                if current["preview"] and (json.loads(current["preview"]).get("source") != "pyephem_local" or time.monotonic() >= deadline):
+                    break
                 await asyncio.sleep(0.05)
                 current = self.row(current["id"], owner)
             completed_chart = json.loads(current["chart"])
@@ -584,12 +619,12 @@ class LifeReports:
             # Expired leases recover after a crash; old failed reports remain available for manual retry.
             db.execute("UPDATE life_reports SET preview_state='queued',lease='',lease_until=0,generation_progress='{}' "
                        "WHERE preview_state='generating' AND lease_until<%s "
-                       "AND (preview IS NULL OR preview::jsonb->>'source'='swiss_local') "
-                       "AND preview_network<>'' AND id<>ALL(%s)", (now, list(self.preview_tasks)))
+                       "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
+                       "AND preview_network<>'' AND id<>ALL(%s)", (now, LOCAL_NATAL_SOURCES, list(self.preview_tasks)))
             rows = db.execute("SELECT * FROM life_reports WHERE preview_state='queued' "
-                              "AND (preview IS NULL OR preview::jsonb->>'source'='swiss_local') "
+                              "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
                               "AND lease_until<%s AND id<>ALL(%s) ORDER BY created,id LIMIT %s",
-                              (now, list(self.preview_tasks),
+                              (LOCAL_NATAL_SOURCES, now, list(self.preview_tasks),
                                max(0, self.settings.life_generation_concurrency - len(self.preview_tasks)))).fetchall()
         for row in rows:
             body = LifeInput.model_validate_json(row["input"])
@@ -597,8 +632,8 @@ class LifeReports:
             with self.store.connect() as db:
                 claimed = db.execute("UPDATE life_reports SET preview_state='generating',lease=%s,lease_until=%s "
                                      "WHERE id=%s AND preview_state='queued' AND lease_until<%s "
-                                     "AND (preview IS NULL OR preview::jsonb->>'source'='swiss_local')",
-                                     (lease, now + self.lease_seconds, row["id"], now))
+                                     "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s))",
+                                     (lease, now + self.lease_seconds, row["id"], now, LOCAL_NATAL_SOURCES))
             if claimed.rowcount:
                 task = asyncio.create_task(self.generate_preview(row, body, row["owner"], row["preview_network"], lease))
                 self.preview_tasks[row["id"]] = task
@@ -621,7 +656,7 @@ class LifeReports:
                        COALESCE(p.network,NULLIF(r.preview_network,''),r.owner) network
                 FROM life_reports r LEFT JOIN life_card_payments p ON p.report_id=r.id
                 WHERE (r.unlocked=1 OR r.line_confirmed_at IS NOT NULL)
-                  AND (r.preview_state='ready' OR r.preview::jsonb->>'source' IS DISTINCT FROM 'swiss_local')
+                  AND (r.preview_state NOT IN ('queued','generating') OR COALESCE(r.preview::jsonb->>'source','')<>ALL(%s))
                   AND r.preview IS NOT NULL AND r.lease_until<%s AND r.id<>ALL(%s)
                   AND (r.full_state IN ('queued','pending') OR (
                     r.full_state='not_started' AND p.provider_order IS NOT NULL
@@ -631,7 +666,7 @@ class LifeReports:
                     ))
                   ))
                 ORDER BY r.created,r.id LIMIT %s FOR UPDATE OF r SKIP LOCKED
-            """, (now, active, available)).fetchall()
+            """, (LOCAL_NATAL_SOURCES, now, active, available)).fetchall()
             for row in rows:
                 if row["full_state"] != "pending" and not self.admit_full(db, row, row["network"]):
                     db.execute("UPDATE life_reports SET full_state='limited',lease='',lease_until=0 WHERE id=%s", (row["id"],))
@@ -664,10 +699,10 @@ class LifeReports:
 
         def record_preview(raw):
             nonlocal last_progress
-            if chart.get("provider") == "swiss":
-                if row["preview"]:
+            if chart.get("provider") in ("swiss", "pyephem"):
+                if row["preview"] and chart["provider"] != "pyephem":
                     return
-                changes = gemini_natal.preview_progress(raw)
+                changes = (deepseek_natal.progress(raw) if chart["provider"] == "pyephem" else gemini_natal.preview_progress(raw))
                 total = sum(changes.values())
                 if total <= last_progress:
                     return
@@ -687,12 +722,13 @@ class LifeReports:
         try:
             if chart.get("status") != "ready":
                 profile = body.profile.model_dump(mode="json")
-                use_roxy = western(chart)
+                use_roxy = chart.get("provider") == "roxy"
                 async with self.chart_slots if use_roxy else self.calculation_slots:
-                    if chart.get("provider") == "swiss":
+                    if chart.get("provider") in ("swiss", "pyephem"):
                         model = chart["model"]
+                        engine = pyephem_natal if chart["provider"] == "pyephem" else swiss_natal
                         try:
-                            chart = await asyncio.to_thread(swiss_natal.calculate, body.profile, date.fromisoformat(chart["reference_date"]))
+                            chart = await asyncio.to_thread(engine.calculate, body.profile, date.fromisoformat(chart["reference_date"]))
                         except ValueError as error:
                             if str(error) not in ("birth_time_invalid", "natal_birthplace_invalid"):
                                 raise
@@ -723,11 +759,14 @@ class LifeReports:
                         chart["version"] = NATAL_REPORT_VERSION
                 elif use_roxy:
                     chart["presentation"] = "western-relationship" if body.relationship else "western-personal"
-                if not profile["birth_time"] and not use_roxy and not is_marriage:
+                if not profile["birth_time"] and not (use_roxy or is_marriage or is_natal):
                     chart["time_known"] = False
                     chart["calculation_input"]["time_precision"] = "estimated-noon"
                 row["chart"] = encoded(chart)
-                self.update(row["id"], expected_lease=lease, chart=row["chart"])
+                values = {"chart": row["chart"]}
+                if chart.get("provider") == "pyephem" and not row["preview"]:
+                    row["preview"] = values["preview"] = encoded(deepseek_natal.local_preview(chart, body))
+                self.update(row["id"], expected_lease=lease, **values)
             await self.write_preview(row, body, owner, network, lease)
         except ReportLeaseLost:
             pass
@@ -764,8 +803,24 @@ class LifeReports:
                                         estimated=not profile.birth_time, focus=question.focus, direct_question=direct_question)
         return {**content, "windows": windows}
 
+    async def deepseek_reading(self, chart, body):
+        focus = body.focus or ("relationship" if body.report_kind == "marriage" else "general")
+        bundle = deepseek_natal.bundle_for(chart, body.profile, focus)
+        return await self.deepseek.reading(bundle, chart["model"])
+
     async def write_preview(self, row, body, owner, network, lease):
         chart = json.loads(row["chart"])
+        if chart.get("provider") == "pyephem":
+            if not self.deepseek.enabled or not chart["model"]:
+                self.update(row["id"], expected_lease=lease, preview_state="unconfigured", lease="", lease_until=0)
+                return
+            if not self.deepseek.reserve_run(owner, network):
+                self.update(row["id"], expected_lease=lease, preview_state="limited", lease="", lease_until=0)
+                return
+            free, full = await self.deepseek_reading(chart, body)
+            self.update(row["id"], expected_lease=lease, preview=encoded({"source": "deepseek", "sections": free}),
+                        chapters=encoded({"natal": full}), preview_state="ready", lease="", lease_until=0)
+            return
         if chart.get("provider") == "swiss":
             if not self.gemini.reserve_run(owner, network):
                 self.update(row["id"], expected_lease=lease, preview_state="ready" if row["preview"] else "limited", lease="", lease_until=0)
@@ -983,7 +1038,7 @@ class LifeReports:
         is_relationship = relationship_chart(chart)
         records = json.loads(row["chapters"]) if full_access else {}
         preview = json.loads(row["preview"]) if row["preview"] else None
-        local_preview = bool(is_natal and preview and preview.get("source") == "swiss_local")
+        local_preview = bool(is_natal and preview and preview.get("source") in LOCAL_NATAL_SOURCES)
         preview_state = "ready" if local_preview else row["preview_state"]
         title = (REGIONAL_LANGUAGES[language]["report_title" if fortune else "life_title"] if language in REGIONAL_LANGUAGES else ({"zh": "运程解析", "th": "วิเคราะห์ดวงชะตา", "en": "Personal reading", "vi": "Luận giải cá nhân"} if fortune else
                  {"zh": "人生报告", "th": "รายงานชีวิต", "en": "Life report", "vi": "Báo cáo cuộc sống"})[language])
@@ -1026,6 +1081,8 @@ class LifeReports:
             chapter_keys = NATAL_REPORT_KEYS
             if chart["provider"] == "swiss":
                 titles, chapter_keys = gemini_natal.TITLES[language], gemini_natal.LAYERS
+            elif chart["provider"] == "pyephem":
+                titles, chapter_keys = deepseek_natal.TITLES[language], deepseek_natal.KEYS
             questions = [[] for _ in chapter_keys]
             ready = full_state == "ready" and "natal" in records
             completed = len(chapter_keys) if ready else 0
@@ -1090,6 +1147,7 @@ class LifeReports:
             "payment_simulation": simulation,
             "checkout_enabled": self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required,
             "preview_state": preview_state, "access": "full" if full_access else "preview",
+            "can_retry_preview": self.can_retry_preview(row, chart),
             "full_state": "queued" if full_state == "pending" else full_state,
             "progress": {"completed": completed, "total": len(sections)},
             "generation_progress": {"percent": percent, "sections": sections},
@@ -1115,7 +1173,23 @@ class LifeReports:
             free_sections = preview["sections"] if preview else None
             full_sections = records["natal"] if ready else None
             natal = {}
-            if chart["provider"] == "swiss":
+            if chart["provider"] == "pyephem":
+                if free_sections or full_sections:
+                    fields = deepseek_natal.opening_fields(LifeProfile.model_validate(body["profile"]), chart)
+                    free_sections = deepseek_natal.public_sections(free_sections, language, fields)
+                    full_sections = deepseek_natal.public_sections(full_sections, language, fields)
+                if preview:
+                    natal["source"] = preview["source"]
+                    if local_preview:
+                        natal["refining"] = row["preview_state"] in ("queued", "generating")
+                        natal["refinement_percent"] = sum(marks.get(s["key"], 0) for s in preview_sections) // len(preview_sections)
+                result["method"] = {"name": "PyEphem", "version": chart.get("engine_version", ""),
+                                    "source": pyephem_natal.SOURCE, "zodiac": "tropical", "ephemeris": "libastro",
+                                    "house_system": chart.get("house_system") or "unavailable",
+                                    "house_engine": "Swiss Ephemeris" if chart.get("house_system") else None,
+                                    "writer": "pyephem_local" if local_preview else "DeepSeek",
+                                    "model": None if local_preview else chart["model"]}
+            elif chart["provider"] == "swiss":
                 if version == "swiss-gemini-natal-2" and free_sections:
                     free_sections = gemini_natal.shorten_saved_opening(free_sections, language)
                 if preview:
@@ -1200,20 +1274,21 @@ class LifeReports:
 
     def get(self, report_id, owner):
         row = self.row(report_id, owner)
-        if not row["preview"] and not row.get("preview_network") and row["preview_state"] == "generating" and row["lease_until"] < time.time():
+        if not row.get("preview_network") and row["preview_state"] == "generating" and row["lease_until"] < time.time():
             with self.store.connect() as db:
                 db.execute("UPDATE life_reports SET preview_state='unavailable',lease='',lease_until=0 "
-                           "WHERE id=%s AND lease=%s AND preview IS NULL AND preview_state='generating' AND lease_until<%s",
+                           "WHERE id=%s AND lease=%s AND (preview IS NULL OR preview::jsonb->>'source'='pyephem_local') "
+                           "AND preview_state='generating' AND lease_until<%s",
                            (report_id, row["lease"], time.time()))
             row = self.row(report_id, owner)
         return self.public(row)
 
     def _history_rows(self, owner, limit, before=None):
         cursor_filter = "AND (created,id)<(%s,%s)" if before is not None else ""
-        params = (owner, *before, limit) if before is not None else (owner, limit)
+        params = (LOCAL_NATAL_SOURCES, owner, *before, limit) if before is not None else (LOCAL_NATAL_SOURCES, owner, limit)
         with self.store.connect() as db:
             return db.execute(
-                f"SELECT id,input,created,unlocked,CASE WHEN preview_state IN ('queued','generating') AND preview::jsonb->>'source'='swiss_local' "
+                f"SELECT id,input,created,unlocked,CASE WHEN preview::jsonb->>'source'=ANY(%s) "
                 f"THEN 'ready' ELSE preview_state END AS preview_state,full_state FROM life_reports "
                 f"WHERE owner=%s {cursor_filter} ORDER BY created DESC,id DESC LIMIT %s", params,
             ).fetchall()
@@ -1343,8 +1418,8 @@ class LifeReports:
     def queue_full_generation(self, db, row, network):
         state = row["full_state"]
         if (state == "not_started" and row["preview_state"] in ("queued", "generating")
-                and row["preview"] and json.loads(row["preview"]).get("source") == "swiss_local"):
-            # A LINE claim/payment can arrive while Gemini still owns the preview lease.
+                and row["preview"] and json.loads(row["preview"]).get("source") in LOCAL_NATAL_SOURCES):
+            # A claim/payment can arrive while the model is still refining the free chart reading.
             db.execute("UPDATE life_reports SET full_state='pending' WHERE id=%s", (row["id"],))
             return "pending"
         if state not in ("queued", "pending", "generating", "ready") and row["lease_until"] < time.time():
@@ -1379,16 +1454,24 @@ class LifeReports:
                             full_state="ready", lease="", lease_until=0)
                 return
             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
-            if chart.get("provider") == "swiss":
+            if chart.get("provider") in ("swiss", "pyephem"):
                 if not json.loads(row["chapters"]).get("natal"):
-                    if preview_record.get("source") != "swiss_local":
+                    if preview_record.get("source") not in LOCAL_NATAL_SOURCES:
                         raise ValueError("missing_persisted_natal_reading")
-                    if not self.gemini.reserve_run(owner, network):
+                    use_deepseek = chart["provider"] == "pyephem"
+                    writer = self.deepseek if use_deepseek else self.gemini
+                    if use_deepseek and not (writer.enabled and chart.get("model")):
+                        self.finish_full_attempt(report_id, lease, "unconfigured")
+                        return
+                    if not writer.reserve_run(owner, network):
                         self.finish_full_attempt(report_id, lease, "limited")
                         return
-                    free, full = await self.swiss_reading(chart, body)
-                    self.update(report_id, expected_lease=lease, preview=encoded({"source": "gemini", "sections": free}),
-                                chapters=encoded({"natal": full}), full_state="ready", lease="", lease_until=0)
+                    if use_deepseek:
+                        free, full = await self.deepseek_reading(chart, body)
+                    else:
+                        free, full = await self.swiss_reading(chart, body)
+                    self.update(report_id, expected_lease=lease, preview=encoded({"source": "deepseek" if use_deepseek else "gemini", "sections": free}),
+                                chapters=encoded({"natal": full}), preview_state="ready", full_state="ready", lease="", lease_until=0)
                     return
                 self.update(report_id, expected_lease=lease, full_state="ready", lease="", lease_until=0)
                 return
@@ -1535,8 +1618,9 @@ class LifeReports:
 
     def fail_preview(self, report_id, lease):
         with self.store.connect() as db:
-            db.execute("UPDATE life_reports SET preview_state=CASE WHEN preview IS NULL THEN 'unavailable' ELSE 'ready' END,"
-                       "lease='',lease_until=0 WHERE id=%s AND lease=%s AND (preview IS NULL OR preview::jsonb->>'source'='swiss_local')", (report_id, lease))
+            db.execute("UPDATE life_reports SET preview_state=CASE WHEN preview::jsonb->>'source'='swiss_local' THEN 'ready' ELSE 'unavailable' END,"
+                       "lease='',lease_until=0 WHERE id=%s AND lease=%s AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s))",
+                       (report_id, lease, LOCAL_NATAL_SOURCES))
 
     async def close(self):
         self.queue_closing = True
@@ -1591,6 +1675,10 @@ def life_report_router(service):
             await asyncio.wait({task}, timeout=3)
             result = service.get(report_id, owner)
         return result
+
+    @router.post("/{report_id}/retry-preview")
+    async def retry_preview(report_id: str, request: Request, key: key_header):
+        return await service.retry_preview(report_id, *scopes(key, request))
 
     @router.post("/{report_id}/app-login-code")
     def app_login_code(report_id: str, request: Request, key: key_header):

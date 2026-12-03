@@ -40,6 +40,7 @@ class Settings:
     roxy_api_key: str = field(default="", repr=False)
     roxy_enabled: bool = False
     life_astrology_provider: str = "thai"
+    h5_natal_provider: str = ""
     h5_gemini_api_key: str = field(default="", repr=False)
     h5_gemini_model: str = "gemini-4-hydrogen"
     life_requests_per_minute: int = 30
@@ -116,6 +117,7 @@ class Settings:
             roxy_api_key=os.getenv("ROXY_API_KEY", ""),
             roxy_enabled=os.getenv("ROXY_ENABLED", "false").lower() == "true",
             life_astrology_provider=os.getenv("LIFE_ASTROLOGY_PROVIDER", "thai").lower(),
+            h5_natal_provider=os.getenv("H5_NATAL_PROVIDER", "").strip().lower(),
             h5_gemini_api_key=os.getenv("H5_GEMINI_API_KEY", "").strip(),
             h5_gemini_model=os.getenv("H5_GEMINI_MODEL", cls.h5_gemini_model).strip(),
             life_requests_per_minute=max(1, int(os.getenv("LIFE_REQUESTS_PER_MINUTE", "30"))),

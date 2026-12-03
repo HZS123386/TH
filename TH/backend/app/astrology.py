@@ -111,7 +111,7 @@ def house_label(number, language):
 
 
 def western(chart):
-    return chart.get("provider") in ("roxy", "swiss") and chart.get("domain") == "astrology"
+    return chart.get("provider") in ("roxy", "swiss", "pyephem") and chart.get("domain") == "astrology"
 
 
 def natal_report(chart):

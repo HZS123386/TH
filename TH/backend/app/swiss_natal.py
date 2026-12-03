@@ -49,12 +49,20 @@ def aspects(pairs, limit):
 
 
 def calculate(profile, reference: date):
+    return calculate_chart(profile, reference, positions, {
+        "provider": "swiss", "engine": ENGINE, "version": VERSION, "source": SOURCE,
+        "ephemeris": "Moshier", "engine_version": swe.version,
+    })
+
+
+def calculate_chart(profile, reference, positions_at, engine):
+    """Assemble a tropical chart from geocentric longitudes, with the same time and house conventions."""
     place = natal_birthplace(profile)
     zone = ZoneInfo(profile.timezone)
     known = bool(profile.birth_time)
     clock = time.fromisoformat(profile.birth_time or "12:00")
     jd = julian_day(localize(datetime.combine(profile.birth_date, clock), zone))
-    planets = positions(jd, BODIES)
+    planets = positions_at(jd, MAJOR_PLANETS)
     raw = {"planets": planets, "houses": [], "aspects": []}
     house_system = None
     if known:
@@ -78,13 +86,12 @@ def calculate(profile, reference: date):
         # Only expose signs that stay the same across the entire local birth day.
         start = datetime.combine(profile.birth_date, time.min, zone)
         stop = datetime.combine(profile.birth_date + timedelta(days=1), time.min, zone)
-        bounds = zip(positions(julian_day(start), BODIES), planets, positions(julian_day(stop), BODIES), strict=True)
+        bounds = zip(positions_at(julian_day(start), MAJOR_PLANETS), planets, positions_at(julian_day(stop), MAJOR_PLANETS), strict=True)
         raw["planets"] = [p for a, p, b in bounds if p["name"] != "Moon" and a["sign"] == p["sign"] == b["sign"]]
 
     # Freeze the same reference instant for calculation, writing, recovery and subsequent full access.
-    current = positions(julian_day(datetime.combine(reference, time.min, timezone.utc)), ("Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"))
+    current = positions_at(julian_day(datetime.combine(reference, time.min, timezone.utc)), ("Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"))
     contacts = aspects(((p, q) for p in current for q in planets), 3) if known else []
-    return {"status": "ready", "provider": "swiss", "domain": "astrology", "engine": ENGINE, "version": VERSION,
-            "presentation": NATAL_REPORT_FORMAT, "source": SOURCE, "ephemeris": "Moshier", "engine_version": swe.version,
+    return {"status": "ready", "domain": "astrology", "presentation": NATAL_REPORT_FORMAT, **engine,
             "house_system": house_system, "location": place, "time_known": known, "reference_date": reference.isoformat(),
             "raw": raw, "transits": {"at_utc": f"{reference}T00:00:00Z", "planets": current, "contacts": contacts[:3]}}
