@@ -593,18 +593,40 @@ class H5Admin:
         with self.store.connect() as db:
             row = db.execute(
                 """
-                SELECT claim_code, report_id, question, topic, spread_id, language, cards, created_at, accepted_at, sent_at
-                FROM tarot_receipts WHERE claim_code=%s
+                SELECT t.claim_code, t.report_id, t.question, t.topic, t.spread_id, t.language, t.cards,
+                       t.created_at, t.accepted_at, t.sent_at, t.paid_reading, p.reference AS order_reference,
+                       p.sunlands_order_number, p.amount AS order_amount,
+                       CASE WHEN p.provider_order IS NOT NULL THEN 'paid'
+                            WHEN p.sunlands_order::jsonb->>'state'='CREATED' AND
+                                 COALESCE(p.sunlands_order::jsonb->>'paymentStatus', '')<>'CHECK_FAILED' THEN 'pending'
+                            ELSE 'review' END AS order_state
+                FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                WHERE (t.claim_code=%s AND (NOT t.checkout_requested OR p.provider_order IS NOT NULL)) OR p.reference=%s
                 """,
-                (code,),
+                (code, code),
             ).fetchone()
-            self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "查阅塔罗领取登记", found=row is not None)
+            self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "查询塔罗订单或领取登记", found=row is not None)
+        if row:
+            reference = row.pop("order_reference")
+            group_order = row.pop("sunlands_order_number")
+            amount = row.pop("order_amount")
+            state = row.pop("order_state")
+            if reference:
+                if state == "paid" and row["paid_reading"] is None:
+                    state = "paid_waiting_report"
+                payment = {"reference": reference, "sunlands_order_number": group_order, "amount": amount, "state": state}
+                if state != "paid":
+                    return {"payment": payment}
+                row["payment"] = payment
         return row
 
     def update_tarot_receipt(self, body, actor):
         with self.store.connect() as db:
             row = db.execute(
-                "SELECT accepted_at, sent_at FROM tarot_receipts WHERE claim_code=%s FOR UPDATE", (body.code,),
+                """SELECT t.accepted_at, t.sent_at FROM tarot_receipts t WHERE t.claim_code=%s
+                   AND (NOT t.checkout_requested OR (t.paid_reading IS NOT NULL AND EXISTS (
+                       SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash AND p.provider_order IS NOT NULL
+                   ))) FOR UPDATE""", (body.code,),
             ).fetchone()
             if row is None:
                 raise HTTPException(404, "admin_tarot_receipt_not_found")

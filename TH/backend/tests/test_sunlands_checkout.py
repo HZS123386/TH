@@ -1,6 +1,9 @@
 """Restore the JY checkout contract with synthetic gateways and isolated report owners."""
+import asyncio
 from copy import deepcopy
 import json
+from time import monotonic, sleep
+from urllib.parse import parse_qs, urlsplit
 
 from fastapi.testclient import TestClient
 import httpx
@@ -9,6 +12,8 @@ import pytest
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_report_content import LifeWriter
 from backend.app.main import create_app
+from backend.app.life_card_payments import SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER
+from backend.app.tarot_readings import TarotReadings
 from backend.tests.test_life_reports import HEADERS, client, preview, story_for, thai_story_for, sunlands_phone_response
 
 
@@ -26,6 +31,237 @@ def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, mon
     assert http.post(path, headers=HEADERS, json={}).status_code == 404
     assert http.get(path + "/methods", headers=HEADERS).status_code == 404
     assert http.post(path + "/start", headers=HEADERS, json={"method": "FM_PAYPAL"}).status_code == 404
+
+
+@pytest.mark.parametrize(("origin", "wallet_user_agent", "wallet_device"), [
+    pytest.param("https://tarot.example.test", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+                 "iOS", id="https-ios"),
+    pytest.param("http://192.168.50.37:61885", "Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36",
+                 "Android", id="lan-android"),
+])
+def test_tarot_checkout_delivers_saved_reading_only_after_verification(
+    postgres_url, monkeypatch, sunlands_phone_response, origin, wallet_user_agent, wallet_device,
+):
+    lan_preview = origin.startswith("http:")
+    primary_origin = "http://127.0.0.1:8000" if lan_preview else origin
+    item = "123456789"
+    number = "OFFLINE_PHONE_ORDER_001"
+    form_data = {"question": "这件事应该怎么处理？", "spread_id": "single", "language": "zh", "topic": "general",
+                 "cards": [{"id": 0, "reversed": True}], "request_key": "a" * 32, "report_id": "MIRA-CHECKOUT-1"}
+    checkout_key = {name: form_data[name] for name in ("request_key", "report_id")}
+    story = {"language": "zh", "summary": "测试用合成塔罗解读。", "next_step": "写下能确认的事实。",
+             "cards": [{"id": 0, "reversed": True, "meaning": "测试牌意内容。", "interpretation": "测试付费解读内容。"}]}
+    amount, amount_thb = 3200, "32.00"
+    settings = Settings(database_url=postgres_url, app_env="development" if lan_preview else "production",
+                        sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
+                        sunlands_order_mobile="13000000000", sunlands_province_id="4", tarot_checkout_enabled=True,
+                        tarot_sunlands_return_url=primary_origin + "/tarot/", sunlands_item_no=item,
+                        tarot_sunlands_dev_return_url="http://192.168.50.37:61885/tarot/",
+                        sunlands_product_no="123456", sunlands_item_title="Shared fixture product",
+                        sunlands_merchant_notify_uri="/api/life-reports/payment/sunlands/notify")
+    calls = []
+    wallet_launches = []
+    checkout_devices = []
+    signed_requests = []
+    line_pay = "FM_ANTOM_LINEPAY"
+    true_money = "FM_ANTOM_TRUEMONEY"
+    state = {"amount": amount_thb, "status": "UNPAID", "enabled": False, "generation_attempts": 0,
+             "release_reading": False, "unavailable": True, "truemoney_limit": "1.00"}
+
+    async def read(self, body, network):
+        from fastapi import HTTPException
+        assert body.cards[0].reversed and body.question == form_data["question"]
+        state["generation_attempts"] += 1
+        while not state["release_reading"]:
+            await asyncio.sleep(.01)
+        if state["unavailable"]:
+            raise HTTPException(503, "upstream_unavailable")
+        return story
+
+    def gateway(request):
+        calls.append(request.url.path)
+        if request.url.path == SUNLANDS_CREATE_ORDER:
+            form = parse_qs(request.content.decode())
+            assert form["itemNo"] == [item] and form["mobile"] == ["13000000000"]
+            assert form["itemPrice"] == form["totalAmount"] == [amount_thb]
+            assert form["itemTitle"] == ["Shared fixture product"]
+            page = urlsplit(form["returnUrl"][0])
+            assert page._replace(query="").geturl() == origin + "/tarot/"
+            assert parse_qs(page.query) == {"id": [form_data["report_id"]], "lang": ["zh"], "payment_return": ["1"]}
+            payload = json.loads(sunlands_phone_response)
+            payload["data"]["totalAmount"] = 32
+            payload["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
+            return httpx.Response(200, json=payload, headers={"Set-Cookie": "fixture_session=1; Path=/"})
+        if request.method == "HEAD":
+            assert request.url.params["orderNumber"] == number
+            return httpx.Response(302, headers={"Location": f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=test"})
+        if request.url.path in {SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE}:
+            assert "cookie" not in request.headers
+            form = parse_qs(request.content.decode())
+            assert form["orderNumber"] == [number] and form["sign"] == ["test"]
+            checkout_devices.append((request.url.path, form["deviceType"][0]))
+            if request.url.path == SUNLANDS_LOAD_CHECKOUT:
+                if state.pop("reject_prepared_signature", False):
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"code": "1", "data": {
+                    "orderNumber": number, "currency": "THB", "totalAmount": amount_thb, "waitPaidAmount": amount_thb,
+                    "payBankList": [{"payMethodCode": line_pay, "payMaxLimitAmount": amount_thb},
+                                    {"payMethodCode": true_money, "payMaxLimitAmount": state["truemoney_limit"]}],
+                }})
+            method, = form["payMethodCode"]
+            assert form["payAmountInput"] == [amount_thb] and method in (line_pay, true_money)
+            wallet_launches.append(method)
+            return httpx.Response(200, json={"code": "1", "data": {
+                "orderNumber": number, "payMethodCode": method, "actionType": "REDIRECT",
+                "redirectMethod": "GET", "payUrl": f"https://wallet.example.test/{method}",
+            }})
+        assert request.url.path == SUNLANDS_QUERY_ORDER
+        assert parse_qs(request.content.decode())["orderSerialNos"] == [json.dumps([number])]
+        settled = state["status"] == "PAID"
+        amount = state["amount"]
+        return httpx.Response(200, json={"retCode": "0", "data": [{
+            "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key, "currency": "THB",
+            "orderType": "NORMAL", "orderStatus": state["status"], "totalAmount": amount,
+            "paidAmount": amount if settled else "0.00", "unpaidAmount": "0.00" if settled else amount,
+            "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": state["status"],
+                              "totalAmount": amount, "payInfo": {"currency": "THB", "paidAmount": amount, "totalAmount": amount}}],
+        }]})
+
+    monkeypatch.setattr(TarotReadings, "enabled", property(lambda self: state["enabled"]))
+    monkeypatch.setattr(TarotReadings, "read", read)
+    app = create_app(settings)
+    payments = sunlands_order_only(app, monkeypatch, gateway)
+    original_gateway = payments.sunlands_gateway
+
+    def tracked_gateway():
+        client = original_gateway()
+
+        async def record_request(request):
+            signed_requests.append((request.url.path, client))
+
+        client.event_hooks["request"].append(record_request)
+        return client
+
+    monkeypatch.setattr(payments, "sunlands_gateway", tracked_gateway)
+    with TestClient(app, base_url=origin) as http:
+        path = "/api/tarot/payment"
+        checkout = {**form_data, "method": line_pay}
+        assert http.get(path).json() == {"enabled": True, "amount": amount}
+        unknown_origin = "http://192.168.50.38:61885" if lan_preview else "https://preview.example.test"
+        if lan_preview:
+            assert http.get(primary_origin + path).json() == {"enabled": True, "amount": amount}
+            assert http.get("http://localhost:8000" + path).json() == {"enabled": True, "amount": amount}
+        else:
+            assert http.get("http://192.168.50.37:61885" + path).status_code == 403
+        assert http.get(unknown_origin + path).json() == {
+            "enabled": False, "amount": amount, "reason": "return_origin_mismatch",
+        }
+        assert http.post(unknown_origin + path, json=checkout).status_code == 409
+        assert http.post(unknown_origin + path + "/prepare", json=form_data).status_code == 409
+        assert http.post("/api/tarot/receipts", json=form_data).status_code == 403
+        assert http.post(path, json={**checkout, "method": "FM_PAYPAL"}).status_code == 422
+        preparation_failed = http.post(path, json=checkout)
+        assert preparation_failed.status_code == 503 and preparation_failed.json()["code"] == "tarot_checkout_reading_unavailable"
+        assert calls == []
+        state.update(enabled=True, truemoney_limit=amount_thb)
+        wallet_headers = {"User-Agent": wallet_user_agent}
+        true_money_checkout = {**checkout, "method": true_money}
+        status = path + "/status"
+        preparation = http.post(path + "/prepare", json=form_data, headers=wallet_headers)
+        assert preparation.status_code == 200
+        reference = preparation.json()["order_reference"]
+        assert len(reference) == 12 and reference.isdigit()
+        prepared = {"state": "prepared", "amount": amount, "order_reference": reference}
+        assert preparation.json() == http.post(status, json=checkout_key).json() == prepared
+        assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == prepared
+        first_client = signed_requests[0][1]
+        assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
+        assert first_client.is_closed
+        assert state["generation_attempts"] == 0 and wallet_launches == []
+        monkeypatch.setattr(payments, "tarot_amount", 3500)
+        assert http.get(path).json() == {"enabled": True, "amount": 3500}
+        pending = {"state": "pending", "amount": amount, "order_reference": reference}
+        assert http.post(path, json=true_money_checkout, headers=wallet_headers).json() == {
+            **pending, "redirect_url": f"https://wallet.example.test/{true_money}",
+        }
+        assert [endpoint for endpoint, _ in signed_requests] == [
+            SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE,
+        ]
+        assert http.post(path, json=checkout, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}).json() == {
+            **pending, "redirect_url": f"https://wallet.example.test/{line_pay}",
+        }
+        assert signed_requests[-2][1] is signed_requests[-1][1]
+        assert signed_requests[-1][1] is not first_client and signed_requests[-1][1].is_closed
+        state["truemoney_limit"] = "1.00"
+        state["reject_prepared_signature"] = lan_preview
+        before_retry = len(calls)
+        assert http.post(path, json=true_money_checkout, headers=wallet_headers).json()["code"] == "life_checkout_method_unavailable"
+        if lan_preview:
+            assert calls[before_retry:] == [SUNLANDS_LOAD_CHECKOUT, calls[1], SUNLANDS_LOAD_CHECKOUT]
+        else:
+            assert calls[before_retry:] == [SUNLANDS_LOAD_CHECKOUT]
+        assert wallet_launches == [true_money, line_pay]
+        assert checkout_devices == [
+            (SUNLANDS_LOAD_CHECKOUT, wallet_device), (SUNLANDS_PAY_SINGLE, wallet_device),
+            (SUNLANDS_LOAD_CHECKOUT, "other"), (SUNLANDS_PAY_SINGLE, "other"),
+            (SUNLANDS_LOAD_CHECKOUT, wallet_device),
+        ] + ([(SUNLANDS_LOAD_CHECKOUT, wallet_device)] if lan_preview else [])
+        other_key = {**checkout_key, "request_key": "b" * 32}
+        assert http.post(path, json={**checkout, **other_key}).status_code == 409
+        assert http.post(path + "/prepare", json={**form_data, **other_key}).status_code == 409
+        assert http.post(status + "?payment_return=1&paid=true", json=checkout_key).json() == pending
+        assert http.post(status + "?check=true", json=other_key).json() == {"state": "none"}
+        assert http.post(status + "?check=true", json=checkout_key).json() == pending
+        order = payments.from_sunlands_number(number)
+        assert order["reference"] == reference
+        reconciliation = {"reference": reference, "sunlands_order_number": number, "amount": amount, "state": "pending"}
+        assert app.state.h5_admin.lookup_tarot_receipt(reference, "fixture") == {"payment": reconciliation}
+        with payments.store.connect() as db:
+            code = db.execute("SELECT claim_code FROM tarot_receipts WHERE request_hash=%s",
+                              (order["tarot_receipt_hash"],)).fetchone()["claim_code"]
+        assert app.state.h5_admin.lookup_tarot_receipt(code, "fixture") is None
+        state.update(status="PAID", amount="31.00")
+        assert http.post(status + "?check=true", json=checkout_key).status_code == 409
+        state["amount"] = amount_thb
+        notice = {"callBackType": "pay", "subOrderStatusCode": "PAID", "orderNumber": number, "userId": "12345",
+                  "itemNo": item, "currency": "THB", "amount": amount_thb, "orderType": "NORMAL", "subOrderNumber": number + "_1"}
+        assert http.post(settings.sunlands_merchant_notify_uri, data=notice).json() == {"code": 1, "msg": "success"}
+        generating = {**pending, "state": "paid_generating", "claim_code": code}
+        assert http.post(status, json=checkout_key).json() == generating
+        assert http.post(path, json=checkout).json() == generating
+        assert app.state.h5_admin.lookup_tarot_receipt(code, "fixture") == {
+            "payment": {**reconciliation, "state": "paid_waiting_report"},
+        }
+        assert state["generation_attempts"] == 1
+
+    # A fresh app resumes the saved order after the first worker is stopped.
+    restarted = create_app(settings)
+    with TestClient(restarted, base_url=origin) as http:
+        def wait_for_state(expected):
+            deadline = monotonic() + 3
+            while monotonic() < deadline:
+                result = http.post(status, json=checkout_key).json()
+                if result["state"] == expected:
+                    return result
+                sleep(.01)
+            pytest.fail(f"Expected checkout state {expected}")
+
+        state["release_reading"] = True
+        assert wait_for_state("paid_report_failed") == {**generating, "state": "paid_report_failed"}
+        assert state["generation_attempts"] == 2
+        with payments.store.connect() as db:
+            db.execute("UPDATE bazi_reports SET retry_after=1 WHERE cache_key=%s",
+                       ("tarot-checkout:" + order["tarot_receipt_hash"],))
+        state["unavailable"] = False
+        assert http.post(status + "?retry_report=true", json=checkout_key).json() == generating
+        paid = {"state": "paid", "reading": story, "claim_code": code, "amount": amount, "order_reference": reference}
+        assert wait_for_state("paid") == paid
+        assert http.post(path, json=checkout).json() == paid
+        assert restarted.state.h5_admin.lookup_tarot_receipt(code, "fixture")["paid_reading"] == story
+        assert restarted.state.h5_admin.lookup_tarot_receipt(reference, "fixture")["payment"] == {**reconciliation, "state": "paid"}
+        assert state["generation_attempts"] == 3
+        assert calls.count(SUNLANDS_CREATE_ORDER) == 1 and calls.count(SUNLANDS_QUERY_ORDER) == 3
+        assert calls.count(SUNLANDS_PAY_SINGLE) == 2
 
 
 def sunlands_order_only(app, monkeypatch, handler):

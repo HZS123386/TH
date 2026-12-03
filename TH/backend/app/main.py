@@ -81,11 +81,15 @@ def create_app(settings: Settings | None = None):
     async def lifespan(_app):
         stop = asyncio.Event()
         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
+        tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
         try:
             yield
         finally:
             stop.set()
             await cleanup
+            if tarot_recovery is not None:
+                await tarot_recovery
+                await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
     models = CompanionModels(registry)
@@ -115,8 +119,9 @@ def create_app(settings: Settings | None = None):
     app.state.life_reports = life_reports
     app.include_router(life_report_router(life_reports))
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
-    app.include_router(tarot_router(TarotReadings(store, settings, model_slots)))
-    app.include_router(tarot_receipt_router(store, require_https=settings.app_env == "production"))
+    tarot_readings = TarotReadings(store, settings, model_slots)
+    app.include_router(tarot_router(tarot_readings))
+    app.include_router(tarot_receipt_router(tarot_readings, life_reports.card_payments))
     app.include_router(tarot_activity_router(
         store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,

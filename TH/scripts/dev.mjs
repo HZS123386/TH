@@ -45,6 +45,9 @@ if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.H5_CHECKOUT_EN
   // Return to the preview origin that holds the browser's report key.
   apiEnv.SUNLANDS_H5_RETURN_URL = `http://127.0.0.1:${apiEnv.FATE_H5_PORT || '8765'}${apiEnv.FATE_H5_BASE_PATH || '/thai-landing/'}report.html`;
 }
+if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.TAROT_CHECKOUT_ENABLED?.toLowerCase() === 'true') {
+  apiEnv.TAROT_SUNLANDS_RETURN_URL ||= `http://127.0.0.1:${apiPort}/tarot/`;
+}
 const children = [
   spawn(
     python,

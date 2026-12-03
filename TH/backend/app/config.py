@@ -74,6 +74,12 @@ class Settings:
     sunlands_item_title: str = "测试产品包"
     sunlands_province_id: str = ""
     sunlands_merchant_notify_uri: str = ""
+    tarot_checkout_enabled: bool = False
+    tarot_sunlands_return_url: str = ""
+    tarot_sunlands_dev_return_url: str = ""
+    tarot_sunlands_item_no: str = ""
+    tarot_sunlands_product_no: str = ""
+    tarot_sunlands_amount: int = 0
     support_email: str = ""
     admin_username: str = ""
     admin_password_hash: str = field(default="", repr=False)
@@ -151,6 +157,12 @@ class Settings:
             sunlands_item_title=os.getenv("SUNLANDS_ITEM_TITLE", "测试产品包"),
             sunlands_province_id=os.getenv("SUNLANDS_PROVINCE_ID", ""),
             sunlands_merchant_notify_uri=os.getenv("SUNLANDS_MERCHANT_NOTIFY_URI", ""),
+            tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
+            tarot_sunlands_return_url=os.getenv("TAROT_SUNLANDS_RETURN_URL", ""),
+            tarot_sunlands_dev_return_url=os.getenv("TAROT_SUNLANDS_DEV_RETURN_URL", ""),
+            tarot_sunlands_item_no=os.getenv("TAROT_SUNLANDS_ITEM_NO", ""),
+            tarot_sunlands_product_no=os.getenv("TAROT_SUNLANDS_PRODUCT_NO", ""),
+            tarot_sunlands_amount=int(os.getenv("TAROT_SUNLANDS_AMOUNT", "0")),
             support_email=os.getenv("FATE_SUPPORT_EMAIL", ""),
             admin_username=os.getenv("ADMIN_USERNAME", ""),
             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),

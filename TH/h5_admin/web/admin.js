@@ -220,7 +220,7 @@ const errors = {
   life_report_generating: '这份报告仍在生成中，请稍后刷新。',
   admin_line_range_invalid: '请选择有效的起止时间，结束时间须晚于开始时间。',
   admin_expired_code_not_found: '未查到已过期且仍在 7 天保留期内的登录码。',
-  admin_tarot_receipt_not_found: '未找到这个塔罗领取码，请核对后重试。',
+  admin_tarot_receipt_not_found: '未找到这个塔罗订单或领取码，请核对后重试。',
   admin_tarot_receipt_not_accepted: '请先接单，再登记已发送。',
   admin_retry_limited: '生成请求触发限额，请稍后再试。',
   life_report_not_found: '这份报告已不存在。',
@@ -547,34 +547,47 @@ function bindTarotLookup() {
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const code = input.value.trim().toUpperCase();
-    if (!/^T(?:[1-9][0-9]{4}|-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))$/.test(code)) {
-      output.textContent = '请输入有效的塔罗领取码。';
+    if (!/^(?:T(?:[1-9][0-9]{4}|-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))|[0-9]{12})$/.test(code)) {
+      output.textContent = '请输入有效的塔罗订单号或领取码。';
       return;
     }
     const session = state.session;
     const viewing = () => output.isConnected && state.session === session && input.value.trim().toUpperCase() === code;
     submit.disabled = true;
-    output.textContent = '正在查询并生成解读…';
+    output.textContent = '正在查询…';
     try {
       const receipt = await api('/line-contacts/tarot-lookup', {
         method: 'POST', body: { code },
       });
       if (!viewing()) return;
+      const rows = [];
+      if (receipt.payment) {
+        const payment = receipt.payment;
+        const label = {paid: '已核验到账，网页已解锁', paid_waiting_report: '已核验到账，完整报告待生成',
+          pending: '待确认到账', review: '待核对'};
+        rows.push(['本地订单号', payment.reference], ['集团订单号', payment.sunlands_order_number || '待取得'],
+          ['金额', money(payment.amount)], ['付款状态', label[payment.state]]);
+        if (payment.state !== 'paid') {
+          output.innerHTML = `<dl class="detail-fields">${rows.map(([title, value]) =>
+            `<div><dt class="field-label">${title}</dt><dd class="field-value">${esc(value)}</dd></div>`).join('')}</dl>`;
+          return;
+        }
+      }
       await Promise.all([
-        import('/tarot/content.js'), import('/tarot/core.js'), import('/tarot/reading.js?v=23.17'),
+        import('/tarot/content.js'), import('/tarot/core.js?v=23.54'), import('/tarot/reading.js?v=23.48'),
       ]);
       if (!viewing()) return;
       const report = {
         id: receipt.report_id, claimCode: receipt.claim_code, question: receipt.question,
         topic: receipt.topic, spreadId: receipt.spread_id, cards: receipt.cards,
       };
-      const text = window.TarotReading.formatText(report, receipt.language, true);
+      const text = window.TarotReading.formatText(report, receipt.language, true, receipt.paid_reading);
       const spread = window.TarotCore.spreads[report.spreadId];
-      const rows = [
+      rows.push(
         ['领取码', receipt.claim_code], ['领取时间', fullDate(receipt.created_at)],
-        ['问题', receipt.question], ['牌阵', spread.name.zh],
+        ['问题', receipt.question || '未填写（通用解读）'], ['牌阵', spread.name.zh],
         ['报告语言', receipt.language === 'th' ? '泰语' : '中文'],
-      ];
+      );
       output.innerHTML = `<dl class="detail-fields">${rows.map(([title, value]) =>
         `<div><dt class="field-label">${title}</dt><dd class="field-value">${esc(value)}</dd></div>`).join('')}
         <div><dt class="field-label">发放状态</dt><dd class="field-value" data-tarot-delivery>${deliveryLabel(receipt)}</dd></div></dl>
@@ -603,7 +616,7 @@ function bindTarotLookup() {
           action.disabled = true;
           try {
             const status = await api('/line-contacts/tarot-status', {
-              method: 'POST', body: { code, action: receipt.accepted_at == null ? 'accept' : 'mark_sent' },
+              method: 'POST', body: { code: receipt.claim_code, action: receipt.accepted_at == null ? 'accept' : 'mark_sent' },
             });
             if (!action.isConnected || !viewing()) return;
             Object.assign(receipt, status);
@@ -667,11 +680,11 @@ function renderLineContacts(data) {
     </section>
   </div>
   <section class="panel line-stats" aria-labelledby="tarot-lookup-title">
-    <div class="data-group-heading"><h2 id="tarot-lookup-title">查询塔罗领取码</h2></div>
+    <div class="data-group-heading"><h2 id="tarot-lookup-title">查询塔罗订单或领取码</h2></div>
     <form class="filters" id="tarot-receipt-lookup">
-      <div class="search"><input aria-label="塔罗领取码" placeholder="例如 T12345"
+      <div class="search"><input aria-label="塔罗订单号或领取码" placeholder="12 位订单号或 T 开头的领取码"
         autocomplete="off" spellcheck="false" maxlength="20" required></div>
-      <button class="button" type="submit">查询并生成解读</button>
+      <button class="button" type="submit">查询</button>
     </form>
     <div id="tarot-receipt-result" role="status"></div>
   </section>
@@ -844,7 +857,7 @@ function renderPageDiagnostics(data) {
 }
 function renderTarotActivity(data) {
   const pages = {
-    home: '塔罗首页 / 首次提问', draw: '选牌页', reflection: '选牌后填写问题',
+    home: '塔罗首页 / 首次提问', spread: '问题分析 / 选择牌阵', draw: '选牌页', reflection: '选牌后填写问题',
     report_loading: '报告加载页', report: '基础报告页', archive: '我的塔罗报告',
     line_receipt: 'LINE 领取弹窗', chat: '塔罗对话页',
   };
