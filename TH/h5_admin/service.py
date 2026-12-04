@@ -672,6 +672,9 @@ class H5Admin:
                 if action == "confirm":
                     if confirmed:
                         return {"full_state": state}
+                    if self.reports.h5_line_checkout and not self.reports.card_payments.verified_sunlands_order(
+                            self.reports.card_payments.order_for(report_id)):
+                        raise HTTPException(409, "admin_delivery_payment_required")
                     # Manual claims may arrive without an H5 contact event.
                     db.execute(
                         "UPDATE life_reports SET line_contact_at=COALESCE(line_contact_at, %s), "
@@ -848,7 +851,7 @@ class H5Admin:
             if edition == "preview":
                 row.update(unlocked=0, chapters="{}", plan=None, full_state="not_started",
                            generation_progress="{}")
-            return self.reports.public(row)
+            return self.reports.public(row, line_delivery=edition == "full")
         except (KeyError, TypeError, ValueError):
             raise HTTPException(422, "admin_report_content_invalid") from None
 

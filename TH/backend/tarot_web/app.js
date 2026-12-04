@@ -25,7 +25,6 @@ if (draft?.entryMode==='cards-first') {
 }
 let selectedTopic=draft?.topic||C.questions[0].id, questionDraft=draft?.question||'', activeReport=null, currentView='home', modalFocus=null, recognition=null, toastTimer, storageFailed=false, pendingClarification=null;
 const paymentStates=new WeakMap();
-const paymentPreparations=new WeakMap();
 let questionAnalysisRequest=null;
 let reflectionRequest=null;
 const drawDraftSaves=new WeakMap();
@@ -96,33 +95,7 @@ function cardBack(){return `<span class="tarot-back" aria-hidden="true"><span cl
 function art(id){const variant=id%6;const shape=[`<path d="M60 18 68 53 100 62 68 71 60 108 52 71 20 62 52 53Z"/><circle cx="60" cy="62" r="30"/>`,`<path d="M77 20a43 43 0 1 0 0 85 45 45 0 0 1 0-85Z"/><path d="m25 19 3 8 8 3-8 3-3 8-3-8-8-3 8-3Z"/>`,`<circle cx="60" cy="53" r="23"/><path d="M60 16v10m0 54v10M23 53H13m94 0H97M34 27l-7-7m66 66-7-7M86 27l7-7M34 79l-7 7M22 112q38-24 76 0"/>`,`<path d="M60 99C48 85 18 65 22 43c3-20 29-23 38-5 10-18 35-15 38 5 4 22-26 42-38 56Z"/><path d="m60 13 3 9 9 3-9 3-3 9-3-9-9-3 9-3Z"/>`,`<path d="m25 101 35-76 35 76Z M35 103h50 M60 25V10 M45 10h30 M60 48 43 87h34Z"/><circle cx="60" cy="65" r="40"/>`,`<path d="M60 110V58M60 80C17 81 17 48 31 35c24 1 37 20 29 45Zm0-15c41-1 41-34 27-47-24 1-37 20-27 47Z"/><circle cx="60" cy="65" r="47"/>`][variant];return `<svg viewBox="0 0 120 140" fill="none" stroke="currentColor" stroke-width="1.15" aria-hidden="true"><path d="M8 5h104v130H8z" opacity=".3"/><path d="m15 12 5 5-5 5-5-5Zm90 106 5 5-5 5-5-5Z"/><g>${shape}</g><path d="M22 125h76M39 119h42" opacity=".5"/></svg>`}
 function cardFace(c,eager=false){const data=cardAt(c),src=window.TAROT_CARD_IMAGES?.[c.id]||('assets/cards/'+c.id+'.webp');return `<div class="card-face classic-card-face"><img class="classic-card-image ${c.reversed?'is-reversed':''}" src="${esc(src)}" alt="${esc(L(data.name))} · ${c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง')}" width="500" height="850" loading="${eager?'eager':'lazy'}" decoding="async"><div class="card-title"><strong>${esc(L(data.name))}</strong></div></div>`}
 let suggestionBatch=0;
-const studioPrompts = [
-  [
-    { zh: '未来三个月，感情会有什么变化？', th: 'อีกสามเดือนข้างหน้า ความรักของฉันจะเปลี่ยนไปอย่างไร?' },
-    { zh: '我们适合长期在一起吗？', th: 'เราเหมาะจะคบกันในระยะยาวไหม?' },
-    { zh: '他是真的忙，还是在躲我？', th: 'เขายุ่งจริง ๆ หรือกำลังหลบหน้าฉัน?' }
-  ],
-  [
-    { zh: '他突然冷淡，是因为什么？', th: 'ทำไมจู่ ๆ เขาถึงเย็นชากับฉัน?' },
-    { zh: '我该先开口，还是继续等？', th: 'ฉันควรเป็นฝ่ายเริ่มพูดก่อน หรือรอต่อไป?' },
-    { zh: '这段关系值得我继续投入吗？', th: 'ความสัมพันธ์นี้คุ้มค่าที่ฉันจะทุ่มเทต่อไหม?' }
-  ],
-  [
-    { zh: '我该继续主动，还是先退一步？', th: 'ฉันควรเป็นฝ่ายเข้าหาต่อ หรือถอยออกมาหนึ่งก้าว?' },
-    { zh: '对方为什么突然疏远我？', th: 'ทำไมอีกฝ่ายถึงตีตัวออกห่างกะทันหัน?' },
-    { zh: '我在这份工作里为什么会这么累？', th: 'ทำไมฉันถึงรู้สึกเหนื่อยกับงานนี้ขนาดนี้?' }
-  ],
-  [
-    { zh: '我们之间最大的问题是什么？', th: 'ปัญหาใหญ่ที่สุดระหว่างเราคืออะไร?' },
-    { zh: '我和前任还有可能吗？', th: 'ฉันกับแฟนเก่ายังมีโอกาสกลับมาคบกันไหม?' },
-    { zh: '要不要接受这个新机会？', th: 'ฉันควรรับโอกาสใหม่ครั้งนี้หรือไม่?' }
-  ],
-  [
-    { zh: '我是不是想太多了？', th: 'ฉันคิดมากเกินไปหรือเปล่า?' },
-    { zh: '我现在的犹豫，到底在怕什么？', th: 'ที่ฉันลังเลอยู่ตอนนี้ จริง ๆ แล้วฉันกลัวอะไร?' },
-    { zh: '他心里现在有别人吗？', th: 'ตอนนี้เขามีคนอื่นในใจหรือเปล่า?' }
-  ]
-];
+const studioPrompts = C.studioPrompts;
 
 function studioSuggestions() {
   return studioPrompts[suggestionBatch].map(prompt => {
@@ -322,18 +295,11 @@ function drawRevealLabel(remaining) {
 }
 
 function drawFan(count) {
-  const rows = [6, 5, 6, 5];
-  let start = 0;
-  const deck = rows.map(size => {
-    const cards = draft.deck.slice(start, start + size).map((_, offset) => {
-      const index = start + offset;
+  const deck = Core.deckFanRows().map(row => {
+    const cards = row.map(({index,angle,drop}) => {
       const selected = draft.selected.indexOf(index);
-      const distance = offset - (size - 1) / 2;
-      const angle = distance * 6;
-      const drop = Math.round(distance * distance * 1.8);
       return `<button class="deck-card${selected >= 0 ? ' selected' : ''}" data-action="pick" data-value="${index}" style="--fan-angle:${angle}deg;--fan-drop:${drop}px" ${selected >= 0 || draft.selected.length === count ? 'disabled' : ''} aria-label="${t('选择第','เลือกไพ่ใบที่ ')}${index + 1}${t('张牌','')}">${cardBack()}${selected >= 0 ? `<span class="deck-picked">${selected + 1}</span>` : ''}</button>`;
     }).join('');
-    start += size;
     return `<div class="deck-fan-row">${cards}</div>`;
   }).join('');
   return `<div class="deck-grid" aria-label="${t('22张塔罗牌，选择','ไพ่ทาโรต์ 22 ใบ เลือก ')}${count}${t('张',' ใบ')}">${deck}</div>`;
@@ -565,14 +531,16 @@ function reportDelivery(r){
  else if(checkoutOptions===false)status=t('暂时无法加载支付选项。','ยังโหลดตัวเลือกการชำระเงินไม่ได้');
  else if(checkoutOptions.reason==='return_origin_mismatch')status=t('此预览地址可查看支付框。请从支持付款的地址打开报告。','ที่อยู่นี้ใช้ดูตัวอย่าง โปรดเปิดคำอ่านจากที่อยู่ที่รองรับการชำระเงิน');
  else if(!checkoutOptions.enabled)status=t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน');
- else if(paymentPreparations.get(r)?.finishedAt===null)status=t('正在准备付款…','กำลังเตรียมการชำระเงิน…');
  const method=selectedPaymentMethod(r);
  const choices=Object.entries(paymentMethods).map(([code,{label,icon}])=>`
   <label class="tarot-payment-choice">
    <input type="radio" name="tarot-payment-method" value="${code}" ${code===method?'checked':''}>
    <span class="tarot-payment-brand"><img src="${icon}" width="28" height="28" alt=""><span>${label}</span></span>
   </label>`).join('');
- return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
+ return `<div class="report-purchase-bar"><button type="button" class="primary full" data-action="open-payment-picker" aria-haspopup="dialog" aria-controls="tarot-payment-dialog">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</button></div>
+ <dialog id="tarot-payment-dialog" class="tarot-payment-dialog" aria-labelledby="tarot-payment-title">
+ <button type="button" class="tarot-payment-close" data-action="close-payment-picker" aria-label="${t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}">×</button>
+ <section class="line-receipt-panel">
   <h2 id="tarot-payment-title">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
    ${price?`<p class="tarot-payment-price">${esc(price)}</p>`:''}
    <fieldset class="tarot-payment-options" ${busy?'disabled':''}>
@@ -584,11 +552,25 @@ function reportDelivery(r){
    <p class="line-receipt-note" role="status">${status}</p>
   ${orderReference}
   <a class="text-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
- </section>`;
+ </section></dialog>`;
 }
 
 function refreshDelivery(r){
- if(currentView==='report'&&activeReport===r&&$('#report-delivery'))$('#report-delivery').innerHTML=reportDelivery(r);
+ if(currentView!=='report'||activeReport!==r)return;
+ const delivery=$('#report-delivery');
+ if(!delivery)return;
+ const picker=$('#tarot-payment-dialog');
+ const reopen=picker?.open;
+ if(reopen)picker.close();
+ delivery.innerHTML=reportDelivery(r);
+ if(reopen)openPaymentPicker();
+}
+
+function openPaymentPicker(){
+ const picker=$('#tarot-payment-dialog');
+ if(!picker||picker.open)return;
+ $('[data-action="open-payment-picker"]')?.focus({preventScroll:true});
+ picker.showModal();
 }
 
 async function loadCheckoutOptions(timeout){
@@ -596,9 +578,9 @@ async function loadCheckoutOptions(timeout){
  loadingCheckout=true;
  try{checkoutOptions=await requestPayment('',null,timeout)}catch{checkoutOptions=false}
  finally{loadingCheckout=false}
- if(currentView==='report'){
-  if(reportAssetsReady)render();
-  else if(!activeReport.checkoutStarted)preparePayment(activeReport);
+ if(currentView==='report'&&reportAssetsReady){
+  if(reportUnlocked(activeReport))render();
+  else refreshDelivery(activeReport);
  }
 }
 
@@ -627,27 +609,6 @@ function savePaymentReport(r){
  return LINE.paymentPayload(r);
 }
 
-function preparePayment(r,onSelection=false){
- const state=paymentStates.get(r)?.state;
- // A report opened through a test link may show checkout, but only the pay button can create its order.
- if(fullReportTestRequested||currentView!=='report'||activeReport!==r||!checkoutOptions?.enabled||paymentJobs.has(r)||reportUnlocked(r)
-  ||paidWithoutReading(state)||(state==='pending'&&!onSelection))return;
- const previous=paymentPreparations.get(r);
- if(previous&&(previous.finishedAt===null||Date.now()-previous.finishedAt<60000))return;
- const payload=savePaymentReport(r);
- if(!payload)return;
- const preparation={finishedAt:null,promise:null};
- preparation.promise=requestPayment('/prepare',payload,65000).then(result=>{
-  if(!paymentJobs.has(r)&&(result.state!=='prepared'||paymentStates.get(r)?.state!=='pending'))applyPaymentResult(r,result);
-  return result;
- }).catch(()=>null).finally(()=>{
-  preparation.finishedAt=Date.now();
-  if(!paymentJobs.has(r))refreshDelivery(r);
- });
- paymentPreparations.set(r,preparation);
- if(!onSelection)refreshDelivery(r);
-}
-
 async function createPayment(r){
  const method=selectedPaymentMethod(r);
  if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||paidWithoutReading(paymentStates.get(r)?.state)||!checkoutOptions?.enabled)return;
@@ -658,13 +619,15 @@ async function createPayment(r){
  }
  paymentJobs.add(r);
  paymentStates.set(r,{...paymentStates.get(r),action:'create',error:false});
+ $('#tarot-payment-dialog')?.close();
  openModal(t('正在打开付款页面…','กำลังเปิดหน้าชำระเงิน…'),
   '<div class="tarot-payment-wait"><span class="tarot-payment-spinner" aria-hidden="true"></span></div>');
  const waitingDialog=$('#modal-root .modal');
  refreshDelivery(r);
  let shouldCheck=false;
+ let redirected=false;
  try{
-  const prepared=await paymentPreparations.get(r)?.promise;
+  const prepared=await requestPayment('/prepare',payload,65000).catch(()=>null);
   const result=prepared?.state==='paid'||paidWithoutReading(prepared?.state)
    ?prepared:await requestPayment('',{...payload,method},130000);
   applyPaymentResult(r,result);
@@ -672,6 +635,7 @@ async function createPayment(r){
    if(result.redirect_url){
     rememberPaymentHandoff(r.id);
     location.assign(result.redirect_url);
+    redirected=true;
    }
    else shouldCheck=result.state==='pending'||result.state==='paid_generating';
   }
@@ -686,7 +650,7 @@ async function createPayment(r){
   refreshDelivery(r);
   if(waitingDialog.isConnected){
    closeModal();
-   if(currentView==='report'&&activeReport===r)$('.tarot-payment-submit')?.focus({preventScroll:true});
+   if(!redirected&&currentView==='report'&&activeReport===r)openPaymentPicker();
   }
  }
  if(shouldCheck)void checkPayment(r,7);
@@ -698,6 +662,7 @@ function choosePaymentStatus(r){
   void checkPayment(r);
   return;
  }
+ $('#tarot-payment-dialog')?.close();
  openModal(t('你已完成付款了吗？','คุณชำระเงินเรียบร้อยแล้วหรือยัง?'),
   `<p>${t('如果你已在钱包中完成付款，可以查询到账结果。','หากชำระเงินในแอปเรียบร้อยแล้ว คุณสามารถตรวจสอบสถานะได้')}</p>`,
   `<button type="button" class="primary full" data-action="confirm-paid">${t('我已付款，查询结果','ชำระเงินแล้ว ตรวจสอบสถานะ')}</button>
@@ -720,7 +685,6 @@ async function restorePayment(r,returned=false){
  if(currentView!=='report'||activeReport!==r)return;
  if(saved?.state==='paid_generating')void checkPayment(r,12);
  else if(returned&&(!saved||saved.state==='pending')&&!$('#modal-root .modal'))choosePaymentStatus(r);
- else if(saved?.state==='prepared'||saved?.state==='none')preparePayment(r);
 }
 
 function resumePayment(r){
@@ -789,7 +753,6 @@ function reportPage(r){const reading=readingOf(r),unlocked=reportUnlocked(r);ret
 function chatPage(r){const messages=Array.isArray(r.messages)?r.messages:[];return `<div class="chat-shell">${backButton('report')}<div class="chat-heading"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><span class="eyebrow">MIRA / ${t('塔罗陪伴','เพื่อนคุยผ่านไพ่ทาโรต์')}</span><h1>${t('想说的话，慢慢说。','ค่อย ๆ เล่าได้เลย')}</h1><small>${t('APP 承接体验 · 本地示例对话','ทดลองคุยต่อในแอป · บทสนทนาตัวอย่างในเครื่อง')}</small></div></div><button class="chat-context" data-action="back" data-value="report">${icon('book')}<span><small>${t('带着原牌阵，继续聊','คุยต่อจากไพ่ชุดเดิม')}</small><strong>${esc(reportTitle(r))}</strong></span>${icon('arrow')}</button><div class="chat-messages" role="log" aria-live="polite"><div class="message assistant"><p>${t('我是米拉。你这次抽到的是：','ฉันมิรา ไพ่ที่คุณเลือกครั้งนี้คือ ')}${r.cards.map(c=>esc(L(cardAt(c).name))+' · '+(c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง'))).join(' / ')}。<br>${t('关于这件心事，哪一点最让你在意？我们从那里慢慢聊。','เรื่องนี้ มีจุดไหนที่คุณใส่ใจที่สุด? เราค่อย ๆ เริ่มตรงนั้นกัน')}</p></div>${messages.map(m=>`<div class="message ${m.who==='user'?'user':'assistant'}"><p>${esc(m.text)}</p></div>`).join('')}</div><div class="chat-prompts">${[t('我该怎么开口？','ฉันควรเริ่มพูดอย่างไร?'),t('这张牌怎么理解？','ควรมองไพ่ใบนี้อย่างไร?'),t('下一步可以做什么？','ลองทำอะไรต่อได้บ้าง?')].map(p=>`<button data-action="prompt" data-value="${esc(p)}">${p}</button>`).join('')}</div><form id="chat-form" class="chat-composer"><label class="sr-only" for="chat-input">${t('给米拉的消息','ข้อความถึงมิรา')}</label><input id="chat-input" maxlength="400" autocomplete="off" placeholder="${t('说说你的感受…','เล่าความรู้สึกของคุณ…')}"><button type="submit" aria-label="${t('发送','ส่ง')}">${icon('send')}</button></form><div class="chat-voice-button"><button class="text-button" data-action="voice-input">${icon('mic')}${t('语音输入','พูดแทนพิมพ์')}</button><button class="text-button" data-action="listen">${icon('volume')}${t('听米拉的回复','ฟังคำตอบของมิรา')}</button></div><p class="fine-print">${t('语音由浏览器提供，需允许麦克风；不支持时可继续文字聊天。','เสียงใช้ความสามารถของเบราว์เซอร์และต้องอนุญาตไมโครโฟน หากไม่รองรับ สามารถพิมพ์คุยต่อได้')}</p></div>`}
 function render(){stopQuestionViewportFollow?.();const previousView=currentView, previousReport=activeReport;motionEpoch++;window.TarotMotion?.cancel();motionBusy=false;const [view,rawId]=location.hash.slice(1).split('/');let id='';try{id=decodeURIComponent(rawId||'')}catch{}currentView=['question','spread','draw','reflection','report','chat','guide'].includes(view)?view:'home';activeReport=reports.find(r=>r.id===id)||null;if(['spread','draw','reflection'].includes(currentView)&&!draft){currentView='home'}if(currentView==='spread'&&(!draft.question||draft.entryMode==='cards-first')){currentView='draw'}if(currentView==='reflection'&&(draft.entryMode!=='cards-first'||draft.selected.length!==countOf(draft))){currentView='draw'}if(['report','chat'].includes(currentView)&&!activeReport){currentView='home';toast(t('未找到这份本机报告，可以从右上角查看已保存的报告。','ไม่พบคำอ่านนี้ในเครื่อง ลองดูคำอ่านที่บันทึกไว้จากมุมขวาบน'))}document.body.dataset.view=currentView;header();
  if (['report', 'chat'].includes(currentView) && !reportAssetsReady) {
-   if(currentView==='report'&&!activeReport.checkoutStarted)preparePayment(activeReport);
    showReportLoading(motionEpoch);
    analytics?.page('report_loading',activeReport.id);
    return;
@@ -806,12 +769,12 @@ function render(){stopQuestionViewportFollow?.();const previousView=currentView,
  analytics?.page(['question','guide'].includes(currentView)?'home':currentView, ['report','chat'].includes(currentView)?activeReport.id:undefined);
  if(currentView==='spread')void loadQuestionAnalysis(draft);
  if(currentView==='report'){
-  if(!fullReportTest&&activeReport.checkoutStarted&&!paymentStates.has(activeReport)&&!paymentPreparations.has(activeReport)){
+  if(!fullReportTest&&activeReport.checkoutStarted&&!paymentStates.has(activeReport)){
    const report=activeReport, returned=report.id===cashierReturnId||report.id===paymentHandoffId;
    if(report.id===cashierReturnId)cashierReturnId=null;
    if(report.id===paymentHandoffId)rememberPaymentHandoff();
    void restorePayment(report,returned);
-  }else if(!fullReportTest)preparePayment(activeReport);
+  }
   void improveReportOverview(activeReport,lang,previousView!=='report'||previousReport!==activeReport);
  }
  $('#app').id='app';if(currentView==='home')updateSticky();if(storageFailed)toast(t('浏览器暂时无法保存，请导出报告留存。','เบราว์เซอร์บันทึกไม่ได้ในขณะนี้ โปรดดาวน์โหลดคำอ่านไว้'));if(currentView==='chat')$('.chat-messages').scrollTop=$('.chat-messages').scrollHeight;if(currentView==='draw'&&(drawNeedsShuffle||previousView!=='draw')&&!draft.selected.length){drawNeedsShuffle=false;runShuffleMotion()}if(currentView==='report'&&freshReportId===activeReport.id){freshReportId=null;window.TarotMotion?.reveal($('.report-spread'))}}
@@ -1303,8 +1266,9 @@ document.addEventListener('change',e=>{
  const input=e.target;
  if(currentView!=='report'||!input.matches('[name="tarot-payment-method"]')||!Object.hasOwn(paymentMethods,input.value))return;
  paymentStates.set(activeReport,{...paymentStates.get(activeReport),method:input.value});
- $('[data-action="create-payment"]').disabled=!checkoutOptions?.enabled;
- if(input.value==='FM_ANTOM_TRUEMONEY')preparePayment(activeReport,true);
+});
+document.addEventListener('click',e=>{
+ if(e.target.id==='tarot-payment-dialog')e.target.close();
 });
 document.addEventListener('click',e=>{if(e.target.closest('.skip-link')){e.preventDefault();$('#app').focus();return}const b=e.target.closest('[data-action]');if(!b)return;const a=b.dataset.action,v=b.dataset.value;if(motionBusy&&['pick','unselect','shuffle','shuffle-confirm','spread-choice','spread-confirm','reveal'].includes(a))return;
 if(a==='avatar-motion'){toggleAvatarMotion(b);return}
@@ -1344,10 +1308,13 @@ else if(a==='unselect'&&draft){draft.selected.splice(Number(v),1);save();render(
 else if(a==='shuffle'){if(draft.selected.length)openModal(t('重新洗牌？','สับไพ่ใหม่ไหม?'),`<p>${t('已选的牌会放回牌堆，需要重新选','ไพ่ที่เลือกจะกลับเข้ากอง แล้วเลือกใหม่ ')+countOf(draft)+t('张。',' ใบ')}</p>`,`<button class="primary full" data-action="shuffle-confirm">${t('放回并重新洗牌','คืนไพ่และสับใหม่')}</button><button class="text-button" data-action="close">${t('保留已选的牌','เก็บไพ่ที่เลือกไว้')}</button>`);else{draft.deck=Core.shuffle();drawNeedsShuffle=true;save();render()}}
 else if(a==='shuffle-confirm'){draft.deck=Core.shuffle();draft.selected=[];drawNeedsShuffle=true;save();closeModal();render()}
 else if(a==='reveal')reveal();else if(a==='copy-line-message'&&activeReport)copyLineMessage();else if(a==='open-line'&&activeReport)markLineOpened();
+else if(a==='open-payment-picker')openPaymentPicker();
+else if(a==='close-payment-picker')b.closest('dialog')?.close();
 else if(a==='create-payment'&&currentView==='report')void createPayment(activeReport);
 else if(a==='check-payment'&&currentView==='report')choosePaymentStatus(activeReport);
 else if(a==='confirm-paid'&&currentView==='report'){
  closeModal();
+ openPaymentPicker();
  void checkPayment(activeReport,7);
 }
 else if(a==='retry-paid-report'&&currentView==='report')void checkPayment(activeReport,12,true);

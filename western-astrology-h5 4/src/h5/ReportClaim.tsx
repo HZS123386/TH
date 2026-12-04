@@ -27,7 +27,7 @@ function LineLink({reportId, label, className}:{reportId:string; label:string; c
   return <a className={className} href="https://line.me/R/ti/p/TrGGcMWmuV" onClick={() => trackContact(reportId,'click_line')}>{label}</a>;
 }
 
-function RelationshipGuide({report}:{report:LifeReport}) {
+function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean}) {
   const copy = relationshipGuide[report.input.profile.language];
   const saved = report.catalog.filter(chapter => Object.hasOwn(copy.sections, chapter.key) &&
     Array.isArray(chapter.questions) && chapter.questions.length === 3);
@@ -42,7 +42,7 @@ function RelationshipGuide({report}:{report:LifeReport}) {
       <article key={chapter.title} className="relationship-guide-chapter">
         <h3 className="flex items-center justify-center gap-2">{chapter.title}</h3>
         <ul className="list-disc text-start">{chapter.questions.map(question => <li key={question}>{question}</li>)}</ul>
-        <LineLink reportId={report.id} label={copy.cta} className="relationship-guide-link inline-flex items-center justify-center"/>
+        {canClaim && <LineLink reportId={report.id} label={copy.cta} className="relationship-guide-link inline-flex items-center justify-center"/>}
       </article>
     )}
   </section>;
@@ -53,6 +53,7 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
   const copy = reportPageCopy(language);
   const line = copy.lineContact;
   const hook = marriageCopy[language].line_hook;
+  const paidTitle = language === 'zh' ? '付款已确认' : language === 'th' ? 'ยืนยันการชำระเงินแล้ว' : 'Payment confirmed';
   const claim = report.claim_code || report.id;
   const [copied,setCopied] = useState(false);
   const qr = useRef<HTMLImageElement>(null);
@@ -86,7 +87,8 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
     }
   }
   return <div className="report-line">
-    {marriage && <><h2>{hook.title}</h2><p>{hook.body}</p></>}
+    {report.line_delivery === 'paid' ? <h2>{paidTitle}</h2>
+      : marriage && <><h2>{hook.title}</h2><p>{hook.body}</p></>}
     <img ref={qr} className="report-line-qr" src="assets/assets/images/line-contact-qr-515aa969.jpg" alt={line.title}
       width="232" height="232" onLoad={() => setLoaded(true)}/>
     <p>{line.scan}</p>
@@ -94,7 +96,7 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
     <span className="report-claim-number" ref={number}>{claim}</span>
     <button type="button" className="report-copy-number" onClick={() => void copyNumber()} aria-live="polite">{copied ? copy.appLogin.copied : line.copyReportId}</button>
     <p className="report-claim-hint">{line.claimHint}</p>
-    <LineLink reportId={report.id} label={marriage ? hook.action : line.open} className="report-line-button"/>
+    <LineLink reportId={report.id} label={marriage && report.line_delivery !== 'paid' ? hook.action : line.open} className="report-line-button"/>
   </div>;
 }
 
@@ -105,9 +107,15 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
     (report.input.focus ? report.input.focus === 'relationship' : report.input.report_kind === 'marriage');
   const relationship = !!report.personal?.relationship && !report.input.relationship;
   const badges = [...jy.jyThemes.outlook,...jy.jyThemes.highlights];
+  const canClaim = report.line_delivery !== 'payment_required';
+  const showPayment = !report.line_delivery || !canClaim;
+  const delivery = <>
+    {showPayment && <ReportPayment key={report.id} report={report} onReport={onReport}/>}
+    {canClaim && <LineContact marriage={marriage} report={report}/>}
+  </>;
   return <>
-    {marriage && <section className="report-card report-contact-card"><LineContact marriage report={report}/></section>}
-    {marriage && <RelationshipGuide report={report}/>}
+    {marriage && <section className="report-card report-contact-card">{delivery}</section>}
+    {marriage && <RelationshipGuide report={report} canClaim={canClaim}/>}
     <section className="report-card report-contents">
       <h2>{copy.report.contents}</h2>
       <ul className={'report-badges' + (marriage ? ' labels-inside' : '')}>
@@ -126,8 +134,7 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
           </li>;
         })}
       </ul>
-      <ReportPayment report={report} onReport={onReport}/>
-      {!marriage && <LineContact marriage={false} report={report}/>}
+      {!marriage && delivery}
     </section>
     {!marriage && <section className="report-card report-about">
       <h2>{(relationship ? copy.checkout.relationshipAboutTitle : copy.checkout.aboutTitle).join('\n')}</h2>

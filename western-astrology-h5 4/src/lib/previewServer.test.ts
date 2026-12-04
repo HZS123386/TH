@@ -107,11 +107,11 @@ it("serves exact Brotli files with quality preferences, HEAD and representation-
 });
 
 it("keeps the video byte-range response uncompressed for mobile playback", async () => {
-  const response = await get("media/report-loading-web.mp4", { Range: "bytes=0-127", "Accept-Encoding": "gzip" });
+  const response = await get("media/report-loading-inline.mp4", { Range: "bytes=0-127", "Accept-Encoding": "gzip" });
   expect(response.status).toBe(206);
   expect(response.headers["content-encoding"]).toBeUndefined();
   expect(response.headers["content-range"]).toMatch(/^bytes 0-127\//);
-  expect(response.body).toEqual((await readFile("site/media/report-loading-web.mp4")).subarray(0, 128));
+  expect(response.body).toEqual((await readFile("site/media/report-loading-inline.mp4")).subarray(0, 128));
 });
 
 it("serves the landing artwork with the browser image MIME type", async () => {

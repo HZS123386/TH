@@ -192,6 +192,7 @@ const labels = {
 const errors = {
   admin_permission_denied: '该账号没有访问此页面的权限。',
   admin_delivery_report_unavailable: '请先确认已加好友，并等待完整报告生成。',
+  admin_delivery_payment_required: '系统还未确认此报告到账。请先核对付款状态。',
   admin_delivery_not_pending: '这份报告不在待发送列表中。',
   admin_login_required: '登录已过期，请重新登录。',
   admin_not_configured: '尚未配置管理员，请在服务配置中设置管理员账号和密码哈希。',

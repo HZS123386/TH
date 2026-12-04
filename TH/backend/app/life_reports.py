@@ -28,7 +28,10 @@ from .astrology import (
 from .bazi_reports import preview_review_deadline_context, report_progress_context, report_usage_context
 from .roxy import RoxyError
 from .landing_features import VisitInput, device_from_headers, record_submission, record_visit
-from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT, LifeCardPayments
+from .life_card_payments import (
+    CARD_AMOUNT, FATE_CHECKOUT_WALLETS, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT,
+    LifeCardPayments, sunlands_device_type,
+)
 from .life_report_content import (
     CAREER_COPY, CAREER_VERSION, CHAPTERS, FORTUNE_CHAPTERS, FORTUNE_TOPICS, FORTUNE_VERSION,
     PERSONAL_LOVE_FIELDS, PERSONAL_WRITING_VERSION, QUESTIONS, RELATIONSHIP_COPY, RELATIONSHIP_KEYS,
@@ -1030,8 +1033,17 @@ class LifeReports:
             "aspects": [],
         }
 
+    @property
+    def h5_line_checkout(self):
+        return self.card_payments.order_only and (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required)
+
     def public(self, row, *, line_delivery=False):
-        full_access = bool(row["unlocked"]) or (
+        requires_payment = self.h5_line_checkout
+        order = self.card_payments.order_for(row["id"]) if row["preview"] and (requires_payment or row["unlocked"]) else None
+        verified_payment = self.card_payments.verified_sunlands_order(order)
+        paid_for_line = verified_payment and json.loads(order["sunlands_order"]).get("delivery") == "line"
+        legacy_claim = row["line_confirmed_at"] is not None
+        full_access = (bool(row["unlocked"]) and (line_delivery or not paid_for_line)) or (
             line_delivery and row["line_confirmed_at"] is not None and row["full_state"] == "ready"
         )
         full_state = row["full_state"] if full_access else "not_started"
@@ -1147,11 +1159,12 @@ class LifeReports:
         elif simulation:
             amount, merchant = SIMULATED_AMOUNT, SIMULATED_MERCHANT
         if merchant and preview and not full_access:
-            order = self.card_payments.order_for(row["id"])
+            if not (requires_payment or row["unlocked"]):
+                order = self.card_payments.order_for(row["id"])
             if order and order["merchant"] == merchant:
                 amount = order["amount"]
         result = {
-            "id": row["id"], "claim_code": str(row["claim_code"]), "version": version, "title": title,
+            "id": row["id"], "version": version, "title": title,
             "input": body, "created_at": stamp(row["created"]), "location": chart.get("location"),
             "method": ({"name": "RoxyAPI Western Astrology", "house_system": "placidus", "version": "v2",
                         "zodiac": "tropical", "node_type": "true", "source": chart.get("source")} if is_western else
@@ -1182,6 +1195,15 @@ class LifeReports:
                        if preview and not (is_natal or is_personal or is_marriage) else None,
             "chapters": [], "plan": None,
         }
+        if paid_for_line:
+            result["line_delivery"] = "paid"
+        elif requires_payment:
+            result["line_delivery"] = "available" if legacy_claim or verified_payment else "payment_required"
+        if not requires_payment or verified_payment or legacy_claim or line_delivery:
+            result["claim_code"] = str(row["claim_code"])
+        if result["checkout_enabled"] and self.card_payments.order_only:
+            if checkout_origin := self.card_payments.h5_return_origin:
+                result["checkout_origin"] = checkout_origin
         position = 0
         if preview_state == "queued":
             with self.store.connect() as db:
@@ -1313,13 +1335,16 @@ class LifeReports:
         return self.public(row)
 
     def _history_rows(self, owner, limit, before=None):
-        cursor_filter = "AND (created,id)<(%s,%s)" if before is not None else ""
+        cursor_filter = "AND (r.created,r.id)<(%s,%s)" if before is not None else ""
         params = (LOCAL_NATAL_SOURCES, owner, *before, limit) if before is not None else (LOCAL_NATAL_SOURCES, owner, limit)
         with self.store.connect() as db:
             return db.execute(
-                f"SELECT id,input,created,unlocked,CASE WHEN preview::jsonb->>'source'=ANY(%s) "
-                f"THEN 'ready' ELSE preview_state END AS preview_state,full_state FROM life_reports "
-                f"WHERE owner=%s {cursor_filter} ORDER BY created DESC,id DESC LIMIT %s", params,
+                f"SELECT r.id,r.input,r.created,CASE WHEN r.unlocked=1 AND EXISTS ("
+                f"    SELECT 1 FROM life_card_payments p WHERE p.report_id=r.id AND p.provider_order IS NOT NULL "
+                f"    AND p.sunlands_order::jsonb->>'delivery'='line'"
+                f") THEN 0 ELSE r.unlocked END AS unlocked,CASE WHEN r.preview::jsonb->>'source'=ANY(%s) "
+                f"THEN 'ready' ELSE r.preview_state END AS preview_state,r.full_state FROM life_reports r "
+                f"WHERE r.owner=%s {cursor_filter} ORDER BY r.created DESC,r.id DESC LIMIT %s", params,
             ).fetchall()
 
     @staticmethod
@@ -1386,18 +1411,22 @@ class LifeReports:
             raise HTTPException(404, "life_payment_unavailable")
         row = self.row(report_id, owner)
         body = json.loads(row["input"])
-        if row["unlocked"]:
+        if row["unlocked"] or (self.h5_line_checkout and row["line_confirmed_at"] is not None):
             raise HTTPException(409, "life_payment_unavailable")
         if not row["preview"]:
             raise HTTPException(409, "life_preview_required")
         career = body.get("career")
         if not (self.card_payments.order_only or self.can_simulate_payment(career) or self.card_payments.enabled and not career):
             raise HTTPException(409, "life_payment_unavailable")
-        row = await self.prepare_personal_full(row, owner, network)
-        if row["unlocked"]:
-            raise HTTPException(409, "life_payment_unavailable")
+        return_url = None
         if self.card_payments.order_only:
             return_url = self.card_payments.report_return_url(report_id, body["profile"]["language"], origin)
+            if self.card_payments.h5_return_origin and not return_url:
+                raise HTTPException(503, "life_checkout_return_unavailable")
+        row = await self.prepare_personal_full(row, owner, network)
+        if row["unlocked"] or (self.h5_line_checkout and row["line_confirmed_at"] is not None):
+            raise HTTPException(409, "life_payment_unavailable")
+        if self.card_payments.order_only:
             return await self.card_payments.create_sunlands(
                 report_id, network, contact.mobile if contact else None, contact.nationCode if contact else None,
                 visit_id=visit_id, return_url=return_url)
@@ -1411,7 +1440,7 @@ class LifeReports:
         row = self.row(report_id, owner)
         if not self.card_payments.order_only:
             raise HTTPException(409, "life_payment_unavailable")
-        if row["unlocked"]:
+        if row["unlocked"] or (self.h5_line_checkout and row["line_confirmed_at"] is not None):
             return None
         if not row["preview"]:
             raise HTTPException(409, "life_preview_required")
@@ -1434,7 +1463,7 @@ class LifeReports:
         if order:
             self.row(order["report_id"], owner)
         if order and order["merchant"].startswith("sunlands:"):
-            paid = await self.card_payments.confirm_sunlands(order, notification)
+            paid = await self.card_payments.confirm_sunlands(order, notification, line_delivery=self.h5_line_checkout)
         else:
             paid = await self.card_payments.confirm(order)
         if not paid:
@@ -1778,23 +1807,35 @@ def life_report_router(service):
         language = service.sunlands_checkout_language(report_id, scopes(key, request)[0])
         if language is None:
             return {"methods": [], "check_payment": True}
-        return await service.card_payments.sunlands_methods(report_id, language)
+        result = await service.card_payments.sunlands_methods(report_id, language, device_type=sunlands_device_type(request.headers))
+        if service.settings.sunlands_payment_required:
+            result["methods"] = [wallet for wallet in FATE_CHECKOUT_WALLETS if wallet in result["methods"]]
+        return result
 
     @router.post("/{report_id}/payment/start")
     async def start_payment(report_id: str, body: SunlandsPayment, request: Request, key: key_header):
         language = service.sunlands_checkout_language(report_id, scopes(key, request)[0])
         if language is None:
             return {"redirect_url": None}
+        origin = request.headers.get("origin")
+        checkout_origin = service.card_payments.h5_return_origin
+        if origin and checkout_origin and origin != checkout_origin:
+            raise HTTPException(503, "life_checkout_return_unavailable")
+        if service.settings.sunlands_payment_required and body.method not in FATE_CHECKOUT_WALLETS:
+            raise HTTPException(409, "life_checkout_method_unavailable")
         return await service.card_payments.start_sunlands_payment(
-            report_id, body.method, language, origin=request.headers.get("origin"))
+            report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers))
 
     @router.post("/{report_id}/payment/check")
     async def check_payment(report_id: str, request: Request, key: key_header):
         owner, _ = scopes(key, request)
         row = service.row(report_id, owner)
-        if row["unlocked"]:
+        if row["unlocked"] and not service.h5_line_checkout:
             return {"paid": True}
-        return {"paid": await service.confirm_card_order(service.card_payments.order_for(report_id), owner)}
+        order = service.card_payments.order_for(report_id)
+        if service.h5_line_checkout and (not order or not order["merchant"].startswith("sunlands:")):
+            return {"paid": False}
+        return {"paid": await service.confirm_card_order(order, owner)}
 
     @router.post("/{report_id}/payment/simulate")
     async def simulate_payment(report_id: str, body: SimulatedPayment, request: Request, key: key_header):

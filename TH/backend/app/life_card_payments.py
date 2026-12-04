@@ -27,7 +27,7 @@ SIMULATED_AMOUNT = 3000
 CHECKOUT_URL = "https://www.thaiepay.com/epaylink/payment.aspx"
 INQUIRY_URL = "https://apis.paysolutions.asia/order/orderdetailpost"
 SIMULATED_MERCHANT = "local_demo"
-SUNLANDS_AMOUNT = 1000
+SUNLANDS_AMOUNT = 3200
 TAROT_SUNLANDS_DEFAULT_AMOUNT = 3200  # Satang
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 PRIVATE_PREVIEW_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -42,6 +42,7 @@ SUNLANDS_METHODS = (
     "FM_ANTOM_LINEPAY", "FM_PAYPAL", "FM_ANTOM_TRUEMONEY",
     "FM_ANTOM_PIX", "FM_ANTOM_PAGALEVE", "FM_ANTOM_MERCADOPAGO_BR",
 )
+FATE_CHECKOUT_WALLETS = ("FM_ANTOM_TRUEMONEY", "FM_ANTOM_LINEPAY")
 SUNLANDS_CASHIER_ENTRIES = {
     ("trade.sunlands.com", "/trade/web/trade/payDirect.action"),
     ("epay.sunlands.com", "/epay-war/ep_pay/epayPay/payDirect.action"),
@@ -60,6 +61,16 @@ SUNLANDS_CASHIER_PATHS = {path.lower() for _, path in SUNLANDS_CHECKOUT_REDIRECT
     "/epay-h5", "/epay-pc",
 }
 PAYMENT_LOG = logging.getLogger("uvicorn.error").getChild("sunlands_payment")
+
+
+def sunlands_device_type(headers):
+    platform = headers.get("sec-ch-ua-platform", "").strip(' "').lower()
+    agent = headers.get("user-agent", "").lower()
+    if platform in {"ios", "ipados"} or any(device in agent for device in ("iphone", "ipad", "ipod")):
+        return "iOS"
+    if platform == "android" or "android" in agent:
+        return "Android"
+    return "other"
 
 
 def _platform_number(value):
@@ -466,17 +477,22 @@ class LifeCardPayments:
                 RETURNING reference
             """, (row["reference"],)).fetchone() is not None
 
-    async def sunlands_methods(self, report_id, language):
+    async def sunlands_methods(self, report_id, language, *, device_type=None):
         order = self.existing_sunlands(report_id)
         if order is None:
             raise HTTPException(409, "life_payment_required")
-        _, methods, check_payment = await self._sunlands_checkout(order, language)
+        _, methods, check_payment = await self._sunlands_checkout(order, language, device_type=device_type)
         return {"methods": methods, "check_payment": check_payment}
+
+    @property
+    def h5_return_origin(self):
+        page = self.settings.sunlands_h5_return_url
+        return str(httpx.URL(page).copy_with(path="")) if page else None
 
     def report_return_url(self, report_id, language, origin):
         page = self.settings.sunlands_h5_return_url
         # The browser can reopen its report only on the origin that holds its report key.
-        if not page or (origin is not None and origin != str(httpx.URL(page).copy_with(path=""))):
+        if not page or (origin is not None and origin != self.h5_return_origin):
             return None
         query = urlencode({"id": report_id, "lang": language.split("-", 1)[0], "payment_return": "1"})
         return f"{page}?{query}"
@@ -728,7 +744,7 @@ class LifeCardPayments:
                               (number, self.settings.sunlands_base_url,
                                "sunlands:" + self.settings.sunlands_app_key)).fetchone()
 
-    async def confirm_sunlands(self, order, notification=None):
+    async def confirm_sunlands(self, order, notification=None, *, line_delivery=False):
         if not order:
             return False
         details = json.loads(order["sunlands_order"])
@@ -860,6 +876,8 @@ class LifeCardPayments:
                     saved["paidAt"] = time.time()
                     saved["verifiedSubOrderNumber"] = check["subOrderNumber"]
                     if order["report_id"] is not None:
+                        if line_delivery:
+                            saved["delivery"] = "line"
                         self._unlock_and_queue(db, order["report_id"])
             db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
                        (json.dumps(saved, ensure_ascii=False), order["reference"]))
@@ -875,6 +893,12 @@ class LifeCardPayments:
     def order_for(self, report_id, *, tarot_receipt_hash=None):
         with self.store.connect() as db:
             return self._select_order(db, report_id, tarot_receipt_hash)
+
+    @staticmethod
+    def verified_sunlands_order(order):
+        return bool(order and order["sunlands_order_number"] and order["sunlands_gateway"]
+                    and order["provider_order"] == f'{order["sunlands_gateway"]}/{order["sunlands_order_number"]}'
+                    and json.loads(order["sunlands_order"]).get("paymentStatus") == "PAID")
 
     def _insert_order(self, db, reference, report_id, network, merchant, amount, *, details=None, visit_id=None,
                       tarot_receipt_hash=None):

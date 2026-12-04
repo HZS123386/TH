@@ -3,6 +3,52 @@ body.report-v12 .line-receipt-panel :is(button, a, input):focus-visible {
   outline-offset: 4px;
 }
 
+body.report-v12 .tarot-payment-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(calc(100% - 1.5rem), 28rem);
+  max-height: calc(100dvh - 1.5rem - env(safe-area-inset-bottom, 0px));
+  margin: auto;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #aa8a61;
+  border-radius: .9rem;
+  background: #241830;
+  color: #fff3d7;
+}
+
+body.report-v12 .tarot-payment-dialog::backdrop { background: #0b0715cc; }
+body.report-v12:has(.tarot-payment-dialog[open]) { overflow: hidden; }
+body.report-v12 .report-shell:has(.report-purchase-bar) {
+  padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
+}
+body.report-v12 .tarot-payment-dialog .line-receipt-panel {
+  margin: 0;
+  padding-top: 2.6rem;
+  border: 0;
+}
+
+body.report-v12 .tarot-payment-close {
+  position: absolute;
+  top: .25rem;
+  right: .35rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 1.5rem;
+  cursor: pointer;
+}
+
+body.report-v12 .tarot-payment-close:focus-visible {
+  outline: 2px solid #e9c886;
+  outline-offset: -4px;
+}
+
 /* Keep the dialog's actions visible while its content scrolls. */
 body.report-v12 .modal-backdrop { padding: .75rem; }
 body.report-v12 .modal {
