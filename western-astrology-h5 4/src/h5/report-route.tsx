@@ -30,9 +30,10 @@ type ReportProps = {
   onRetryPreview?:()=>void;
   retryingPreview?:boolean;
   previewError?:string;
+  onReport:(report:LifeReport)=>void;
 };
 
-export default function ReportRoute({report,onOpen,onRetryPreview,retryingPreview,previewError}:ReportProps) {
+export default function ReportRoute({report,onOpen,onRetryPreview,retryingPreview,previewError,onReport}:ReportProps) {
   const reportId = report.id;
   const lang = report.input.profile.language;
   const copy = lang === 'zh' || lang === 'th' ? words[lang] : words.en;
@@ -106,7 +107,7 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
           {previewError && <p role="alert">{previewError}</p>}
         </aside>}
         <ReportReading report={report}/>
-        {!full && <ReportClaim report={report}/>}
+        {!full && <ReportClaim report={report} onReport={onReport}/>}
         <footer className="report-footer">
           {full && <div className="report-downloads">{downloadPdf}{saveHtml}</div>}
           <button type="button" disabled={!!busy} onClick={() => void erase()}>{pageCopy.erase}</button>

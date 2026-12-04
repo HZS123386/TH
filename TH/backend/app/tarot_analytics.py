@@ -18,7 +18,7 @@ VISITOR_HEADER = "X-Tarot-Visitor"
 VISITOR_PATTERN = r"^[a-f0-9]{32}$"
 META_MAX_EVENT_AGE = 7 * 24 * 60 * 60
 
-TarotPage = Literal["home", "draw", "reflection", "report_loading", "report", "archive", "line_receipt", "chat"]
+TarotPage = Literal["home", "spread", "draw", "reflection", "report_loading", "report", "archive", "line_receipt", "chat"]
 TarotAction = Literal[
     "reading_start", "draw_first_started", "draw_first_resumed", "card_selected",
     "draw_first_question_confirmed", "draw_resumed", "question_confirmed", "spread_matched",

@@ -1,8 +1,6 @@
 /* V16 · Fit the normal home and draw states to a phone without clipping content. */
 body[data-view="home"] .studio-guide-compact { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px 0 8px; }
 body[data-view="home"] .studio-guide-compact .studio-label { margin: 0; min-height: 32px; padding: 4px 13px; border: 1px solid #a78ac943; border-radius: 20px; font-size: 16px; line-height: 1.4; }
-body[data-view="home"] .suggestion-swap { display: inline-flex; align-items: center; gap: 5px; padding: 4px 0 4px 8px; min-height: 32px; font-size: 14px; color: #c4a8d5; white-space: nowrap; }
-body[data-view="home"] .suggestion-swap .icon { width: 16px; height: 16px; }
 body[data-view="draw"] .compact-draw { max-width: 610px; margin: 14px auto 28px; }
 body[data-view="draw"] #app { padding-bottom: 0; }
 body[data-view="draw"] .draw-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; }
@@ -25,8 +23,9 @@ body[data-view="draw"] .compact-draw .selected-slots {
   margin: 28px auto 14px;
 }
 body[data-view="draw"] .compact-draw .selected-slots[data-count="1"] { grid-template-columns: minmax(0, 132px); }
+body[data-view="draw"] .compact-draw .selected-slots[data-count="4"] { grid-template-columns: repeat(4, minmax(0, 86px)); }
 body[data-view="draw"] .compact-draw .selected-slots[data-count="5"] { grid-template-columns: repeat(5, minmax(0, 82px)); max-width: none; margin-top: 40px; }
-body[data-view="draw"] .compact-draw .selected-slots > .card-slot,
+body[data-view="draw"] .compact-draw .selected-slots .card-slot,
 body[data-view="draw"] .compact-draw .selected-slots[data-count="5"] > .card-slot { grid-column: auto; width: min(100%, var(--slot-width)); height: var(--slot-height); aspect-ratio: auto; padding: 0; }
 body[data-view="draw"] .compact-draw .card-slot > .slot-label,
 body[data-view="draw"] .compact-draw .card-slot.filled > .slot-label {
@@ -42,6 +41,18 @@ body[data-view="draw"] .compact-draw .card-slot.filled > .slot-label {
 }
 body[data-view="draw"] .compact-draw .selected-slots[data-count="1"] .slot-label { inset-inline: -34px; }
 body[data-view="draw"] .compact-draw .selected-slots[data-count="5"] .slot-label { inset-inline: -3px; font-size: 12px; }
+body[data-view="draw"] .compact-draw .selected-slots[data-labels="below"] { margin: 8px auto 14px; }
+body[data-view="draw"] .compact-draw .draw-slot { display: grid; justify-items: center; align-content: start; width: 100%; min-width: 0; gap: 6px; }
+body[data-view="draw"] .compact-draw .draw-slot > .slot-label {
+  position: static;
+  display: block;
+  max-width: 100%;
+  font-size: clamp(11px, 3.2vw, 14px);
+  line-height: 1.25;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 body[data-view="draw"] .compact-draw .slot-remove { inset: 0; }
 body[data-view="draw"] .compact-draw .deck-toolbar { margin: 0; min-height: 36px; gap: 8px; }
 body[data-view="draw"] .compact-draw .deck-toolbar > strong { font-size: 14px; line-height: 1.35; white-space: nowrap; }
@@ -96,19 +107,14 @@ body[data-view="draw"] .compact-draw .draw-footer .payment-note { margin: 6px 0 
   body[data-view="home"] .studio-hero { gap: 17px; min-height: 82px; padding: 0 4px; }
   body[data-view="home"] .studio-portrait { flex-basis: 72px; height: 82px; }
   body[data-view="home"] .studio-portrait::after { top: 4px; font-size: 16px; }
-  body[data-view="home"] .studio-intro small { font-size: 11px; line-height: 1.2; margin: 0 0 3px; }
   body[data-view="home"] .studio-intro h1,
   html[lang="th"] body[data-view="home"] .studio-intro h1 { font-size: 22px; line-height: 1.35; }
   body[data-view="home"] .studio-guide-compact { min-height: 30px; margin: 0; }
   body[data-view="home"] .studio-guide-compact .studio-label { min-height: 28px; padding: 3px 12px; font-size: 16px; line-height: 1.3; }
   body[data-view="home"] .studio-guide-compact .small-info { min-height: 30px; font-size: 14px; }
   body[data-view="home"] .studio-suggestions { margin: 0; }
-  body[data-view="home"] .studio-section-heading { min-height: 30px; margin: 0 2px 5px; gap: 7px; }
-  body[data-view="home"] .studio-section-heading h2 { font-size: 14px; line-height: 1.3; }
-  body[data-view="home"] .suggestion-swap { min-height: 30px; padding: 3px 0 3px 6px; font-size: 14px; }
   body[data-view="home"] .suggestion-list { gap: 5px; }
-  body[data-view="home"] .suggestion-row { min-height: 44px; padding: 7px 14px; gap: 8px; border-radius: 24px; font-size: 16px; line-height: 1.35; }
-  body[data-view="home"] .suggestion-row > i { font-size: 18px; }
+  body[data-view="home"] .suggestion-row { min-height: 44px; padding: 7px 14px; gap: 8px; font-size: 16px; line-height: 1.35; }
   body[data-view="home"] .studio-quick-actions { gap: 12px; margin: auto 0 0; padding: 0; min-height: 44px; }
   body[data-view="home"] .draw-first-entry { min-height: 44px; padding: 7px 16px; gap: 10px; }
   body[data-view="home"] .draw-first-entry strong { font-size: 16px; line-height: 1.3; }
@@ -118,11 +124,9 @@ body[data-view="draw"] .compact-draw .draw-footer .payment-note { margin: 6px 0 
   body[data-view="home"] .composer-box { display: flex; flex-wrap: nowrap; align-items: center; min-height: 60px; padding: 7px 7px 7px 12px; gap: 7px; border-radius: 19px; }
   body[data-view="home"] #question-text { flex: 1 1 0; width: 0; min-width: 0; min-height: 40px; height: 40px; max-height: 160px; padding: 0; font-size: 16px; line-height: 1.25; resize: vertical; }
   body[data-view="home"] #question-text::placeholder { font-size: 16px; line-height: 1.25; }
-  body[data-view="home"] .composer-submit { width: auto; min-height: 44px; padding: 8px 11px; border-radius: 13px; font-size: 16px; line-height: 1.35; }
   body[data-view="home"] .studio-compose .field-meta { min-height: 0; margin: 0; font-size: 14px; line-height: 1.35; }
   body[data-view="home"] .studio-compose #character-count { display: none; }
   body[data-view="home"] .studio-compose .inline-error:not(:empty) { display: block; padding: 5px 2px 0; }
-  body[data-view="home"] .studio-compose .payment-note { margin: 5px 0 0; font-size: 14px; line-height: 1.4; }
   body[data-view="home"] .studio-footnote { display: none; }
   body[data-view="home"] .clarification-card { margin: 10px 0; }
 
@@ -150,19 +154,15 @@ body[data-view="draw"] .compact-draw .draw-footer .payment-note { margin: 6px 0 
   body[data-view="home"] .studio-shell { gap: 4px; padding-top: 0; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
   body[data-view="home"] .studio-hero { min-height: 62px; gap: 13px; padding: 0 3px; }
   body[data-view="home"] .studio-portrait { flex-basis: 58px; height: 62px; }
-  body[data-view="home"] .studio-intro small { display: none; }
   body[data-view="home"] .studio-intro h1,
   html[lang="th"] body[data-view="home"] .studio-intro h1 { font-size: 21px; line-height: 1.3; }
   body[data-view="home"] .studio-guide-compact { min-height: 28px; }
   body[data-view="home"] .studio-guide-compact .studio-label { min-height: 26px; padding: 2px 10px; }
   body[data-view="home"] .studio-guide-compact .small-info { min-height: 28px; }
-  body[data-view="home"] .studio-section-heading { min-height: 26px; margin-bottom: 3px; }
-  body[data-view="home"] .suggestion-swap { min-height: 26px; padding-top: 1px; padding-bottom: 1px; }
   body[data-view="home"] .suggestion-list { gap: 3px; }
   body[data-view="home"] .suggestion-row { min-height: 44px; padding: 3px 12px; font-size: 16px; line-height: 1.25; }
   body[data-view="home"] .studio-quick-actions { margin-top: auto; }
   body[data-view="home"] .composer-box { min-height: 56px; padding-top: 5px; padding-bottom: 5px; }
-  body[data-view="home"] .studio-compose .payment-note { margin-top: 3px; line-height: 1.3; }
   body[data-view="draw"] .compact-draw { gap: 3px; padding-bottom: max(4px, env(safe-area-inset-bottom)); }
   body[data-view="draw"] .compact-draw .selected-slots { --slot-height: 50px; margin-bottom: 7px; }
   body[data-view="draw"] .compact-draw .draw-motion-status { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; margin: -1px; clip: rect(0,0,0,0); clip-path: inset(50%); white-space: nowrap; }
@@ -173,12 +173,8 @@ body[data-view="draw"] .compact-draw .draw-footer .payment-note { margin: 6px 0 
   body:is([data-view="home"], [data-view="draw"]) #site-header { padding-left: 12px; padding-right: 12px; }
   body[data-view="home"] .studio-shell { padding-left: 12px; padding-right: 12px; }
   body[data-view="home"] .studio-guide-compact { gap: 6px; }
-  body[data-view="home"] .studio-section-heading { gap: 3px; }
-  body[data-view="home"] .suggestion-swap { gap: 3px; padding-left: 3px; }
-  body[data-view="home"] .suggestion-swap .icon { display: none; }
   body[data-view="home"] .studio-quick-actions { gap: 9px; }
   body[data-view="home"] .draw-first-entry { padding-left: 12px; padding-right: 12px; gap: 8px; }
-  body[data-view="home"] .composer-submit { padding-left: 9px; padding-right: 9px; }
   body[data-view="draw"] .compact-draw { width: calc(100% - 24px); }
   body[data-view="draw"] .draw-topbar h1,
   html[lang="th"] body[data-view="draw"] .draw-topbar h1 { font-size: 20px; }

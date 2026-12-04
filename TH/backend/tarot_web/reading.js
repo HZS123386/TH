@@ -172,7 +172,7 @@
     renewal:B('当旧方式已经失效，熟悉感仍可能让人重复原来的选择。回看哪一个环节反复出现，往往比急着改变整个局面更有帮助。','แม้วิธีเดิมจะใช้ไม่ได้แล้ว ความคุ้นเคยอาจพากลับไปเลือกแบบเดิม การดูว่าตรงไหนเกิดซ้ำมักช่วยกว่าการรีบเปลี่ยนทั้งสถานการณ์')
   };
 
-  function build(report, language = 'zh') {
+  function build(report, language = 'zh', paidReading) {
     const lang = language === 'th' ? 'th' : 'zh';
     const L = v => typeof v === 'string' ? v : v?.[lang] || v?.zh || '';
     const t = (zh, th) => lang === 'th' ? th : zh;
@@ -183,8 +183,10 @@
     const theme = Object.hasOwn(profiles, report.topic) ? report.topic : 'general';
     const profile = profiles[theme];
     const spread = core.spreads[report.spreadId || 'relationship'] || core.spreads.relationship;
-    const comparison = source.length === 5;
+    const comparison = spread.id === 'decision';
+    const positions = core.cardPositions(report);
     const question = String(report.question || '').trim();
+    const generalReading = !question && spread.id === 'universal';
     const questionParts = question.split(/[，,。!！；;?？\n]/u).map(part => part.trim()).filter(Boolean);
     const questionChars = [...(questionParts.at(-1) || question).replace(/\s+/gu, ' ')];
     const questionLimit = lang === 'th' ? 48 : 18;
@@ -202,7 +204,7 @@
     } else if (theme === 'decision' && /表白|主动联系|บอกความรู้สึก|ติดต่อ/u.test(question)) {
       directions = [t('主动表达', 'สื่อสารออกไป'), t('暂缓并继续观察', 'พักไว้และสังเกตต่อ')];
     }
-    const position = i => comparison ? [t('当前处境','สถานการณ์ตอนนี้'), directions[0]+t(' · 吸引',' · สิ่งที่ดึงดูด'), directions[0]+t(' · 代价',' · สิ่งที่ต้องแลก'), directions[1]+t(' · 吸引',' · สิ่งที่ดึงดูด'), directions[1]+t(' · 代价',' · สิ่งที่ต้องแลก')][i] : L(spread.positions[i] || core.spreads.relationship.positions[i] || core.spreads.single.positions[0]);
+    const position = i => comparison ? [t('当前处境','สถานการณ์ตอนนี้'), directions[0]+t(' · 吸引',' · สิ่งที่ดึงดูด'), directions[0]+t(' · 代价',' · สิ่งที่ต้องแลก'), directions[1]+t(' · 吸引',' · สิ่งที่ดึงดูด'), directions[1]+t(' · 代价',' · สิ่งที่ต้องแลก')][i] : L(positions[i]);
     const rendered = source.map((card, i) => {
       const definition = cards[card.id];
       const side = card.reversed ? 1 : 0;
@@ -217,15 +219,24 @@
       const direction = comparison && i > 0 ? directions[i < 3 ? 0 : 1] : '';
       let focus;
       let next;
-      if (direction) {
+      if (generalReading) {
+        focus = t(`这张牌让你留意「${keyword}」。`, `ไพ่ใบนี้ชวนให้สังเกต “${keyword}” `);
+        next = t('挑一个和这张牌的提示有关的小行动，今天试试看',
+          'เลือกสิ่งเล็ก ๆ ที่สอดคล้องกับข้อคิดจากไพ่ใบนี้ แล้วลองทำวันนี้');
+      } else if (direction) {
         focus = i % 2
           ? t(`${subject}中，「${direction}」的吸引力可以从「${keyword}」看起。`, `ใน${subject} จุดดึงดูดของ “${direction}” พิจารณาได้จาก “${keyword}” `)
           : t(`${subject}中，「${direction}」也要考虑「${keyword}」带来的代价。`, `ใน${subject} ลองนับสิ่งที่ “${direction}” ต้องลงทุนเรื่อง “${keyword}” ด้วย `);
         next = L((i % 2 ? opportunityLenses : costLenses)[definition.group]);
-      } else if (source.length === 3 && i === 1) {
+      } else if (spread.questionFirst) {
+        focus = t(`回到${subject}，从「${slot}」这个角度，这张牌可以留意「${keyword}」。`,
+          `เมื่อกลับมาที่${subject} ในมุม “${slot}” ไพ่ใบนี้ชวนให้สังเกต “${keyword}” `);
+        next = t('选一个与你真实处境有关的细节，想想它能帮你确认什么',
+          'เลือกหนึ่งรายละเอียดจากสถานการณ์จริง แล้วคิดว่ามันช่วยให้เห็นอะไรชัดขึ้น');
+      } else if (spread.id === 'relationship' && i === 1) {
         focus = t(`围绕${subject}，卡住的地方可能和「${keyword}」有关。`, `เกี่ยวกับ${subject} จุดที่ติดค้างอาจเชื่อมกับ “${keyword}” `);
         next = t('选一个影响判断的细节，核实它有没有实际依据','เลือกหนึ่งรายละเอียดที่มีผลต่อการตัดสินใจ แล้วตรวจว่ามีหลักฐานจริงไหม');
-      } else if (source.length === 3 && i === 2) {
+      } else if (spread.id === 'relationship' && i === 2) {
         focus = t(`回应${subject}时，可以先把「${keyword}」转成一步可尝试的安排。`, `สำหรับ${subject} ลองเปลี่ยน “${keyword}” ให้เป็นก้าวเล็ก ๆ ที่ลองทำได้ `);
         next = t('约个回看时间，用实际反馈决定是否继续','กำหนดเวลาทบทวน แล้วใช้ความเปลี่ยนแปลงจริงตัดสินใจว่าจะทำต่อไหม');
       } else {
@@ -236,8 +247,8 @@
         position: slot, keyword, name, orientation,
         meaning: base+' '+lens,
         sections: [
-          {title:t('牌面含义','ความหมายของไพ่'),text:base},
-          {title:t('针对你的问题','เมื่อเชื่อมกับคำถามของคุณ'),text:focus+lens},
+          {title:t('基础牌义','ความหมายพื้นฐานของไพ่'),text:base},
+          {title:generalReading?t('这张牌的提示','ข้อคิดจากไพ่ใบนี้'):t('结合咱们目前的事情来看','พอมองจากเรื่องที่เราคุยกันตอนนี้'),text:focus+lens},
           {title:t('深层提醒','ข้อสังเกตในระดับลึก'),text:L(reflections[definition.group])},
           {title:t('建议','คำแนะนำ'),text:lead+t('。',' ')+next+t('。','')},
         ]
@@ -252,52 +263,78 @@
         {title:t('第 7 天 · 按实际变化调整','วันที่ 7 · ปรับตามสิ่งที่เกิดขึ้นจริง'),text:L(profile.review)}
       ]
     };
-    const spreadInsight = comparison
+    const spreadInsight = generalReading
+      ? t(`这三张牌带来「${first.keyword}」「${rendered[1].keyword}」和「${rendered[2].keyword}」三个提示。选一个最贴近当下的提示，从一件你能做到的小事开始。`,
+        `ไพ่สามใบชวนให้มอง “${first.keyword}” “${rendered[1].keyword}” และ “${rendered[2].keyword}” เลือกข้อที่เข้ากับช่วงนี้ที่สุด แล้วเริ่มจากสิ่งเล็ก ๆ ที่ทำได้`)
+      : comparison
       ? t(`先用「${first.keyword}」确认当前处境，再对照两条路。${directions[0]}可以留意「${rendered[1].keyword}」，也要核对「${rendered[2].keyword}」的投入；${directions[1]}的吸引在于「${rendered[3].keyword}」，需要一并考虑「${rendered[4].keyword}」。`, `เริ่มจาก “${first.keyword}” เพื่อดูสถานการณ์ตอนนี้ แล้วเทียบสองทาง: ${directions[0]} มีจุดดึงดูดคือ “${rendered[1].keyword}” และสิ่งที่ต้องแลกคือ “${rendered[2].keyword}” ส่วน ${directions[1]} ชวนดู “${rendered[3].keyword}” ควบคู่กับ “${rendered[4].keyword}” `)
-      : source.length === 3
+      : spread.questionFirst
+        ? rendered.map(card => t(`「${card.position}」可以留意「${card.keyword}」。`,
+          `ในมุม “${card.position}” ลองสังเกต “${card.keyword}” `)).join('')
+        : spread.id === 'relationship'
         ? t(`从现状的「${first.keyword}」，到卡点的「${rendered[1].keyword}」，再到建议的「${rendered[2].keyword}」，可以先确认卡住的条件，再决定下一步怎么做。`, `จากสถานการณ์ “${first.keyword}” ผ่านจุดติดขัด “${rendered[1].keyword}” ไปสู่คำแนะนำ “${rendered[2].keyword}” ลองตรวจเงื่อนไขที่ติดค้างก่อนเลือกก้าวต่อไป `)
         : t(`这次单牌把焦点收在「${first.keyword}」。`, `ไพ่ใบเดียวชวนให้โฟกัสที่ “${first.keyword}” `);
+    if (paidReading) {
+      rendered.forEach((card, i) => {
+        const story = paidReading.cards[i];
+        card.sections = [
+          {...card.sections[0], text: story.meaning},
+          {...card.sections[1], text: story.interpretation},
+        ];
+      });
+    }
+    const synthesis = paidReading?.synthesis?.length
+      ? [paidReading.summary, ...paidReading.synthesis, paidReading.next_step]
+      : paidReading ? [paidReading.summary, paidReading.next_step].filter(Boolean) : [spreadInsight, L(profile.signals)];
     return {
-      overallIntro:L(profile.intro), spreadName:L(spread.name),
-      synthesis:[spreadInsight,L(profile.signals)], cardReadings:rendered, deep,
+      overallIntro:paidReading?.headline||(generalReading?spreadInsight:L(profile.intro)), spreadName:L(spread.name),
+      synthesis,
+      cardReadings:rendered, deep,
     };
   }
   async function requestOverview(report, language) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 58000);
     try {
-      const status = await fetch('/api/tarot/status', {signal: controller.signal});
-      if (!status.ok) throw new Error('Overview status unavailable');
-      const {enabled} = await status.json();
-      if (enabled === false) return null;
-      if (enabled !== true) throw new Error('Invalid overview status');
+      if (!report.drawReference) {
+        const status = await fetch('/api/tarot/status', {signal: controller.signal});
+        if (!status.ok) throw new Error('Overview status unavailable');
+        const {enabled} = await status.json();
+        if (enabled === false) return null;
+        if (enabled !== true) throw new Error('Invalid overview status');
+      }
       const result = await fetch('/api/tarot/readings', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Accept-Language': language},
         signal: controller.signal,
         body: JSON.stringify({
           question: report.question, spread_id: report.spreadId || 'relationship', topic: report.topic,
-          cards: report.cards.map(({id, reversed}) => ({id, reversed})), language,
+          cards: window.TarotCore.payloadCards(report), language,
+          ...(report.background ? {background:report.background} : {}),
+          ...(report.drawReference ? {draw_reference:report.drawReference} : {}),
         }),
       });
       if (!result.ok) throw new Error('Overview generation failed');
       const overview = await result.json();
-      if (overview?.source !== 'roxy' || overview.language !== language ||
+      if (overview?.language !== language ||
           typeof overview.summary !== 'string' || !overview.summary.trim()) {
         throw new Error('Invalid overview');
       }
-      return overview.summary.trim().slice(0, 560);
+      const cardTexts = values => Array.isArray(values) && values.length===report.cards.length &&
+        values.every(value=>typeof value==='string'&&value.trim()) ? values : undefined;
+      return {summary:overview.summary.trim().slice(0,560),
+        meanings:cardTexts(overview.base_meanings),previews:cardTexts(overview.card_previews)};
     } finally {
       clearTimeout(timeout);
     }
   }
 
-  function formatText(report, language, full = false) {
+  function formatText(report, language, full = false, paidReading) {
     const t = (zh, th) => language === 'th' ? th : zh;
-    const reading = build(report, language);
+    const reading = build(report, language, paidReading);
     const lines = [
       t('【塔罗解读报告】', '【รายงานคำอ่านไพ่ทาโรต์】'), '',
-      t('问题：', 'คำถาม: ') + (report.question || ''),
+      t('问题：', 'คำถาม: ') + (report.question || (report.spreadId==='universal'?t('未填写（通用解读）','ไม่ได้ระบุ (คำอ่านทั่วไป)'):'')),
       t('牌阵：', 'ผังไพ่: ') + reading.spreadName,
     ];
     if (report.id) lines.push(t('报告编号：', 'เลขที่รายงาน: ') + report.id);

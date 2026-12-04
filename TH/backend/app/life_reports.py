@@ -1409,6 +1409,8 @@ class LifeReports:
         return {"paid": True}
 
     async def confirm_card_order(self, order, owner, notification=None):
+        if order and order["tarot_receipt_hash"] is not None:
+            return await self.card_payments.confirm_sunlands(order, notification)
         if order:
             self.row(order["report_id"], owner)
         if order and order["merchant"].startswith("sunlands:"):

@@ -56,26 +56,6 @@ body[data-view="home"] .studio-portrait:focus-visible {
   outline-offset: 5px;
 }
 
-#site-header .music-toggle { position: relative; flex-shrink: 0; }
-#site-header .music-toggle > .icon { width: 18px; height: 18px; }
-#site-header .music-toggle[data-audio-state="playing"],
-body:is([data-view="home"], [data-view="draw"]) #site-header .music-toggle[data-audio-state="playing"] {
-  color: #edd5af;
-  border-color: #ddbc815c;
-  background: #d8b57b12;
-}
-#site-header .music-toggle[data-audio-state="playing"]::after {
-  content: "";
-  position: absolute;
-  right: 4px;
-  top: 4px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: #e3c29a;
-  box-shadow: 0 0 5px #e3c29a38;
-  pointer-events: none;
-}
 @keyframes oracle-float {
   0%, 100% { transform: translateY(1px) scale(1); }
   50% { transform: translateY(-3px) scale(1.012); }

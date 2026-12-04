@@ -565,7 +565,7 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
     assert "13000000000" not in saved["sunlands_order"]
     assert json.loads(saved["sunlands_order"])["mobileLast4"] == "0000"
     other = http.post("/api/life-reports", headers=HEADERS, json={"profile": PROFILE, "year": 2028}).json()
-    async def second_gateway(path, body, content_type):
+    async def second_gateway(path, body, content_type, *, gateway=None):
         form = parse_qs(body.decode())
         assert form["mobile"] == ["812345678"] and form["nationCode"] == ["66"]
         request = httpx.Request("POST", payments.settings.sunlands_base_url + path, content=body)
@@ -855,7 +855,7 @@ def test_twelve_verified_reports_drain_and_resume_saved_chapters_after_restart(
     monkeypatch.setattr(thai, "natal", lambda profile: deepcopy(chart))
     upstream_calls = Counter()
 
-    async def gateway(self, path, body, content_type):
+    async def gateway(self, path, body, content_type, **kwargs):
         upstream_calls[path] += 1
         if path == SUNLANDS_CREATE_ORDER:
             payload = json.loads(sunlands_phone_response)
@@ -1237,7 +1237,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261129_astro_meta_click"}
+            {"version_num": "20261203_tarot_position_plans"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

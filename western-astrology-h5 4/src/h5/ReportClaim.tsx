@@ -5,6 +5,7 @@ import {additionalLocales} from '../lib/locales';
 import jy from '../content/jy.json';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
 import relationshipGuide from '../../../TH/backend/content/natal-relationship-guide.json';
+import {ReportPayment} from './ReportPayment';
 
 function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open_line_contact') {
   const bridge = window.fateH5;
@@ -97,7 +98,7 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
   </div>;
 }
 
-export function ReportClaim({report}:{report:LifeReport}) {
+export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(report:LifeReport)=>void}) {
   const {language} = report.input.profile;
   const copy = reportPageCopy(language);
   const marriage = report.format === 'thai-marriage' || report.format === 'roxy-natal' &&
@@ -125,6 +126,7 @@ export function ReportClaim({report}:{report:LifeReport}) {
           </li>;
         })}
       </ul>
+      <ReportPayment report={report} onReport={onReport}/>
       {!marriage && <LineContact marriage={false} report={report}/>}
     </section>
     {!marriage && <section className="report-card report-about">

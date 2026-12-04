@@ -1,38 +1,9 @@
-/* V12 · Keep the report, move complete-report delivery to LINE. */
-body.report-v12 {
-  --line-green: #087b44;
-  --line-green-hover: #096a3d;
-  --line-green-edge: #55b47f;
-}
-
-body.report-v12 .primary.line-button {
-  min-height: 3.25rem;
-  padding: .8rem 1rem;
-  border: 1px solid var(--line-green-edge);
-  border-radius: 6px;
-  background: linear-gradient(115deg, #0b8850, var(--line-green));
-  box-shadow: 0 3px 0 #07522f, 0 5px 18px #073b251c;
-  color: #fff;
-  font: 600 1rem/1.5 var(--sans);
-  letter-spacing: 0;
-  text-align: center;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  text-decoration: none;
-}
-
-body.report-v12 .primary.line-button:hover {
-  background: var(--line-green-hover);
-  border-color: #80c59c;
-  transform: none;
-}
-
 body.report-v12 .line-receipt-panel :is(button, a, input):focus-visible {
   outline: 3px solid #e9c886;
   outline-offset: 4px;
 }
 
-/* Keep the dialog's actions visible while the QR and message area scroll. */
+/* Keep the dialog's actions visible while its content scrolls. */
 body.report-v12 .modal-backdrop { padding: .75rem; }
 body.report-v12 .modal {
   display: flex;
@@ -78,7 +49,6 @@ body.report-v12 .modal-footer > .fine-print { font-size: .8125rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body.report-v12 .line-button { transition: none; }
   body.report-v12 .modal-body { scroll-behavior: auto; }
 }
 
@@ -92,27 +62,100 @@ body.report-v12 .line-receipt-panel {
   text-align: center;
 }
 
-body.report-v12 .line-receipt-qr {
-  display: block;
-  width: min(62vw, 12rem);
-  max-width: 100%;
-  height: auto;
-  margin: 0 auto 1rem;
-  padding: .35rem;
-  border-radius: .5rem;
-  background: #fff;
-}
-
 body.report-v12 .line-receipt-panel h2 {
   margin: 0 0 .5rem;
   font: 600 clamp(1.125rem, 4vw, 1.375rem)/1.45 var(--sans);
 }
 
-body.report-v12 .line-receipt-help {
-  margin: 0 0 1rem;
+body.report-v12 .line-receipt-qr {
+  width: min(100%, 12rem);
+  height: auto;
+  margin: .75rem auto 1rem;
+  padding: .35rem;
+  border-radius: .5rem;
+  background: #fff;
+}
+
+body.report-v12 .line-receipt-panel .line-button {
+  margin-bottom: 1rem;
+  border-color: #55b47f;
+  background: #087b44;
+  color: #fff;
+}
+
+body.report-v12 .line-receipt-panel .line-button:hover {
+  background: #096a3d;
+}
+
+body.report-v12 .tarot-payment-price {
+  margin: 0 0 1.1rem;
+  color: #f2d18f;
+  font: 700 1.65rem/1.3 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+body.report-v12 .tarot-payment-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .6rem;
+  min-inline-size: 0;
+  margin: 0 0 .85rem;
+  padding: 0;
+  border: 0;
+}
+
+body.report-v12 .tarot-payment-options legend {
+  margin: 0 0 .55rem;
+  padding: 0;
   color: #d9c9df;
-  font-size: .9375rem;
-  line-height: 1.7;
+  font-size: .875rem;
+  text-align: start;
+}
+
+body.report-v12 .tarot-payment-choice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  min-height: 3.1rem;
+  padding: .4rem .35rem;
+  border: 1px solid #806790;
+  border-radius: .55rem;
+  background: #1b1228;
+  color: #fff3d7;
+  font: 600 .9375rem/1.35 var(--sans);
+  cursor: pointer;
+}
+
+body.report-v12 .tarot-payment-choice:has(:checked) {
+  border-color: #f2d18f;
+  background: #372741;
+}
+
+body.report-v12 .tarot-payment-choice input {
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: #f2d18f;
+}
+
+body.report-v12 .tarot-payment-brand {
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+  text-align: center;
+}
+
+body.report-v12 .tarot-payment-brand img {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: .35rem;
+  object-fit: contain;
+}
+
+body.report-v12 .tarot-payment-submit {
+  min-height: 3rem;
 }
 
 body.report-v12 .line-receipt-code small {
@@ -150,6 +193,28 @@ body.report-v12 .line-receipt-note {
   line-height: 1.6;
 }
 
+body.report-v12 .tarot-payment-wait {
+  display: grid;
+  min-height: 3.5rem;
+  place-items: center;
+}
+
+body.report-v12 .tarot-payment-spinner {
+  width: 1.65rem;
+  height: 1.65rem;
+  border: 2px solid #f2d18f55;
+  border-top-color: #f2d18f;
+  border-radius: 50%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body.report-v12 .tarot-payment-spinner { animation: tarot-payment-spin .8s linear infinite; }
+}
+
+@keyframes tarot-payment-spin {
+  to { transform: rotate(360deg); }
+}
+
 body.report-v12 .line-manual-copy input {
   width: min(100%, 12rem);
   margin-top: .6rem;
@@ -159,10 +224,4 @@ body.report-v12 .line-manual-copy input {
   background: #170f24;
   color: #fff3d7;
   text-align: center;
-}
-
-body.report-v12 .line-receipt-panel .line-button {
-  display: grid;
-  place-items: center;
-  margin-top: 1rem;
 }
