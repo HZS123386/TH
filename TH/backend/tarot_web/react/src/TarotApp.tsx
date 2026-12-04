@@ -38,8 +38,11 @@ type PaymentOptions = {enabled:boolean; amount:number; reason?:string};
 type Payment = {
   state:'none'|'prepared'|'pending'|'paid_generating'|'paid_report_failed'|'paid';
   amount?:number; order_reference?:string; claim_code?:string; redirect_url?:string; reading?:PaidReading;
+  wallet_state?:'resume'|'check_only'|'retry'; wallet_method?:PaymentMethod;
+  report?:{question:string;topic:string;spread_id:string;language:Language;cards:CardPick[];created_at:number};
 };
 type PaymentKey = {request_key:string;report_id:string};
+type PaymentReturnKey = {return_token:string;report_id:string};
 type PaymentPayload = PaymentKey & {question:string; language:Language; topic:string; spread_id:string; cards:CardPick[]};
 type View = 'home' | 'spread' | 'draw' | 'reflection' | 'report' | 'archive' | 'guide' | 'chat';
 
@@ -69,7 +72,7 @@ declare global {
       defaultPaymentMethod:PaymentMethod; paymentMethods:Record<PaymentMethod,{label:string;icon:string}>;
       paymentReportKey:(report:Report)=>PaymentKey; paymentPayload:(report:Report)=>PaymentPayload;
       requestPayment():Promise<PaymentOptions>;
-      requestPayment(path:string,body:PaymentKey & {method?:PaymentMethod},timeout?:number):Promise<Payment>;
+      requestPayment(path:string,body:(PaymentKey & {method?:PaymentMethod})|PaymentReturnKey,timeout?:number):Promise<Payment>;
     };
     TarotAnalytics?:{
       action?:(event:string)=>void;
@@ -87,6 +90,25 @@ const PAYMENT_HANDOFF_KEY = 'fate-mira-payment-handoff';
 const MAX_RECENT_REPORTS = 12;
 const PIXEL_ID = '4517930138423951';
 const keepReports = (reports:Report[]) => reports.filter((report,index)=>index<MAX_RECENT_REPORTS||report.checkoutStarted);
+
+function capturePaymentReturn() {
+  const url = new URL(location.href);
+  if(url.searchParams.get('payment_return')!=='1')return undefined;
+  const reportId = url.searchParams.get('id');
+  if(!reportId||!/^MIRA-[A-Z0-9-]{1,43}$/.test(reportId))return undefined;
+  const storageKey = `fate-tarot-return:${reportId}`;
+  const token = /^#payment-return=([a-f0-9]{64})$/.exec(url.hash)?.[1];
+  // Open the returned report even if the wallet restores an older page fragment.
+  url.hash=`report/${encodeURIComponent(reportId)}`;
+  history.replaceState(null,'',url);
+  if(token){
+    try { sessionStorage.setItem(storageKey,token) } catch {}
+    return {reportId,token};
+  }
+  try { return {reportId,token:sessionStorage.getItem(storageKey)||undefined} } catch { return {reportId} }
+}
+
+const paymentReturn = capturePaymentReturn();
 
 function startPixel() {
   if (navigator.globalPrivacyControl === true || navigator.doNotTrack === '1') return;
@@ -216,18 +238,15 @@ function useHashRoute(reports:Report[]) {
     if((raw==='report'||raw==='chat')&&id){
       try{return {view:raw,id:decodeURIComponent(id)}}catch{return {view:'home'}}
     }
-    const query = new URLSearchParams(location.search);
-    const returnedId = query.get('id');
-    if (!raw && returnedId && query.get('payment_return') === '1') return {view:'report',id:returnedId};
     return {view:'home'};
   };
   const [route,setRoute] = useState(parse);
   useEffect(() => { const update=()=>setRoute(parse()); addEventListener('hashchange',update); return()=>removeEventListener('hashchange',update); },[]);
   useEffect(() => {
+    if(route.view==='report'&&route.id===paymentReturn?.reportId)return;
     if((route.view==='report'||route.view==='chat')&&!reports.some(report=>report.id===route.id))location.hash='#home';
   },[route,reports]);
   useEffect(()=>{
-    document.body.dataset.view = route.view;
     scrollTo({top:0,behavior:'auto'});
   },[route]);
   return route;
@@ -609,7 +628,8 @@ function Draw({language,draft,visitTotal,reflecting,onComplete,onReveal,onReflec
   </main>;
 }
 
-function ReportView({language,report,onSave}:{language:Language;report:Report;onSave:(report:Report)=>boolean}) {
+function ReportView({language,report,onSave,recoveredPayment}:{language:Language;report:Report;
+  onSave:(report:Report)=>boolean;recoveredPayment?:Payment}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const line=window.TarotLine;
   const [overview,setOverview]=useState<Overview|null>(null);
@@ -618,7 +638,7 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   const [previewRetry,setPreviewRetry]=useState(0);
   const [options,setOptions]=useState<PaymentOptions|false|null>(null);
   const [method,setMethod]=useState<PaymentMethod>(line.defaultPaymentMethod);
-  const [payment,setPayment]=useState<Payment|null>(null);
+  const [payment,setPayment]=useState<Payment|null>(recoveredPayment||null);
   const [activity,setActivity]=useState<'opening'|'checking'|'working'|null>(null);
   const busy=activity!==null;
   const opening=activity==='opening';
@@ -640,9 +660,11 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
 
   useEffect(()=>{
     mounted.current=true;
-    void line.requestPayment().then(value=>{if(mounted.current)setOptions(value)}).catch(()=>{if(mounted.current)setOptions(false)});
+    if(!recoveredPayment){
+      void line.requestPayment().then(value=>{if(mounted.current)setOptions(value)}).catch(()=>{if(mounted.current)setOptions(false)});
+    }
     return()=>{mounted.current=false};
-  },[line]);
+  },[line,recoveredPayment]);
 
   useEffect(()=>{
     if(paid)return;
@@ -724,20 +746,22 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   },[checkoutStep,checking]);
 
   useEffect(()=>{
-    if(!key||payment?.state!=='paid_generating')return;
+    const pending=payment?.state==='pending';
+    if(!key||(!pending&&payment?.state!=='paid_generating'))return;
     let current=true;
-    let remaining=32;
+    let remaining=pending?60:32;
     let timer=0;
-    const schedule=()=>{timer=window.setTimeout(refresh,remaining>27?1000:2000)};
+    const schedule=()=>{timer=window.setTimeout(refresh,pending?5000:remaining>27?1000:2000)};
     const refresh=async()=>{
       if(document.hidden||operation.current){schedule();return}
+      const action=paymentAction.current;
       try{
         const result=await line.requestPayment('/status',{request_key:key,report_id:report.id});
         if(!current)return;
-        setPayment(previous=>previous?.state==='paid'?previous:result);
-        if(result.state==='paid_generating'&&--remaining>0)schedule();
+        if(action===paymentAction.current)setPayment(previous=>previous?.state==='paid'?previous:result);
+        if(--remaining>0)schedule();
       }catch{
-        if(current)setError(true);
+        if(current&&--remaining>0)schedule();
       }
     };
     schedule();
@@ -758,9 +782,8 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
         }};
         if(!onSave(next))throw new Error('Could not save the Tarot order reference');
         const payload=line.paymentPayload(next);
-        const prepared=await line.requestPayment('/prepare',payload,65000);
-        const preparedPaid=prepared.state==='paid'||prepared.state==='paid_generating'||prepared.state==='paid_report_failed';
-        const result=preparedPaid?prepared:await line.requestPayment('',{...payload,method},130000);
+        const chosenMethod=payment?.wallet_method||method;
+        const result=await line.requestPayment('',{...payload,method:chosenMethod},130000);
         if(!mounted.current)return;
         setPayment(result);
         if(result.redirect_url){
@@ -813,30 +836,35 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   }).format(amount/100)}`:'';
   const claimCode=paid?payment?.claim_code:line.receiptCode(report);
   const showCheckout=!(paid||pendingReport);
+  const canRetryWallet=payment?.wallet_state==='retry';
+  const lockedWallet=canRetryWallet?undefined:payment?.wallet_state;
+  const selectedMethod=lockedWallet?payment?.wallet_method:method;
   const delivery=<section className="line-receipt-panel" aria-labelledby="tarot-delivery-title">
     <h2 id="tarot-delivery-title">{paid?t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว'):pendingReport
       ?t('付款已确认','ยืนยันการชำระเงินแล้ว'):t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
     {paid&&<img className="line-receipt-qr" src={line.qrPath} loading="lazy" alt={t('LINE 好友二维码','คิวอาร์โค้ดสำหรับเพิ่มเพื่อนใน LINE')} />}
     {showCheckout&&<>
       {price&&<p className="tarot-payment-price">{price}</p>}
-      <fieldset className="tarot-payment-options" disabled={busy}>
+      <fieldset className="tarot-payment-options" disabled={busy||Boolean(lockedWallet)}>
         <legend>{t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>
         {(Object.keys(line.paymentMethods) as PaymentMethod[]).map(value=>{
           const option=line.paymentMethods[value];
           return <label className="tarot-payment-choice" key={value}>
-            <input type="radio" name="tarot-payment-method" value={value} checked={method===value} onChange={()=>setMethod(value)} />
+            <input type="radio" name="tarot-payment-method" value={value} checked={selectedMethod===value} onChange={()=>setMethod(value)} />
             <span className="tarot-payment-brand"><img src={option.icon} width="28" height="28" alt="" />{option.label}</span>
           </label>;
         })}
       </fieldset>
-      <button type="button" className="primary full tarot-payment-submit" disabled={busy||!canPay} onClick={()=>void checkout('create')}>
-        {t('前往付款','ไปชำระเงิน')}
-      </button>
+      {lockedWallet==='check_only'
+        ?<p role="status">{t('这笔订单已有付款尝试，请先查询付款结果。','คำสั่งซื้อนี้มีการเริ่มชำระเงินแล้ว โปรดตรวจสอบผลก่อน')}</p>
+        :<button type="button" className="primary full tarot-payment-submit" disabled={busy||!canPay} onClick={()=>void checkout('create')}>
+          {canRetryWallet?t('重新付款','ชำระเงินอีกครั้ง'):lockedWallet==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}
+        </button>}
     </>}
     {key&&!paid&&payment?.state!=='none'&&<button type="button" className="text-button" disabled={busy} onClick={()=>{
       if(payment?.state==='paid_report_failed')void checkout('retry');
       else if(payment?.state==='paid_generating')void checkout('status');
-      else setCheckoutStep('confirm');
+      else void checkout('verify');
     }}>
       {payment?.state==='paid_report_failed'?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('查询付款结果','ตรวจสอบการชำระเงิน')}
     </button>}
@@ -847,7 +875,9 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
     {showCheckout&&options&&!options.enabled&&<p role="status">{t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน')}</p>}
     {(options===false||error)&&!paid&&<p role="status">{t('暂时无法获取最新状态，请重试或联系 LINE 客服。','ตรวจสอบสถานะไม่ได้ในขณะนี้ ลองใหม่หรือติดต่อทีมงานทาง LINE')}</p>}
     {busy&&showCheckout&&<p role="status">{t('正在处理，请稍候…','กำลังดำเนินการ โปรดรอสักครู่…')}</p>}
-    {payment?.state==='pending'&&<p role="status">{t('还未确认到账。已付款的话，可以查询付款结果。','ยังไม่พบยอดชำระ หากชำระแล้ว ให้ตรวจสอบสถานะอีกครั้ง')}</p>}
+    {payment?.state==='pending'&&<p role="status">{canRetryWallet
+      ?t('上一笔付款已关闭，请选择钱包重新付款。','รายการชำระก่อนหน้าถูกปิดแล้ว เลือกช่องทางเพื่อชำระอีกครั้ง')
+      :t('已付款或原链接失效时，可以查询付款结果。','หากชำระแล้วหรือลิงก์เดิมใช้ไม่ได้ โปรดตรวจสอบสถานะการชำระเงิน')}</p>}
     {payment?.state==='paid_report_failed'&&<p role="status">{t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่')}</p>}
     {claimCode&&<p><strong>{claimCode}</strong></p>}
     {payment?.order_reference&&<p>{t('订单号','เลขที่คำสั่งซื้อ')} <strong>{payment.order_reference}</strong></p>}
@@ -1083,6 +1113,63 @@ function Chat({language,report,onSave}:{language:Language;report:Report;onSave:(
   </main>;
 }
 
+function WalletReturn({language,reportId,token}:{language:Language;reportId:string;token?:string}) {
+  const line=window.TarotLine;
+  const t=(zh:string,th:string)=>language==='th'?th:zh;
+  const [payment,setPayment]=useState<Payment>();
+  const [report,setReport]=useState<Report>();
+  const [polling,setPolling]=useState(Boolean(token));
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    if(!token)return;
+    let active=true,remaining=60,timer=0;
+    async function poll(retryReport=false){
+      try{
+        const value=await line.requestPayment(retryReport?'/status?retry_report=true':'/status',
+          {report_id:reportId,return_token:token!});
+        if(!active)return;
+        setPayment(value);
+        if(value.state==='paid'&&value.report&&value.reading){
+          const data=value.report;
+          setReport({id:reportId,question:data.question,topic:data.topic,spreadId:data.spread_id,cards:data.cards,
+            created:data.created_at*1000,unlocked:false,plan:[],messages:[]});
+        }
+        if((value.state==='pending'||value.state==='paid_generating')&&--remaining>0){
+          timer=window.setTimeout(poll,5000);
+          return;
+        }
+      }catch {
+        if(!active)return;
+        if(--remaining>0){timer=window.setTimeout(poll,5000);return}
+      }
+      setPolling(false);
+    }
+    void poll(retry>0);
+    return()=>{active=false;window.clearTimeout(timer)};
+  },[line,reportId,retry,token]);
+
+  if(report&&payment?.report&&payment.reading){
+    return <ReportView language={payment.report.language} report={report} recoveredPayment={payment}
+      onSave={value=>{setReport(value);return true}}/>;
+  }
+  const unavailable=!token||payment?.state==='none';
+  const confirmed=payment?.state==='paid_generating'||payment?.state==='paid_report_failed';
+  const message=unavailable?t('请在原浏览器打开报告，或联系 LINE 客服。','เปิดคำอ่านในเบราว์เซอร์เดิม หรือติดต่อทีมงานทาง LINE')
+    :confirmed?t('已确认到账，正在准备完整报告。','ยืนยันยอดแล้ว กำลังเตรียมคำอ่านฉบับเต็ม')
+    :polling?t('正在核对付款结果…','กำลังตรวจสอบการชำระเงิน…')
+    :t('还没查到到账，请稍后再查。','ยังไม่พบยอดชำระ โปรดตรวจสอบอีกครั้ง');
+  return <main id="app" className="report-shell">
+    <section className="line-receipt-panel">
+      <h2>{t('找回塔罗报告','เปิดคำอ่านไพ่ของคุณ')}</h2>
+      <p role="status">{payment?.state==='paid_report_failed'?t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่'):message}</p>
+      {!polling&&!unavailable&&<button type="button" className="primary full" onClick={()=>{
+        setPolling(true);setRetry(value=>value+1);
+      }}>{confirmed?t('重试获取报告','ลองเปิดคำอ่านอีกครั้ง'):t('重新查询','ตรวจสอบอีกครั้ง')}</button>}
+      <a className="text-button" href={line.addFriendUrl}>{t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
+    </section>
+  </main>;
+}
+
 function ReadyApp() {
   const requested=new URLSearchParams(location.search).get('lang');
   const stored=useMemo(()=>{
@@ -1235,6 +1322,9 @@ function ReadyApp() {
   );
   const showHome=route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread'));
   const showDraw=route.view==='draw'&&Boolean(draft)&&!needsAnalysis;
+  useEffect(()=>{
+    document.body.dataset.view=showHome?'home':route.view;
+  },[route.view,showHome]);
   return <div className="relative min-h-screen">
     <a className="sr-only skip-link" href="#app">Skip</a>
     <Header language={language} consulting={Boolean(needsAnalysis)} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
@@ -1244,6 +1334,8 @@ function ReadyApp() {
       language={language} draft={draft} visitTotal={visitTotal} reflecting={route.view==='reflection'} onComplete={cards=>complete(draft,cards)}
       onReveal={reveal} onReflect={reflect}/>}
     {route.view==='report'&&report&&<ReportView key={report.id} language={language} report={report} onSave={save}/>}
+    {route.view==='report'&&!report&&paymentReturn&&route.id===paymentReturn.reportId&&<WalletReturn
+      language={language} reportId={paymentReturn.reportId} token={paymentReturn.token}/>}
     {route.view==='chat'&&report&&<Chat key={report.id} language={language} report={report} onSave={save}/>}
     {route.view==='guide'&&<Guide language={language} onPrivacy={()=>privacy.current?.showModal()}/>}
     <Archive language={language} reports={reports} dialog={archive} onClose={()=>{if(location.hash==='#archive')location.hash='#home'}}/>

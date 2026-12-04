@@ -1,7 +1,10 @@
 """Save Tarot reports for checkout and customer support."""
 
+from contextlib import asynccontextmanager
+import hmac
 import json
 import secrets
+from time import time
 from typing import Literal
 from urllib.parse import urlencode
 
@@ -9,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
-from .life_card_payments import sunlands_device_type
+from .life_card_payments import TAROT_RECONCILIATION_WINDOW, sunlands_device_type
 from .schemas import Input
 from .tarot_readings import TarotRequest
 
@@ -21,6 +24,11 @@ CLAIM_CODE_FORMAT = r"T(?:[1-9][0-9]{4}|-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,
 class TarotReportKey(Input):
     request_key: str = Field(pattern=r"^[a-f0-9]{32}$")
     report_id: str = Field(max_length=48, pattern=r"^MIRA-[A-Z0-9-]+$")
+
+
+class TarotPaymentReturn(Input):
+    report_id: str = Field(max_length=48, pattern=r"^MIRA-[A-Z0-9-]+$")
+    return_token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class TarotReceiptInput(TarotRequest, TarotReportKey):
@@ -41,9 +49,22 @@ class TarotReceiptAction(Input):
 
 
 def tarot_receipt_router(readings, payments):
-    router = APIRouter(tags=["Tarot"])
     settings = readings.settings
     store = readings.store
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if not settings.tarot_checkout_enabled:
+            yield
+            return
+        async with payments.sunlands_gateway() as gateway:
+            yield {"tarot_sunlands_gateway": gateway}
+
+    router = APIRouter(tags=["Tarot"], lifespan=lifespan)
+
+    def payment_return_token(report_id, request_hash):
+        message = f"tarot-payment-return:{report_id}:{request_hash}".encode()
+        return hmac.digest(settings.sunlands_app_secret.encode(), message, "sha256").hex()
 
     def same_origin(request):
         page_origin = f"{request.url.scheme}://{request.url.netloc}"
@@ -122,31 +143,43 @@ def tarot_receipt_router(readings, payments):
         return_page = payments.tarot_return_pages.get(origin)
         if not return_page:
             raise HTTPException(409, "life_checkout_return_unavailable")
-        query = urlencode({"id": body.report_id, "lang": body.language, "payment_return": "1"})
         request_hash = store.hash(body.request_key)
+        query = urlencode({"id": body.report_id, "lang": body.language, "payment_return": "1"})
+        return_token = payment_return_token(body.report_id, request_hash)
         receipt = receipt_for(body, request_hash, checkout=True)
         order = payments.order_for(None, tarot_receipt_hash=request_hash)
         if order and order["provider_order"] is not None:
             return paid_result(receipt, order, request_hash, retry=method is not None)
+        wallet = payments.tarot_wallet_status(order)
+        if method is None and wallet:
+            return {"state": "pending", "amount": order["amount"], "order_reference": order["reference"], **wallet}
         if receipt["paid_reading"] is None and not readings.enabled:
             raise HTTPException(503, "tarot_checkout_reading_unavailable")
         network = "network:" + store.hash(request.client.host if request.client else "unknown")
         language = "th-TH" if body.language == "th" else "zh-CN"
         device_type = sunlands_device_type(request.headers)
-        async with payments.sunlands_gateway() as gateway:
-            order = await payments.create_sunlands(None, network, return_url=f"{return_page}?{query}",
-                                                    tarot_receipt_hash=request_hash, gateway=gateway,
-                                                    prepare_only=method is None)
-            result = {"amount": order["amount"], "order_reference": order["reference"]}
-            if method is None:
-                await payments.prepare_tarot_checkout(order, language, device_type, gateway=gateway)
-                return {**result, "state": "prepared"}
-            if receipt["paid_reading"] is None:
-                readings.queue_checkout(request_hash)
+        gateway = getattr(request.state, "tarot_sunlands_gateway", None)
+        # The browser fragment keeps the recovery credential out of HTTP requests and access logs.
+        order = await payments.create_sunlands(None, network, return_url=f"{return_page}?{query}#payment-return={return_token}",
+                                                tarot_receipt_hash=request_hash, gateway=gateway, prepare_only=method is None)
+        result = {"amount": order["amount"], "order_reference": order["reference"]}
+        if method is None:
+            await payments.prepare_tarot_checkout(order, language, device_type, gateway=gateway)
+            return {**result, "state": "prepared"}
+        if receipt["paid_reading"] is None:
+            readings.queue_checkout(request_hash)
+        try:
             launch = await payments.start_sunlands_payment(
                 None, method, language, tarot_receipt_hash=request_hash, device_type=device_type, gateway=gateway,
             )
-        return {**result, "state": "pending", "redirect_url": launch["redirect_url"]}
+        except HTTPException as error:
+            if error.detail not in {"life_checkout_start_failed", "life_checkout_channel_link_missing"}:
+                raise
+            launch = {"redirect_url": None}
+        current = payments.order_for(None, tarot_receipt_hash=request_hash)
+        if current["provider_order"] is not None:
+            return paid_result(receipt, current, request_hash)
+        return {**result, "state": "pending", **payments.tarot_wallet_status(current), "redirect_url": launch["redirect_url"]}
 
     @router.post(f"{PAYMENT_PATH}/prepare")
     async def prepare_payment(body: TarotReceiptInput, request: Request):
@@ -158,8 +191,28 @@ def tarot_receipt_router(readings, payments):
         return await checkout(receipt, request, method=body.method)
 
     @router.post(f"{PAYMENT_PATH}/status")
-    async def payment_status(body: TarotReportKey, request: Request, check: bool = False, retry_report: bool = False):
+    async def payment_status(body: TarotReportKey | TarotPaymentReturn, request: Request,
+                             check: bool = False, retry_report: bool = False):
         same_origin(request)
+        if isinstance(body, TarotPaymentReturn):
+            with store.connect() as db:
+                receipt = db.execute("""
+                    SELECT request_hash, claim_code, paid_reading, question, topic, spread_id, language, cards
+                    FROM tarot_receipts WHERE report_id=%s AND checkout_requested
+                """, (body.report_id,)).fetchone()
+            if not receipt or not hmac.compare_digest(
+                    body.return_token, payment_return_token(body.report_id, receipt["request_hash"])):
+                return {"state": "none"}
+            order = payments.order_for(None, tarot_receipt_hash=receipt["request_hash"])
+            if not order or json.loads(order["sunlands_order"]).get("createdAt", 0) < time() - TAROT_RECONCILIATION_WINDOW:
+                return {"state": "none"}
+            if not payments.verified_sunlands_order(order):
+                return {"state": "pending"}
+            result = paid_result(receipt, order, receipt["request_hash"], retry=retry_report)
+            if result["state"] == "paid":
+                result["report"] = {name: receipt[name] for name in ("question", "topic", "spread_id", "language", "cards")}
+                result["report"]["created_at"] = json.loads(order["sunlands_order"])["createdAt"]
+            return result
         request_hash = store.hash(body.request_key)
         with store.connect() as db:
             receipt = db.execute("SELECT claim_code, paid_reading FROM tarot_receipts WHERE request_hash=%s AND report_id=%s",
@@ -167,10 +220,14 @@ def tarot_receipt_router(readings, payments):
         order = payments.order_for(None, tarot_receipt_hash=request_hash) if receipt else None
         if not order:
             return {"state": "none"}
-        if order["provider_order"] is not None or (check and await payments.confirm_sunlands(order)):
+        if check and order["provider_order"] is None:
+            await payments.confirm_sunlands(order)
+            order = payments.order_for(None, tarot_receipt_hash=request_hash)
+        if order["provider_order"] is not None:
             return paid_result(receipt, order, request_hash, retry=retry_report)
         details = json.loads(order["sunlands_order"])
         state = "prepared" if details.get("state") == "CREATED" and details.get("tarotPreparationOnly") else "pending"
-        return {"state": state, "amount": order["amount"], "order_reference": order["reference"]}
+        return {"state": state, "amount": order["amount"], "order_reference": order["reference"],
+                **payments.tarot_wallet_status(order)}
 
     return router
