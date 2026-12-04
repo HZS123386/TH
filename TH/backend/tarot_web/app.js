@@ -29,7 +29,10 @@ let questionAnalysisRequest=null;
 let reflectionRequest=null;
 const drawDraftSaves=new WeakMap();
 const paymentJobs=new WeakSet();
-const selectedPaymentMethod=report=>paymentStates.get(report)?.method??defaultPaymentMethod;
+const selectedPaymentMethod=report=>{
+ const state=paymentStates.get(report);
+ return state?.wallet_state&&state.wallet_state!=='retry'?state.wallet_method:state?.method??defaultPaymentMethod;
+};
 let checkoutOptions=null, loadingCheckout=false;
 const fullReportTestRequested=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)&&
  new URLSearchParams(location.search).get('full_report_test')==='1';
@@ -509,6 +512,8 @@ function reportDelivery(r){
  const price=amount?`฿${new Intl.NumberFormat(lang==='th'?'th-TH':'zh-CN',{
   minimumFractionDigits:amount%100?2:0,maximumFractionDigits:2,
  }).format(amount/100)}`:'';
+ const retryWallet=state.wallet_state==='retry';
+ const lockedWallet=state.wallet_state&&!retryWallet;
  let status='';
  if(busy)status=state.action==='create'
   ?t('正在打开付款页面…','กำลังเปิดหน้าชำระเงิน…')
@@ -519,7 +524,9 @@ function reportDelivery(r){
  else if(['life_checkout_method_unavailable','life_checkout_channel_link_missing'].includes(state.error)){
   status=t('此支付方式暂不可用，请尝试另一种。','ช่องทางนี้ยังใช้ไม่ได้ ลองเลือกอีกช่องทาง');
  }else if(state.error)status=t('暂时无法完成操作，请重试或联系 LINE 客服。','ยังทำรายการไม่ได้ ลองอีกครั้งหรือติดต่อทีมงานทาง LINE');
- else if(state.state==='pending')status=t('还未确认到账。已付款的话，可以查询付款结果。','ยังไม่พบยอดชำระ หากชำระแล้ว ให้ตรวจสอบสถานะอีกครั้ง');
+ else if(state.wallet_state==='check_only')status=t('这笔订单已有付款尝试，请先查询付款结果。','คำสั่งซื้อนี้มีการเริ่มชำระเงินแล้ว โปรดตรวจสอบผลก่อน');
+ else if(retryWallet)status=t('上一笔付款已关闭，请选择钱包重新付款。','รายการชำระก่อนหน้าถูกปิดแล้ว เลือกช่องทางเพื่อชำระอีกครั้ง');
+ else if(state.state==='pending')status=t('已付款或原链接失效时，可以查询付款结果。','หากชำระแล้วหรือลิงก์เดิมใช้ไม่ได้ โปรดตรวจสอบสถานะการชำระเงิน');
  else if(checkoutOptions===null)status=t('正在加载支付选项…','กำลังโหลดตัวเลือกการชำระเงิน…');
  else if(checkoutOptions===false)status=t('暂时无法加载支付选项。','ยังโหลดตัวเลือกการชำระเงินไม่ได้');
  else if(checkoutOptions.reason==='return_origin_mismatch')status=t('此预览地址可查看支付框。请从支持付款的地址打开报告。','ที่อยู่นี้ใช้ดูตัวอย่าง โปรดเปิดคำอ่านจากที่อยู่ที่รองรับการชำระเงิน');
@@ -536,10 +543,10 @@ function reportDelivery(r){
  <section class="line-receipt-panel">
   <h2 id="tarot-payment-title">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
    ${price?`<p class="tarot-payment-price">${esc(price)}</p>`:''}
-   <fieldset class="tarot-payment-options" ${busy?'disabled':''}>
+   <fieldset class="tarot-payment-options" ${busy||lockedWallet?'disabled':''}>
     <legend>${t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>${choices}
    </fieldset>
-   <button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${t('前往付款','ไปชำระเงิน')}</button>
+   ${state.wallet_state==='check_only'?'':`<button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${retryWallet?t('重新付款','ชำระเงินอีกครั้ง'):state.wallet_state==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}</button>`}
    ${r.checkoutStarted&&state.state!=='none'?`<button type="button" class="text-button" data-action="check-payment" ${busy?'disabled':''}>${t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>`:''}
    ${checkoutOptions===false?`<button type="button" class="text-button" data-action="retry-checkout-options">${t('重新加载','โหลดอีกครั้ง')}</button>`:''}
    <p class="line-receipt-note" role="status">${status}</p>
@@ -604,7 +611,8 @@ function savePaymentReport(r){
 
 async function createPayment(r){
  const method=selectedPaymentMethod(r);
- if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||paidWithoutReading(paymentStates.get(r)?.state)||!checkoutOptions?.enabled)return;
+ if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||
+    paidWithoutReading(paymentStates.get(r)?.state)||paymentStates.get(r)?.wallet_state==='check_only'||!checkoutOptions?.enabled)return;
  const payload=savePaymentReport(r);
  if(!payload){
   toast(t('浏览器无法保存报告，暂时不能付款。','เบราว์เซอร์บันทึกคำอ่านไม่ได้ จึงยังชำระเงินไม่ได้'));
@@ -621,7 +629,8 @@ async function createPayment(r){
  let redirected=false;
  try{
   const prepared=await requestPayment('/prepare',payload,65000).catch(()=>null);
-  const result=prepared?.state==='paid'||paidWithoutReading(prepared?.state)
+  const checkFirst=prepared?.wallet_state==='check_only'||(prepared?.wallet_method&&prepared.wallet_method!==method);
+  const result=prepared?.state==='paid'||paidWithoutReading(prepared?.state)||checkFirst
    ?prepared:await requestPayment('',{...payload,method},130000);
   applyPaymentResult(r,result);
   if(currentView==='report'&&activeReport===r){
@@ -630,7 +639,7 @@ async function createPayment(r){
     location.assign(result.redirect_url);
     redirected=true;
    }
-   else shouldCheck=result.state==='pending'||result.state==='paid_generating';
+   else shouldCheck=(result.state==='pending'&&!result.wallet_state)||result.state==='paid_generating';
   }
  }catch(error){
   const status=await requestPayment('/status',paymentReportKey(r)).catch(()=>null);
@@ -1304,7 +1313,7 @@ else if(a==='reveal')reveal();else if(a==='copy-line-message'&&activeReport)copy
 else if(a==='open-payment-picker')openPaymentPicker();
 else if(a==='close-payment-picker')b.closest('dialog')?.close();
 else if(a==='create-payment'&&currentView==='report')void createPayment(activeReport);
-else if(a==='check-payment'&&currentView==='report')choosePaymentStatus(activeReport);
+else if(a==='check-payment'&&currentView==='report')void checkPayment(activeReport);
 else if(a==='confirm-paid'&&currentView==='report'){
  closeModal();
  openPaymentPicker();
