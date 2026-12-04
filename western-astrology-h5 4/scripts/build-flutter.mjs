@@ -130,7 +130,7 @@ export async function buildLanding({release=false,noPub=false}={}){
     await writeFile(path.join(generated,page),index);
   }
   for(const file of ['flutter_bootstrap.js','birth-form.js','birth-form.css'])await rm(path.join(generated,file),{force:true});
-  for(const file of ['h5-shell.js','h5-shell.css','browser.js','runtime/report-pdf.js','fonts/pdf/NotoSansThai-Regular.ttf','fonts/pdf/NotoSansSC-Regular.ttf','fonts/pdf/NotoSansMyanmar-Regular.ttf','fonts/pdf/NotoSansKhmer-Regular.ttf','fonts/pdf/NotoSansLao-Regular.ttf','media/report-loading-web.mp4','media/report-loading-inline.mp4'])await stat(path.join(generated,file));
+  for(const file of ['h5-shell.js','h5-shell.css','browser.js','runtime/report-pdf.js','fonts/pdf/NotoSansThai-Regular.ttf','fonts/pdf/NotoSansSC-Regular.ttf','fonts/pdf/NotoSansSC-Bold.ttf','fonts/pdf/NotoSansThai-Bold.ttf','fonts/pdf/NotoSansMyanmar-Regular.ttf','fonts/pdf/NotoSansKhmer-Regular.ttf','fonts/pdf/NotoSansLao-Regular.ttf','media/report-loading-web.mp4','media/report-loading-inline.mp4'])await stat(path.join(generated,file));
   const compressible=new Set(['.html','.js','.mjs','.css','.json','.svg','.wasm','.ttf','.otf']);
   for(const relative of await readdir(generated,{recursive:true})){
     if(!compressible.has(path.extname(relative)))continue;

@@ -19,7 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
-from . import deepseek_natal, gemini_natal, marriage_report, pyephem_natal, swiss_natal, thai
+from . import deepseek_natal, gemini_natal, marriage_report, pyephem_natal, relationship_book, swiss_natal, thai
 from .astrology import (
     CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, NATAL_REPORT_COPY, NATAL_REPORT_FORMAT, NATAL_REPORT_KEYS,
     NATAL_REPORT_VERSION, NATAL_TEXT_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION,
@@ -422,6 +422,8 @@ class LifeReports:
         if use_pyephem and (body.focus == "relationship" or not body.focus and body.report_kind == "marriage"):
             version = deepseek_natal.RELATIONSHIP_VERSION
         identity = [version, snapshot]
+        if version == deepseek_natal.RELATIONSHIP_VERSION:
+            identity.append(relationship_book.EDITION)
         if use_gemini or use_pyephem:
             reference_date = datetime.now(timezone.utc).date().isoformat()
             model = self.settings.h5_gemini_model
@@ -822,6 +824,11 @@ class LifeReports:
                 self.update(row["id"], expected_lease=lease, preview_state="limited", lease="", lease_until=0)
                 return
             free, full = await self.deepseek_reading(chart, body)
+            if chart.get("version") == deepseek_natal.RELATIONSHIP_VERSION:
+                # This writer refines the free reading. The longer book is written only on full admission.
+                self.update(row["id"], expected_lease=lease, preview=encoded({"source": "deepseek", "sections": free}),
+                            preview_state="ready", lease="", lease_until=0)
+                return
             self.update(row["id"], expected_lease=lease, preview=encoded({"source": "deepseek", "sections": free}),
                         chapters=encoded({"natal": full}), preview_state="ready", lease="", lease_until=0)
             return
@@ -1093,7 +1100,12 @@ class LifeReports:
                 title, guide = copy["reportTitle"], copy["sections"]
                 titles = [titles[0], *(guide[key]["title"] for key in chapter_keys[1:])]
                 questions = [[], *(guide[key]["questions"] for key in chapter_keys[1:])]
-            ready = full_state == "ready" and "natal" in records
+            ready = full_state == "ready" and ("natal" in records or "relationship_book" in records)
+            if ready and (book := records.get("relationship_book")):
+                title = book["title"]
+                chapter_keys = [item["key"] for item in book["sections"]]
+                titles = [item["title"] for item in book["sections"]]
+                questions = [[q["question"] for q in item["items"]] for item in book["sections"]]
             completed = len(chapter_keys) if ready else 0
             sections = [{"key": key, "percent": 100 if ready else 0} for key in chapter_keys]
         elif is_marriage:
@@ -1180,8 +1192,14 @@ class LifeReports:
                                       else preview_state, "position": position}
         if is_natal:
             free_sections = preview["sections"] if preview else None
-            full_sections = records["natal"] if ready else None
+            full_sections = records.get("natal") if ready else None
             natal = {}
+            if ready and (book := records.get("relationship_book")):
+                natal["book"] = book
+                full_sections = [{"key": s["key"], "title": s["title"],
+                                  "paragraphs": [line for q in s["items"] for line in
+                                                 (q["question"], q["text"], " / ".join(q["evidence"]))]}
+                                 for s in book["sections"]]
             if chart["provider"] == "pyephem":
                 if chart.get("version") != deepseek_natal.RELATIONSHIP_VERSION and (free_sections or full_sections):
                     fields = deepseek_natal.opening_fields(LifeProfile.model_validate(body["profile"]), chart)
@@ -1213,6 +1231,8 @@ class LifeReports:
                 free_sections = rendered[:2]
                 full_sections = rendered if ready else None
             result["natal"] = {**natal, "preview": free_sections, "full": full_sections}
+            if "book" in natal:
+                result["method"].update(writer=book["writer"], model=book["model"])
             return result
         if is_marriage:
             result["marriage"] = {
@@ -1452,6 +1472,32 @@ class LifeReports:
         self.update(report_id, expected_lease=lease, full_state=state, lease="",
                     lease_until=time.time() + 2 if state == "pending" else 0)
 
+    async def complete_relationship_book(self, row, chart, body, owner, network, lease):
+        records = json.loads(row["chapters"])
+        # Earlier previews could already have a complete natal reading waiting for its first unlock.
+        if records.get("relationship_book") or records.get("natal"):
+            self.update(row["id"], expected_lease=lease, full_state="ready", lease="", lease_until=0)
+            return
+        if not self.deepseek.enabled or not chart.get("model"):
+            self.finish_full_attempt(row["id"], lease, "unconfigured")
+            return
+        if not self.deepseek.reserve_run(owner, network):
+            self.finish_full_attempt(row["id"], lease, "limited")
+            return
+        async with self.calculation_slots:
+            sky, facts = await asyncio.to_thread(relationship_book.material, chart, body.profile)
+        language = body.profile.language
+        pages = records.get("book_draft", {})
+        for groups in relationship_book.GROUPS:
+            bundle = relationship_book.batch(groups, facts, language)
+            if all(key in pages for key in bundle["rows"]):
+                continue
+            pages.update(await self.deepseek.reading(bundle, chart["model"]))
+            self.update(row["id"], expected_lease=lease, chapters=encoded({"book_draft": pages}))
+        book = relationship_book.assemble(sky, pages, language, chart["model"])
+        self.update(row["id"], expected_lease=lease, chapters=encoded({"relationship_book": book}),
+                    full_state="ready", lease="", lease_until=0)
+
     async def complete(self, report_id, owner, network, lease):
         usage_token = report_usage_context.set((report_id, "full"))
         heartbeat = asyncio.create_task(self.keep_lease(report_id, lease))
@@ -1465,6 +1511,9 @@ class LifeReports:
                             full_state="ready", lease="", lease_until=0)
                 return
             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
+            if chart.get("version") == deepseek_natal.RELATIONSHIP_VERSION:
+                await self.complete_relationship_book(row, chart, body, owner, network, lease)
+                return
             if chart.get("provider") in ("swiss", "pyephem"):
                 if not json.loads(row["chapters"]).get("natal"):
                     if preview_record.get("source") not in LOCAL_NATAL_SOURCES:

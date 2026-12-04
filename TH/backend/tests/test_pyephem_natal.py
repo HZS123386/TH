@@ -10,7 +10,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import deepseek_natal, pyephem_natal
+from backend.app import deepseek_natal, pyephem_natal, relationship_book
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_reports import LifeInput, LifeProfile
@@ -337,7 +337,29 @@ def test_retry_repairs_the_same_story_with_deepseek(postgres_url, monkeypatch, f
         assert report["natal"]["full"] is None and report["chart"]["houses"] == []
 
 
-def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
+def book_reply(bundle):
+    rows = {}
+    if bundle["needs_title"]:
+        rows["title"] = "你把关心放进行动，也珍惜一句回应"
+    for key, question in bundle["rows"].items():
+        rows[key] = {"question": question, "text": question + "想起上次约好出门又临时改期时，你可以把让你介意的那句话写下来。给对方留出机会，听听那次安排对他意味着什么。",
+                     "refs": bundle["evidence_by_question"][key][:2]}
+    return rows
+
+
+def test_book_evidence_is_specific_to_the_question_and_unknown_time():
+    facts = {"venus": "金星", "mars": "火星", "mercury": "水星", "unknown_time": "出生时间待确认"}
+    bundle = relationship_book.batch(("love",), facts, "zh")
+    assert bundle["evidence_by_question"]["love2"] == ["unknown_time"]
+    rows = book_reply(bundle)
+    assert relationship_book.validate(json_module.dumps(rows), bundle)["love1"]["evidence"] == ["金星", "火星"]
+    rows["love1"]["refs"] = ["mercury"]
+    with pytest.raises(relationship_book.InvalidBaziReport, match="book_evidence"):
+        relationship_book.validate(json_module.dumps(rows), bundle)
+
+
+@pytest.mark.parametrize("saved_legacy_full", [False, True], ids=["new-book", "saved-before-first-unlock"])
+def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch, saved_legacy_full):
     requests = []
 
     @asynccontextmanager
@@ -347,6 +369,10 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
         assert json["response_format"] == {"type": "json_object"}
         data = json_module.loads(json["messages"][1]["content"])
         requests.append(data)
+        if data.get("stage") == "relationship_book":
+            assert "opening" not in data["rows"] and "lead" not in data["rows"]
+            yield httpx.Response(200, json={"choices":[{"finish_reason":"stop","message":{"content":json_module.dumps(book_reply(data))}}]})
+            return
         prompt = json["messages"][0]["content"]
         assert "80–100 characters" in prompt and "exactly ONE doable action" in prompt
         assert "沧州" not in prompt and "1993" not in prompt
@@ -367,13 +393,21 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
         report = response.json()
         assert report["preview_state"] == "ready" and report["natal"]["source"] == "deepseek"
         assert report["method"]["name"] == "PyEphem" and report["method"]["house_engine"] == "Swiss Ephemeris"
-        assert report["natal"]["full"] is None and "年龄带来的距离" not in response.text
+        assert report["natal"]["full"] is None and "book" not in report["natal"] and "年龄带来的距离" not in response.text
         free = report["natal"]["preview"]
         intro, = free[0]["paragraphs"]
         assert all(intro.count(part) == 1 for part in ("1993年12月28日", "06:04", "沧州"))
         assert 80 <= len("".join(intro.split())) <= 100 and "（" in intro
         assert [row["title"] for row in report["catalog"]][1:] == [row["title"] for row in requests[0]["section_guide"].values()]
         path = "/api/life-reports/" + report["id"]
+        if saved_legacy_full:
+            with psycopg.connect(postgres_url) as db:
+                stored_chart, = db.execute("SELECT chart FROM life_reports WHERE id=%s", (report["id"],)).fetchone()
+                legacy = deepseek_natal.bundle_for(json_module.loads(stored_chart), LifeProfile(**PROFILE), "relationship")
+                _, saved_sections = deepseek_natal.editions(json_module.dumps(relationship_story(legacy)), legacy)
+                db.execute("UPDATE life_reports SET chapters=%s WHERE id=%s",
+                           (json_module.dumps({"natal": saved_sections}), report["id"]))
+            assert client.get(path, headers=OWNER).json()["natal"]["full"] is None
         assert client.get(path, headers={"X-Report-Key": "different-synthetic-report-owner"}).status_code == 404
         assert client.post("/api/life-reports", headers=OWNER, json=body).json()["id"] == report["id"]
         assert client.post(path + "/unlock", headers=OWNER).status_code == 402
@@ -385,10 +419,21 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
             if result["full_state"] == "ready":
                 break
             time.sleep(.03)
-        assert result["full_state"] == "ready" and len(requests) == 1
+        assert result["full_state"] == "ready"
+        if saved_legacy_full:
+            assert len(requests) == 1
+            assert result["natal"]["full"] == saved_sections and "book" not in result["natal"]
+            return
+        assert len(requests) == 1 + len(relationship_book.GROUPS)
         full = result["natal"]["full"]
-        assert [s["key"] for s in full] == list(deepseek_natal.KEYS) and full[0] == free[0]
-        assert full[2]["paragraphs"][0].startswith(free[2]["paragraphs"][0]) and "年龄带来的距离" in full[2]["paragraphs"][0]
+        book = result["natal"]["book"]
+        assert [s["key"] for s in full] == list(relationship_book.QUESTIONS)
+        assert [len(s["items"]) for s in book["sections"]] == [6,3,3,3,3,3,3,3]
+        assert book["title"] == result["title"] and book["sky"]["known"]
+        assert all(q["evidence"] for s in book["sections"] for q in s["items"])
+        assert all(len(w["samples"]) == 15 for w in book["sky"]["windows"])
+        assert client.get(path, headers=OWNER).json()["natal"]["book"] == book
+        assert result["natal"]["preview"] == free and "写给你" not in str(book)
 
 
 def test_failed_preview_can_be_retried_by_owner_without_duplicate_generation(postgres_url, monkeypatch):
@@ -495,6 +540,8 @@ def test_local_reading_survives_early_unlock_and_finishes_with_deepseek(postgres
 
     async def reading(self, bundle, model):
         calls.append(model)
+        if bundle.get("stage") == "relationship_book":
+            return relationship_book.validate(json_module.dumps(book_reply(bundle)), bundle)
         if len(calls) == 1:
             entered.set()
             assert await asyncio.to_thread(release.wait, 10)
@@ -524,5 +571,5 @@ def test_local_reading_survives_early_unlock_and_finishes_with_deepseek(postgres
                 break
             time.sleep(.03)
         assert report["claim_code"] == first["claim_code"] and report["full_state"] == "ready"
-        assert report["natal"]["source"] == "deepseek" and len(report["natal"]["full"]) == len(deepseek_natal.KEYS)
-        assert calls == ["deepseek-flash"] * (2 if fail_first else 1)
+        assert report["natal"]["book"]["writer"] == "DeepSeek" and len(report["natal"]["full"]) == len(relationship_book.QUESTIONS)
+        assert calls == ["deepseek-flash"] * (1 + len(relationship_book.GROUPS))

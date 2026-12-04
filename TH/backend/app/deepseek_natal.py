@@ -12,6 +12,7 @@ from .gemini_natal import END, LOCAL_OPENING, chart_terms, contract as chart_con
 from .astrology import ASPECTS, NATAL_READING, PLANETS, RoxyAstrology, SIGN_LABELS, SIGNS
 from .bazi_reports import BaziReports, InvalidBaziReport, language_matches
 from .report_languages import LANGUAGE_NAMES
+from . import relationship_book
 
 KEYS = ("opening", "personality", "tension", "resources", "timing", "action")
 RELATIONSHIP_VERSION = "pyephem-deepseek-natal-2"
@@ -572,6 +573,8 @@ def reference_error(errors):
 
 
 def editions(raw, bundle):
+    if bundle.get("stage") == "relationship_book":
+        return relationship_book.validate(raw, bundle)
     try:
         draft = json.loads(raw)
     except (ValueError, TypeError):
@@ -634,6 +637,8 @@ class DeepSeekNatalWriter(BaziReports):
     read_timeout = 60
 
     def prompt(self, bundle):
+        if bundle.get("stage") == "relationship_book":
+            return relationship_book.PROMPT
         if "section_guide" in bundle:
             if bundle["language"] == "zh":
                 lead = character_count(chinese_birth(bundle["opening_values"]))

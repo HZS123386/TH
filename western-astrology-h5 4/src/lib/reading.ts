@@ -1,3 +1,5 @@
+import {fullRelationshipBook, escapeMarkup} from "./relationshipBook";
+import {bookStyles, relationshipBookMarkup} from "./relationshipBookHtml";
 import informationCopy from "../content/jy.json";
 import { natalPreviewOpening, readingSections, type LifeLabels, type LifePoint, type LifeReport, type LifeSummary } from "./lifeReport";
 import { previewParagraphs, reportContent, reportReference } from "./reportContent";
@@ -234,6 +236,8 @@ export async function api<T>(
 
 // Export only the server-returned preview until the complete version is ready.
 export function reportHtml(result: LifeReport, c: LifeLabels): string {
+  const book = fullRelationshipBook(result);
+  if (book) return '<!doctype html><html lang="'+escapeMarkup(result.input.profile.language)+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+escapeMarkup(book.title)+'</title><style>'+bookStyles+'</style></head><body>'+relationshipBookMarkup(result,book)+'</body></html>';
   const language = result.input.profile.language;
   const personalCopy = result.format === "western-personal" ? (language === "zh" || language === "th" ? informationCopy.jy[language].personal : additionalLocales[language].jy.personal) : undefined;
   const relationshipMode = !!personalCopy && !!result.input.relationship;
