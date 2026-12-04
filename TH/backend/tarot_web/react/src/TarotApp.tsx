@@ -782,11 +782,8 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
         }};
         if(!onSave(next))throw new Error('Could not save the Tarot order reference');
         const payload=line.paymentPayload(next);
-        const prepared=await line.requestPayment('/prepare',payload,65000);
-        const preparedPaid=prepared.state==='paid'||prepared.state==='paid_generating'||prepared.state==='paid_report_failed';
         const chosenMethod=payment?.wallet_method||method;
-        const checkFirst=prepared.wallet_state==='check_only'||(prepared.wallet_method&&prepared.wallet_method!==chosenMethod);
-        const result=preparedPaid||checkFirst?prepared:await line.requestPayment('',{...payload,method:chosenMethod},130000);
+        const result=await line.requestPayment('',{...payload,method:chosenMethod},130000);
         if(!mounted.current)return;
         setPayment(result);
         if(result.redirect_url){

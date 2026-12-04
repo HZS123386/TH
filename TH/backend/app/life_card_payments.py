@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from email.utils import formatdate
 import hashlib
 import hmac
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from ipaddress import IPv4Address, IPv4Network
 import json
 import logging
@@ -204,7 +205,7 @@ class LifeCardPayments:
         self._sunlands_verify = True
         if self.order_only:
             try:
-                # Load trusted certificates once while keeping each HTTP client isolated.
+                # Load trusted certificates once for the gateway and cashier clients.
                 self._sunlands_verify = httpx.create_ssl_context()
             except (OSError, ValueError):
                 PAYMENT_LOG.warning("Could not preload Sunlands TLS configuration; using default verification")
@@ -225,7 +226,12 @@ class LifeCardPayments:
                     and len(nation + mobile) <= 15)
 
     def sunlands_gateway(self):
-        return httpx.AsyncClient(timeout=20, follow_redirects=False, verify=self._sunlands_verify)
+        # Discard gateway cookies before they can become shared client state.
+        cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
+        return httpx.AsyncClient(
+            timeout=20, follow_redirects=False, verify=self._sunlands_verify, cookies=cookies,
+            limits=httpx.Limits(max_connections=100, max_keepalive_connections=8, keepalive_expiry=30),
+        )
 
     async def _sunlands_post(self, path, body, content_type, *, language=None, gateway=None):
         if not self.order_only or path not in {
@@ -244,10 +250,7 @@ class LifeCardPayments:
         if language:
             headers["Accept-Language"] = language
         async with (nullcontext(gateway) if gateway is not None else self.sunlands_gateway()) as client:
-            # Reuse the connection while keeping each signed request independent of gateway cookies.
-            client.cookies.clear()
-            response = await client.post(self.settings.sunlands_base_url + path, content=body, headers=headers)
-        return response
+            return await client.post(self.settings.sunlands_base_url + path, content=body, headers=headers)
 
     def _sunlands_diagnostic(self, value, response=None, *, mobile=""):
         if not isinstance(value, (str, int, float, bool, Decimal, type(None))):

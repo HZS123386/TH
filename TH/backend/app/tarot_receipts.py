@@ -1,5 +1,6 @@
 """Save Tarot reports for checkout and customer support."""
 
+from contextlib import asynccontextmanager
 import hmac
 import json
 import secrets
@@ -48,9 +49,18 @@ class TarotReceiptAction(Input):
 
 
 def tarot_receipt_router(readings, payments):
-    router = APIRouter(tags=["Tarot"])
     settings = readings.settings
     store = readings.store
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        if not settings.tarot_checkout_enabled:
+            yield
+            return
+        async with payments.sunlands_gateway() as gateway:
+            yield {"tarot_sunlands_gateway": gateway}
+
+    router = APIRouter(tags=["Tarot"], lifespan=lifespan)
 
     def payment_return_token(report_id, request_hash):
         message = f"tarot-payment-return:{report_id}:{request_hash}".encode()
@@ -148,25 +158,24 @@ def tarot_receipt_router(readings, payments):
         network = "network:" + store.hash(request.client.host if request.client else "unknown")
         language = "th-TH" if body.language == "th" else "zh-CN"
         device_type = sunlands_device_type(request.headers)
-        async with payments.sunlands_gateway() as gateway:
-            # The browser fragment keeps the recovery credential out of HTTP requests and access logs.
-            order = await payments.create_sunlands(None, network, return_url=f"{return_page}?{query}#payment-return={return_token}",
-                                                    tarot_receipt_hash=request_hash, gateway=gateway,
-                                                    prepare_only=method is None)
-            result = {"amount": order["amount"], "order_reference": order["reference"]}
-            if method is None:
-                await payments.prepare_tarot_checkout(order, language, device_type, gateway=gateway)
-                return {**result, "state": "prepared"}
-            if receipt["paid_reading"] is None:
-                readings.queue_checkout(request_hash)
-            try:
-                launch = await payments.start_sunlands_payment(
-                    None, method, language, tarot_receipt_hash=request_hash, device_type=device_type, gateway=gateway,
-                )
-            except HTTPException as error:
-                if error.detail not in {"life_checkout_start_failed", "life_checkout_channel_link_missing"}:
-                    raise
-                launch = {"redirect_url": None}
+        gateway = getattr(request.state, "tarot_sunlands_gateway", None)
+        # The browser fragment keeps the recovery credential out of HTTP requests and access logs.
+        order = await payments.create_sunlands(None, network, return_url=f"{return_page}?{query}#payment-return={return_token}",
+                                                tarot_receipt_hash=request_hash, gateway=gateway, prepare_only=method is None)
+        result = {"amount": order["amount"], "order_reference": order["reference"]}
+        if method is None:
+            await payments.prepare_tarot_checkout(order, language, device_type, gateway=gateway)
+            return {**result, "state": "prepared"}
+        if receipt["paid_reading"] is None:
+            readings.queue_checkout(request_hash)
+        try:
+            launch = await payments.start_sunlands_payment(
+                None, method, language, tarot_receipt_hash=request_hash, device_type=device_type, gateway=gateway,
+            )
+        except HTTPException as error:
+            if error.detail not in {"life_checkout_start_failed", "life_checkout_channel_link_missing"}:
+                raise
+            launch = {"redirect_url": None}
         current = payments.order_for(None, tarot_receipt_hash=request_hash)
         if current["provider_order"] is not None:
             return paid_result(receipt, current, request_hash)

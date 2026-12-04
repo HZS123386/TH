@@ -36,16 +36,16 @@ def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, mon
     assert http.post(path + "/start", headers=HEADERS, json={"method": "FM_PAYPAL"}).status_code == 404
 
 
-@pytest.mark.parametrize(("origin", "wallet_user_agent", "wallet_device", "first_wallet", "lost_response"), [
+@pytest.mark.parametrize(("origin", "wallet_user_agent", "wallet_device", "first_wallet", "lost_response", "prepare_first"), [
     pytest.param("https://tarot.example.test", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
-                 "iOS", "FM_ANTOM_TRUEMONEY", False, id="https-ios-truemoney"),
+                 "iOS", "FM_ANTOM_TRUEMONEY", False, False, id="https-ios-truemoney-direct"),
     pytest.param("http://192.168.50.37:61885", "Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36",
-                 "Android", "FM_ANTOM_LINEPAY", False, id="lan-android-linepay"),
+                 "Android", "FM_ANTOM_LINEPAY", False, True, id="lan-android-linepay"),
     pytest.param("https://tarot.example.test", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-                 "other", "FM_ANTOM_TRUEMONEY", True, id="lost-wallet-response"),
+                 "other", "FM_ANTOM_TRUEMONEY", True, True, id="lost-wallet-response"),
 ])
 def test_tarot_checkout_delivers_saved_reading_only_after_verification(
-    postgres_url, monkeypatch, sunlands_phone_response, origin, wallet_user_agent, wallet_device, first_wallet, lost_response,
+    postgres_url, monkeypatch, sunlands_phone_response, origin, wallet_user_agent, wallet_device, first_wallet, lost_response, prepare_first,
 ):
     lan_preview = origin.startswith("http:")
     primary_origin = "http://127.0.0.1:8000" if lan_preview else origin
@@ -186,29 +186,36 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             assert rejected["sunlands_order_number"] is None and wallet_launches == []
             assert [endpoint for endpoint, _ in signed_requests] == [SUNLANDS_CREATE_ORDER]
             signed_requests.clear()
-        preparation = http.post(path + "/prepare", json=form_data, headers=wallet_headers)
-        assert preparation.status_code == 200
-        reference = preparation.json()["order_reference"]
+        if prepare_first:
+            preparation = http.post(path + "/prepare", json=form_data, headers=wallet_headers)
+            assert preparation.status_code == 200
+            prepared_reference = preparation.json()["order_reference"]
+            prepared = {"state": "prepared", "amount": amount, "order_reference": prepared_reference}
+            assert preparation.json() == http.post(status, json=checkout_key).json() == prepared
+            assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == prepared
+            first_client = signed_requests[0][1]
+            assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
+            assert state["generation_attempts"] == 0 and wallet_launches == []
+            monkeypatch.setattr(payments, "tarot_amount", 3500)
+            assert http.get(path).json() == {"enabled": True, "amount": 3500}
+        started = http.post(path, json=first_checkout, headers=wallet_headers)
+        assert started.status_code == 200
+        reference = started.json()["order_reference"]
         assert len(reference) == 12 and reference.isdigit()
+        if prepare_first:
+            assert reference == prepared_reference
         if lost_response:
             assert reference == rejected["reference"]
-        prepared = {"state": "prepared", "amount": amount, "order_reference": reference}
-        assert preparation.json() == http.post(status, json=checkout_key).json() == prepared
-        assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == prepared
-        first_client = signed_requests[0][1]
-        assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
-        assert first_client.is_closed
-        assert state["generation_attempts"] == 0 and wallet_launches == []
-        monkeypatch.setattr(payments, "tarot_amount", 3500)
-        assert http.get(path).json() == {"enabled": True, "amount": 3500}
         order_info = {"amount": amount, "order_reference": reference}
         pending = {**order_info, "state": "pending", "wallet_method": first_wallet,
                    "wallet_state": "check_only" if lost_response else "resume"}
         redirect_url = None if lost_response else f"https://wallet.example.test/{first_wallet}"
-        assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": redirect_url}
-        assert [endpoint for endpoint, _ in signed_requests] == [
-            SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE,
+        assert started.json() == {**pending, "redirect_url": redirect_url}
+        first_client = signed_requests[0][1]
+        assert signed_requests == [
+            (SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client), (SUNLANDS_PAY_SINGLE, first_client),
         ]
+        assert not first_client.is_closed and not first_client.cookies
         assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == pending
         assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": redirect_url}
         assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": None}
@@ -281,6 +288,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         }
         assert state["generation_attempts"] == 1
 
+    assert first_client.is_closed
     # In the local preview, verify that a paid status request can resume the job before a recovery scan.
     if lan_preview:
         async def wait_without_scanning(self, stop):
@@ -319,6 +327,42 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert calls.count(SUNLANDS_CREATE_ORDER) == (2 if lost_response else 1)
         assert calls.count(SUNLANDS_QUERY_ORDER) == (7 if lost_response else 3)
         assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if lost_response else 1)
+
+
+def test_tarot_gateway_keeps_parallel_orders_and_cookies_separate(monkeypatch):
+    settings = Settings(sunlands_order_only=True, sunlands_app_secret="fixture-secret")
+    payments = LifeCardPayments(None, settings)
+    http_client = httpx.AsyncClient
+
+    async def run():
+        both_received = asyncio.Event()
+        signatures = {}
+
+        async def upstream(request):
+            assert "cookie" not in request.headers
+            order, = parse_qs(request.content.decode())["orderNumber"]
+            if order != "WARMUP":
+                signatures[order] = request.headers["proxy-authorization"]
+                if len(signatures) == 2:
+                    both_received.set()
+                await asyncio.wait_for(both_received.wait(), 2)
+            return httpx.Response(200, json={"orderNumber": order}, headers={"Set-Cookie": f"order={order}; Path=/"})
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: http_client(**kwargs, transport=httpx.MockTransport(upstream)))
+        async with payments.sunlands_gateway() as gateway:
+            async def send(order):
+                return await payments._sunlands_post(SUNLANDS_PAY_SINGLE, f"orderNumber={order}".encode(),
+                                                     "application/x-www-form-urlencoded", gateway=gateway)
+
+            await send("WARMUP")
+            assert not gateway.cookies
+            first, second = await asyncio.gather(send("FIRST"), send("SECOND"))
+            assert first.json() == {"orderNumber": "FIRST"}
+            assert second.json() == {"orderNumber": "SECOND"}
+            assert signatures["FIRST"] != signatures["SECOND"]
+            assert not gateway.cookies
+
+    asyncio.run(run())
 
 
 def sunlands_order_only(app, monkeypatch, handler):

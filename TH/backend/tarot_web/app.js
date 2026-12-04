@@ -628,10 +628,7 @@ async function createPayment(r){
  let shouldCheck=false;
  let redirected=false;
  try{
-  const prepared=await requestPayment('/prepare',payload,65000).catch(()=>null);
-  const checkFirst=prepared?.wallet_state==='check_only'||(prepared?.wallet_method&&prepared.wallet_method!==method);
-  const result=prepared?.state==='paid'||paidWithoutReading(prepared?.state)||checkFirst
-   ?prepared:await requestPayment('',{...payload,method},130000);
+  const result=await requestPayment('',{...payload,method},130000);
   applyPaymentResult(r,result);
   if(currentView==='report'&&activeReport===r){
    if(result.redirect_url){
