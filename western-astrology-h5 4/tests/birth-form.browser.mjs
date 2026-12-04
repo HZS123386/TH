@@ -931,7 +931,7 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
   } finally { await page.close(); }
 });
 
-test('Roxy and ChatGPT share one meter and open the report only after the saved interpretation', {timeout:60000}, async () => {
+test('original step labels keep Roxy and ChatGPT progress and wait for the saved interpretation', {timeout:60000}, async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const finalText = '遇到临时的邀请，你通常先看时间，再决定要不要给原计划留点余地。';
@@ -980,15 +980,19 @@ test('Roxy and ChatGPT share one meter and open the report only after the saved 
     await page.getByRole('option',{name:/北京/}).first().click();
     await page.locator('#birth-submit').click();
     const meter = page.getByRole('progressbar'), steps = page.locator('.fate-generation-steps li');
-    await expect(steps).toHaveText([/Roxy 排盘/,/ChatGPT 解读/]);
+    await expect(steps).toHaveText([/基础信息/,/星体与宫位/,/运程解读/]);
     await expect(meter).toHaveAttribute('aria-valuenow','5');
+    await expect(steps.nth(0)).toHaveAttribute('data-complete','true');
+    await expect(steps.nth(1)).toHaveAttribute('aria-current','step');
+    await expect(steps.nth(1)).not.toHaveAttribute('data-complete','true');
     state = 'chart_failed';
     await expect(page.locator('#fate-generation-status-message')).toContainText('排盘服务暂时未能返回星盘');
     await page.getByRole('alert').getByRole('button',{name:'重试'}).click();
     await expect(meter).toHaveAttribute('aria-valuenow','5');
     state = 'writing'; total = 20;
     await expect(meter).toHaveAttribute('aria-valuenow','20',{timeout:7500});
-    await expect(steps.nth(1)).toHaveAttribute('aria-current','step');
+    await expect(steps.nth(1)).toHaveAttribute('data-complete','true');
+    await expect(steps.nth(2)).toHaveAttribute('aria-current','step');
     await page.clock.fastForward(18000);
     assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await expect(page.locator('article.report-reading')).toHaveCount(0);
@@ -1000,7 +1004,7 @@ test('Roxy and ChatGPT share one meter and open the report only after the saved 
     state = 'failed';
     const error = page.getByRole('alert');
     await expect(error).toBeVisible();
-    await expect(page.locator('#fate-generation-status-message')).toContainText('ChatGPT 解读');
+    await expect(page.locator('#fate-generation-status-message')).toContainText('运程解读');
     assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await error.getByRole('button',{name:'重试'}).click();
     await expect(meter).toHaveAttribute('aria-valuenow','20');
@@ -1111,6 +1115,8 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
         preview_state:'ready',full_state:full ? 'ready' : 'not_started',access:full ? 'full' : 'preview',
         [natal ? 'natal' : 'marriage']:{preview,full:complete}});
       report.input.report_kind = 'marriage';
+      // Existing saved chapter questions must not replace the fixed Chinese hooks.
+      if (kind === 'natal-preview') report.catalog = guideChapters;
       if (latest) {
         report.version = 'pyephem-deepseek-natal-2';
         report.catalog = [{key:'opening',title:preview[0].title,questions:[]},...guideChapters];
@@ -1172,9 +1178,10 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
       await expect(page.locator('.report-line-qr')).toHaveAttribute('src','assets/assets/images/line-contact-qr-515aa969.jpg');
       await expect(page.locator('.report-claim-number')).toHaveText('90210');
       const guide = page.locator('.report-contact-card + .relationship-guide');
-      await expect(guide.locator('header p')).toHaveText(latest ? guideCopy.intro : guideCopy.previousEdition);
-      await expect(guide.getByRole('heading', {level: 3})).toHaveText(Object.values(guideCopy.sections).map(s => s.title));
-      await expect(guide.locator('li')).toHaveText(Object.values(guideCopy.sections).flatMap(s => s.questions));
+      const hookChapters = guideCopy.previewHooks ?? Object.values(guideCopy.sections);
+      await expect(guide.locator('header p')).toHaveText(guideCopy.previewHooks || latest ? guideCopy.intro : guideCopy.previousEdition);
+      await expect(guide.getByRole('heading', {level: 3})).toHaveText(hookChapters.map(s => s.title));
+      await expect(guide.locator('li')).toHaveText(hookChapters.flatMap(s => s.questions));
       const links = guide.getByRole('link',{name:guideCopy.cta});
       await expect(links).toHaveCount(5);
       for (const action of await links.all()) await expect(action).toHaveAttribute('href','https://line.me/R/ti/p/TrGGcMWmuV');

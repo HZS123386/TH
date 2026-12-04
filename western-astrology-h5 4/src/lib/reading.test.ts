@@ -2,11 +2,42 @@ import { describe, expect, it } from "vitest";
 import { periodLabel, reportHtml } from "./reading";
 import { isLifeReport, lifeCopy, lifeSignature } from "./lifeReport";
 import { reportContent } from "./reportContent";
+import type { RelationshipBook } from "./relationshipBook";
+import { relationshipPdf } from "./relationshipBookPdf";
+import bookCopy from "../../../TH/backend/content/relationship-book.json";
 import { inputFor, reportFixture } from "../../tests/fixtures/lifeReport";
 
 const result = reportFixture(inputFor(), true);
 
 describe("report exports", () => {
+  it.each([3, 6])("exports one love chapter with the hook questions from a %i-question saved chapter", count => {
+    const retained = ["谁容易让你心动，为什么？", "怎样的相处节奏最适合你？", "你可以先改变哪一个习惯？"];
+    const questions = count === 6 ? ["你在喜欢一个人时，会怎么表达？", "你真正需要怎样的伴侣？", "哪种反应最容易把你困在原地？", ...retained] : retained;
+    const book: RelationshipBook = {
+      edition: "relationship-book-1", title: "情感占星报告", writer: "test", model: "test", labels: bookCopy.zh,
+      sky: {known: false, signs: [], points: [], houses: [], aspects: [], period: [], windows: [],
+        utc: "", zone: "Asia/Shanghai", coordinates: "", houseSystem: "", engine: "", version: "", sensitivity: ""},
+      sections: [
+        {key: "love", title: bookCopy.zh.sections.love, items: questions.map(question => ({question, text: "解读：" + question, evidence: ["已保存的盘面依据"]}))},
+        {key: "partner", title: bookCopy.zh.sections.partner, items: [{question: "怎样的承诺会让你信服？", text: "保留其他章节的原文。", evidence: []}]},
+      ],
+    };
+    const report = {...result, format: "roxy-natal" as const, natal: {preview: null, full: null, book}};
+    const html = reportHtml(report, lifeCopy.zh);
+    const pdf = relationshipPdf(report, book, text => [{text}]);
+    const pdfNodes = pdf.content as {id?: string}[];
+    expect(html.match(/<h2 id="book-love">/g)).toHaveLength(1);
+    expect(pdfNodes.filter(node => node.id === "book-love")).toHaveLength(1);
+    const pdfText = JSON.stringify(pdf.content);
+    for (const output of [html, pdfText]) {
+      expect(output).not.toContain("book-love-more");
+      expect(output).not.toContain("你在喜欢一个人时，会怎么表达？");
+      for (const question of retained) expect(output).toContain(question);
+      expect(output).toContain("保留其他章节的原文。");
+      expect(output).toContain(bookCopy.zh.unknown);
+    }
+    expect(book.sections[0].items).toHaveLength(count);
+  });
   it("omits all full chapters and action plans from a preview file", () => {
     const preview = { ...result, access: "preview" as const };
     const html = reportHtml(preview, lifeCopy.zh);

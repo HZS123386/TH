@@ -47,9 +47,8 @@ export function birthTimeNote(book: RelationshipBook) {
 }
 
 export function bookPages(book: RelationshipBook) {
-  return book.sections.flatMap(s => s.key === "love"
-    ? [{...s, anchor:s.key, items:s.items.slice(0, 3)}, {...s, anchor:"love-more", items:s.items.slice(3)}]
-    : [{...s, anchor:s.key}]);
+  // Keep the attraction, relationship pace and habit questions as one love chapter.
+  return book.sections.map(s => ({...s, anchor:s.key, items:s.key === "love" ? s.items.slice(-3) : s.items}));
 }
 
 export function escapeMarkup(value: string | number) {
@@ -125,10 +124,10 @@ export function forecastRows(book: RelationshipBook) {
 export function pageNote(book: RelationshipBook, anchor: string) {
   const {labels:l, sky} = book;
   if (anchor === "pair") return l.pairNote;
-  if (!sky.known && ["love-more","partner","future"].includes(anchor)) return l.unknown;
-  if (anchor === "love-more") return sky.houses.filter(h=>h.number===5||h.number===7)
+  if (!sky.known && ["love","partner","future"].includes(anchor)) return l.unknown;
+  if (anchor === "love") return sky.houses.filter(h=>h.number===5||h.number===7)
     .map(h=>[h.number===5 ? l.fifthCusp || h.name : l.seventhCusp || h.name, h.position].join(" · ")).join("   /   ");
-  const ids = anchor === "love" ? ["venus","moon"] : anchor === "partner" ? ["juno","saturn"] : [];
+  const ids = anchor === "partner" ? ["juno","saturn"] : [];
   return ids.map(id=>sky.points.find(p=>p.id===id)).filter((p): p is BookPoint=>p!=null)
     .map(p=>[p.name,p.position,p.house].filter(Boolean).join(" · ")).join("   /   ");
 }

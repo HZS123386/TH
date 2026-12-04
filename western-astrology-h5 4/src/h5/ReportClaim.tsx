@@ -27,14 +27,16 @@ function LineLink({reportId, label, className}:{reportId:string; label:string; c
 
 function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean}) {
   const copy = relationshipGuide[report.input.profile.language];
+  // Fixed preview copy is independent of the saved full-report chapter catalog.
+  const fixedChapters = 'previewHooks' in copy ? copy.previewHooks : null;
   const saved = report.catalog.filter(chapter => Object.hasOwn(copy.sections, chapter.key) &&
     Array.isArray(chapter.questions) && chapter.questions.length === 3);
   const currentEdition = saved.length === Object.keys(copy.sections).length;
-  const chapters = currentEdition ? saved : Object.values(copy.sections);
+  const chapters = fixedChapters ?? (currentEdition ? saved : Object.values(copy.sections));
   return <section className="relationship-guide" aria-labelledby="relationship-guide-heading">
     <header>
       <h2 id="relationship-guide-heading">{copy.heading}</h2>
-      <p>{currentEdition ? copy.intro : copy.previousEdition}</p>
+      <p>{fixedChapters || currentEdition ? copy.intro : copy.previousEdition}</p>
     </header>
     {chapters.map(chapter =>
       <article key={chapter.title} className="relationship-guide-chapter">

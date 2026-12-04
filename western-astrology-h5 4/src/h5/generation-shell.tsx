@@ -56,13 +56,6 @@ const defaults:Record<string,ShellLabels> = {
 const loadReportView = () => import('./report-route');
 const progressRequestTimeoutMs = 8000;
 const legacyModelWaitMs = 15000;
-const roxySteps:Record<string,[string,string]> = {
-  zh:['Roxy 排盘','ChatGPT 解读'], th:['Roxy คำนวณดวง','ChatGPT อ่านดวง'],
-  en:['Roxy chart','ChatGPT reading'], vi:['Roxy lập lá số','ChatGPT luận giải'],
-  my:['Roxy ဇာတာတွက်ချက်မှု','ChatGPT ဖတ်ချက်'], km:['Roxy គណនាផែនទី','ChatGPT បកស្រាយ'],
-  lo:['Roxy ຄຳນວນດວງ','ChatGPT ອ່ານດວງ'], ms:['Carta Roxy','Tafsiran ChatGPT'],
-  id:['Bagan Roxy','Tafsiran ChatGPT'],
-};
 const chartUnavailable:Record<string,string> = {
   zh:'排盘服务暂时未能返回星盘。出生资料已保存，稍后点「重试」即可继续。',
   th:'บริการผูกดวงยังไม่ส่งผลกลับมา บันทึกข้อมูลเกิดแล้ว กรุณากดลองอีกครั้งในอีกสักครู่',
@@ -292,8 +285,10 @@ function GenerationShell({host}:{host:HTMLElement}) {
     onReport={next=>{setReport(next);setEntry(current=>current?{...current,accepted:next}:{id:next.id,accepted:next})}}
     onRetryPreview={report.can_retry_preview ? retryPreview : undefined} retryingPreview={retrying}
     previewError={readIssue === 'failed' ? copy?.generation?.queryError : undefined}/>;
-  const steps = twoStages ? roxySteps[language] || roxySteps.en : [labels.basics,labels.placements,labels.reading];
-  const completedSteps = percent === 100 ? steps.length : twoStages ? Number(chartReady) : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
+  const steps = [labels.basics,labels.placements,labels.reading];
+  // The original three labels follow the same chart/reading pipeline and meter.
+  const completedStages = chartReady ? 2 : profile || report ? 1 : 0;
+  const completedSteps = percent === 100 ? steps.length : twoStages ? completedStages : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
   const birthDate = report?.input.profile.birth_date || profile?.birth_date;
   let status = labels.calculating || labels.preparing;
   if (chartReady) status = labels.preparing;
@@ -306,7 +301,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
     if (roxyReading && report?.preview_state === 'unavailable') {
       status = report.preview_failure_code === 'roxy_unavailable'
         ? chartUnavailable[language] || chartUnavailable.en
-        : [steps[chartReady ? 1 : 0],status].filter(Boolean).join(' · ');
+        : [chartReady ? labels.reading : labels.placements,status].filter(Boolean).join(' · ');
     }
   }
   const failure = chunkFailed ? (copy?.ui?.network || copy?.generation?.queryError) : readIssue === 'failed' && copy?.generation?.queryError;
