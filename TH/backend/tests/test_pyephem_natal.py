@@ -10,7 +10,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import deepseek_natal, pyephem_natal
+from backend.app import deepseek_natal, pyephem_natal, relationship_book
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_reports import LifeInput, LifeProfile
@@ -47,6 +47,58 @@ def story_for():
             "resources": {**section, "title": "你带来的资源", "sentences": ["你会帮同伴把想法化成计划。"]},
             "timing": {**section, "title": "近期的节奏", "refs": ["sky_saturn"]},
             "action": {**section, "title": "试这一步", "sentences": ["在下次交谈前先写下一个问题。"]}}
+
+
+def relationship_story(bundle):
+    texts = {
+        "personality": ["初次见面，你可能先记住对方怎么回应一次迟到。", "约会结束后，你会更关心承诺的电话有没有打来。", "如果总是由你确认下次见面，热络的语气也很难让你安心。"],
+        "tension": ["你在意的是能不能把各自的计划讲明白。", "第一眼觉得合拍时，你仍会观察对方怎样回应分歧。", "年龄带来的距离，可以从讨论周末安排的节奏中辨认。"],
+        "resources": ["两人的下班时间错开时，你会留意谁愿意提早约好见面。", "你想了解年收入时，可以回到两人是否都负担得起那次旅行。", "谈到房子和生意，你尤其在意各自愿意承担哪部分责任。"],
+        "timing": ["如果一提婚期你就想先把所有细节排好，这段时间可以观察这种反应。", "旧人再次联系时，你会留意他有没有回应上次搁置的分歧。", "当你们都能把担忧说完，谈下一步才有具体内容。"],
+        "action": ["在人多又嘈杂的地方，你容易错过对方说到一半的顾虑。", "急着结束争执时，你有时会替对方把答案说完。", "找一个安静的晚上，问对方哪一件共同责任最想先谈清楚。"],
+    }
+    opening = {"text": "约好的周末忽然改期时，你嘴上先把新时间敲定，回家却会重看那条消息，心里在意的是对方有没有留意到你也为这次见面空出了一天。", "refs": bundle["allowed"]["opening"][:1]}
+    story = {"opening": opening}
+    for key, lines in texts.items():
+        required = bundle["required_groups"][key]
+        refs = [group[0] for group in required] or bundle["allowed"][key][:1]
+        story[key] = {"sentences": [{"text": line, "refs": [refs[min(index, len(refs) - 1)]]}
+                                    for index, line in enumerate(lines)]}
+    return story
+
+
+@pytest.mark.parametrize("birth_date,birth_time,place,latitude,longitude", [
+    ("1999-02-20", "07:15", "邯郸", 36.62, 114.49), ("1993-12-28", "06:04", "沧州", 38.30, 116.83),
+    ("1993-12-28", None, "沧州", 38.30, 116.83)])
+def test_relationship_guide_matches_the_measured_chart_and_both_editions(birth_date,birth_time,place,latitude,longitude):
+    profile = LifeProfile(**{**PROFILE, "birth_date": birth_date, "birth_time": birth_time, "birthplace": place,
+                             "latitude": latitude, "longitude": longitude})
+    chart = pyephem_natal.calculate(profile, REFERENCE)
+    chart["version"] = deepseek_natal.RELATIONSHIP_VERSION
+    bundle = deepseek_natal.bundle_for(chart, profile, "relationship")
+    draft = relationship_story(bundle)
+    free, full = deepseek_natal.editions(json_module.dumps(draft), bundle)
+    assert [s["title"] for s in full[1:]] == [s["title"] for s in deepseek_natal.RELATIONSHIP_GUIDE["zh"]["sections"].values()]
+    assert [s["key"] for s in free] == ["opening", "personality", "tension"]
+    local = deepseek_natal.local_preview(chart, LifeInput(profile=profile, year=2026, report_kind="marriage"))["sections"]
+    for edition in (local, free):
+        intro = edition[0]["paragraphs"][0]
+        assert place in intro and 80 <= deepseek_natal.character_count(intro) <= 100 and "（" in intro
+        assert [s["title"] for s in edition] == [s["title"] for s in full[:3]]
+    for s in full[1:]:
+        for row in draft[s["key"]]["sentences"]:
+            assert "（" + bundle["facts"][row["refs"][0]]["label"] + "）" in s["paragraphs"][0]
+    assert full[1]["paragraphs"][0].startswith(free[1]["paragraphs"][0]) and "如果总是" not in free[1]["paragraphs"][0]
+    if birth_time:
+        orbs = [bundle["facts"][key]["orb"] for key in bundle["allowed"]["tension"]]
+        assert orbs == sorted(a["orb"] for a in chart["raw"]["aspects"])[:3]
+    else:
+        assert all("此处需确认出生时间" in full[i]["paragraphs"][0] for i in (1, 2, 3, 4))
+        assert "此处需确认出生时间" in local[2]["paragraphs"][0]
+    draft["timing"]["sentences"][0]["refs"] = ["imaginary_transit"]
+    with pytest.raises(InvalidBaziReport) as caught:
+        deepseek_natal.editions(json_module.dumps(draft), bundle)
+    assert caught.value.repair_fields == {"timing": ["timing"]}
 
 
 def test_missing_time_and_excerpt_boundaries():
@@ -224,10 +276,7 @@ def test_unknown_birth_time_on_sign_change_still_creates_and_reopens_a_reading(
     assert 80 <= deepseek_natal.character_count(preview[0]["paragraphs"][0]) <= 100
 
     async def reading(self, bundle, model):
-        story = story_for()
-        for topic in ("personality", "tension", "resources", "action"):
-            story[topic]["refs"] = [choice.lower()]
-        return deepseek_natal.editions(json_module.dumps(story), bundle)
+        return deepseek_natal.editions(json_module.dumps(relationship_story(bundle)), bundle)
 
     monkeypatch.setattr(deepseek_natal.DeepSeekNatalWriter, "reading", reading)
     config = Settings(database_url=postgres_url, h5_natal_provider="pyephem-deepseek",
@@ -288,7 +337,29 @@ def test_retry_repairs_the_same_story_with_deepseek(postgres_url, monkeypatch, f
         assert report["natal"]["full"] is None and report["chart"]["houses"] == []
 
 
-def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
+def book_reply(bundle):
+    rows = {}
+    if bundle["needs_title"]:
+        rows["title"] = "你把关心放进行动，也珍惜一句回应"
+    for key, question in bundle["rows"].items():
+        rows[key] = {"question": question, "text": question + "想起上次约好出门又临时改期时，你可以把让你介意的那句话写下来。给对方留出机会，听听那次安排对他意味着什么。",
+                     "refs": bundle["evidence_by_question"][key][:2]}
+    return rows
+
+
+def test_book_evidence_is_specific_to_the_question_and_unknown_time():
+    facts = {"venus": "金星", "mars": "火星", "mercury": "水星", "unknown_time": "出生时间待确认"}
+    bundle = relationship_book.batch(("love",), facts, "zh")
+    assert bundle["evidence_by_question"]["love2"] == ["unknown_time"]
+    rows = book_reply(bundle)
+    assert relationship_book.validate(json_module.dumps(rows), bundle)["love1"]["evidence"] == ["金星", "火星"]
+    rows["love1"]["refs"] = ["mercury"]
+    with pytest.raises(relationship_book.InvalidBaziReport, match="book_evidence"):
+        relationship_book.validate(json_module.dumps(rows), bundle)
+
+
+@pytest.mark.parametrize("saved_legacy_full", [False, True], ids=["new-book", "saved-before-first-unlock"])
+def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch, saved_legacy_full):
     requests = []
 
     @asynccontextmanager
@@ -298,15 +369,17 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
         assert json["response_format"] == {"type": "json_object"}
         data = json_module.loads(json["messages"][1]["content"])
         requests.append(data)
+        if data.get("stage") == "relationship_book":
+            assert "opening" not in data["rows"] and "lead" not in data["rows"]
+            yield httpx.Response(200, json={"choices":[{"finish_reason":"stop","message":{"content":json_module.dumps(book_reply(data))}}]})
+            return
         prompt = json["messages"][0]["content"]
-        birth = "从你的出生星盘看（1993年12月28日 06:04，沧州），"
-        n = len("".join(birth.split()))
-        assert f"{80 - n}–{100 - n} Chinese characters in opening" in prompt
+        assert "80–100 characters" in prompt and "exactly ONE doable action" in prompt
         assert "沧州" not in prompt and "1993" not in prompt
         assert "沧州" not in str(data) and "1993-12-28" not in str(data)
         assert data["facts"]["moon"]["sign"] == "双子座"
         assert "opening_fields" not in data and "opening_values" not in data
-        story = story_for()
+        story = relationship_story(data)
         yield httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json_module.dumps(story)}}]})
 
     monkeypatch.setattr(httpx.AsyncClient, "stream", stream)
@@ -320,12 +393,21 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
         report = response.json()
         assert report["preview_state"] == "ready" and report["natal"]["source"] == "deepseek"
         assert report["method"]["name"] == "PyEphem" and report["method"]["house_engine"] == "Swiss Ephemeris"
-        assert report["natal"]["full"] is None and "完整的拉扯段落" not in response.text
+        assert report["natal"]["full"] is None and "book" not in report["natal"] and "年龄带来的距离" not in response.text
         free = report["natal"]["preview"]
         intro, = free[0]["paragraphs"]
         assert all(intro.count(part) == 1 for part in ("1993年12月28日", "06:04", "沧州"))
-        assert 80 <= len("".join(intro.split())) <= 100 and intro.endswith(story_for()["opening"])
+        assert 80 <= len("".join(intro.split())) <= 100 and "（" in intro
+        assert [row["title"] for row in report["catalog"]][1:] == [row["title"] for row in requests[0]["section_guide"].values()]
         path = "/api/life-reports/" + report["id"]
+        if saved_legacy_full:
+            with psycopg.connect(postgres_url) as db:
+                stored_chart, = db.execute("SELECT chart FROM life_reports WHERE id=%s", (report["id"],)).fetchone()
+                legacy = deepseek_natal.bundle_for(json_module.loads(stored_chart), LifeProfile(**PROFILE), "relationship")
+                _, saved_sections = deepseek_natal.editions(json_module.dumps(relationship_story(legacy)), legacy)
+                db.execute("UPDATE life_reports SET chapters=%s WHERE id=%s",
+                           (json_module.dumps({"natal": saved_sections}), report["id"]))
+            assert client.get(path, headers=OWNER).json()["natal"]["full"] is None
         assert client.get(path, headers={"X-Report-Key": "different-synthetic-report-owner"}).status_code == 404
         assert client.post("/api/life-reports", headers=OWNER, json=body).json()["id"] == report["id"]
         assert client.post(path + "/unlock", headers=OWNER).status_code == 402
@@ -337,10 +419,21 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch):
             if result["full_state"] == "ready":
                 break
             time.sleep(.03)
-        assert result["full_state"] == "ready" and len(requests) == 1
+        assert result["full_state"] == "ready"
+        if saved_legacy_full:
+            assert len(requests) == 1
+            assert result["natal"]["full"] == saved_sections and "book" not in result["natal"]
+            return
+        assert len(requests) == 1 + len(relationship_book.GROUPS)
         full = result["natal"]["full"]
-        assert [s["key"] for s in full] == list(deepseek_natal.KEYS) and full[0] == free[0]
-        assert full[2]["paragraphs"] == [free[2]["paragraphs"][0] + "完整的拉扯段落。"]
+        book = result["natal"]["book"]
+        assert [s["key"] for s in full] == list(relationship_book.QUESTIONS)
+        assert [len(s["items"]) for s in book["sections"]] == [6,3,3,3,3,3,3,3]
+        assert book["title"] == result["title"] and book["sky"]["known"]
+        assert all(q["evidence"] for s in book["sections"] for q in s["items"])
+        assert all(len(w["samples"]) == 15 for w in book["sky"]["windows"])
+        assert client.get(path, headers=OWNER).json()["natal"]["book"] == book
+        assert result["natal"]["preview"] == free and "写给你" not in str(book)
 
 
 def test_failed_preview_can_be_retried_by_owner_without_duplicate_generation(postgres_url, monkeypatch):
@@ -447,12 +540,14 @@ def test_local_reading_survives_early_unlock_and_finishes_with_deepseek(postgres
 
     async def reading(self, bundle, model):
         calls.append(model)
+        if bundle.get("stage") == "relationship_book":
+            return relationship_book.validate(json_module.dumps(book_reply(bundle)), bundle)
         if len(calls) == 1:
             entered.set()
             assert await asyncio.to_thread(release.wait, 10)
             if fail_first:
                 raise TimeoutError("simulated model timeout")
-        return deepseek_natal.editions(json_module.dumps(story_for()), bundle)
+        return deepseek_natal.editions(json_module.dumps(relationship_story(bundle)), bundle)
 
     monkeypatch.setattr(deepseek_natal.DeepSeekNatalWriter, "reading", reading)
     settings = Settings(database_url=postgres_url, h5_natal_provider="pyephem-deepseek", h5_checkout_enabled=True,
@@ -476,5 +571,5 @@ def test_local_reading_survives_early_unlock_and_finishes_with_deepseek(postgres
                 break
             time.sleep(.03)
         assert report["claim_code"] == first["claim_code"] and report["full_state"] == "ready"
-        assert report["natal"]["source"] == "deepseek" and len(report["natal"]["full"]) == len(deepseek_natal.KEYS)
-        assert calls == ["deepseek-flash"] * (2 if fail_first else 1)
+        assert report["natal"]["book"]["writer"] == "DeepSeek" and len(report["natal"]["full"]) == len(relationship_book.QUESTIONS)
+        assert calls == ["deepseek-flash"] * (1 + len(relationship_book.GROUPS))

@@ -86,6 +86,36 @@
 .report-badge-lock::before { top:3px; height:5px; border-radius:4px 4px 0 0; }
 .report-badge-lock::after { top:7px; height:6px; background:#573476; border-radius:1px; }
 .report-contents > .report-line { border-top:1px solid #e4bc7840; margin-top:16px; padding-top:14px; }
+.relationship-guide {
+  margin:18px auto 0; padding:22px clamp(10px,3vw,24px) 18px; border:1px solid #806346; border-radius:18px;
+  background:radial-gradient(ellipse at top,#412954 0%,#241732 55%,#1e142d 100%); text-align:center;
+}
+.relationship-guide header h2 { margin:0; color:#f4d399; font-size:clamp(19px,5vw,24px); line-height:1.45; }
+.relationship-guide header p { margin:5px 0 18px; color:#e1d2e7; font-size:14px; }
+.relationship-guide-chapter {
+  box-sizing:border-box; max-width:520px; margin:14px auto 0; padding:20px clamp(14px,4vw,26px) 18px;
+  border:1px solid #896d57; border-radius:16px; background:linear-gradient(135deg,#382646,#24192f 80%);
+  color:var(--report-cream);
+}
+.relationship-guide-chapter h3 {
+  margin:0; color:var(--report-gold); font-size:clamp(17px,3vw,19px); line-height:1.45;
+}
+.relationship-guide-chapter h3::before,.relationship-guide-chapter h3::after {
+  content:""; flex:0 1 26px; height:6px; background:currentColor; opacity:.8;
+  clip-path:polygon(0 42%,77% 42%,88% 0,100% 50%,88% 100%,77% 58%,0 58%);
+}
+.relationship-guide-chapter h3::after { transform:scaleX(-1); }
+.relationship-guide-chapter ul { margin:14px 0 16px; border-top:1px solid #e4bc7833; padding:12px 0 0; padding-inline-start:1.35em; }
+.relationship-guide-chapter li { padding-inline-start:2px; font-size:15px; line-height:1.65; }
+.relationship-guide-chapter li + li { margin-top:6px; }
+.relationship-guide-chapter li::marker { color:var(--report-gold); }
+.relationship-guide-link {
+  box-sizing:border-box; min-height:44px; max-width:100%; padding:8px 22px;
+  border:1px solid #bb925d; border-radius:24px; background:#34243a; color:#f4d399;
+  font-size:14px; font-weight:700; line-height:1.45; text-decoration:none;
+}
+.relationship-guide-link:hover,.relationship-guide-link:active { border-color:var(--report-gold); background:#4a3349; }
+.relationship-guide-link:focus-visible { outline:2px solid #ffe5af; outline-offset:3px; }
 .report-about { border-color:#e4bc7870; background:linear-gradient(120deg,#624162,#261733); }
 .report-about h2 { white-space:pre-line; }
 .report-about p { padding:13px 14px; margin:14px 0 0; border-radius:11px; background:#ffebd1; color:#44283e; text-align:start; }

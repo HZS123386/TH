@@ -1,3 +1,5 @@
+import {fullRelationshipBook} from '../lib/relationshipBook';
+import {bookStyles, relationshipBookMarkup} from '../lib/relationshipBookHtml';
 import type {LifePoint, LifeReport, LifeSummary} from '../lib/lifeReport';
 import {lifeLabels, natalPreviewOpening, readingSections} from '../lib/lifeReport';
 import {previewParagraphs, reportContent, reportPageCopy} from '../lib/reportContent';
@@ -133,6 +135,8 @@ function CompleteReading({report}:ReadingProps) {
 }
 
 export function ReportReading({report}:ReadingProps) {
+  const book = fullRelationshipBook(report);
+  if (book) return <><style>{bookStyles}</style><div dangerouslySetInnerHTML={{__html:relationshipBookMarkup(report,book)}}/></>;
   const profile = report.input.profile;
   const copy = reportPageCopy(profile.language);
   const complete = report.access === 'full' && report.full_state === 'ready';

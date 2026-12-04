@@ -3,6 +3,8 @@ import { natalPreviewOpening, type LifeLabels, type LifeReport } from "./lifeRep
 import { reportHtml, ui } from "./reading";
 import { reportContent, reportReference } from "./reportContent";
 import { additionalLocales, localeTag } from "./locales";
+import { fullRelationshipBook } from "./relationshipBook";
+import { relationshipPdf } from "./relationshipBookPdf";
 
 type PdfEngine = typeof import("pdfmake/build/pdfmake");
 type SaveWindow = Window & { showSaveFilePicker?: (options: {
@@ -136,7 +138,10 @@ function reportHeader(report: LifeReport, labels: LifeLabels): Content[] {
   ];
 }
 
-function pdfDefinition(report: LifeReport, labels: LifeLabels): TDocumentDefinitions {
+function pdfDefinition(report: LifeReport, labels: LifeLabels, bookFont?: string): TDocumentDefinitions {
+  const book = fullRelationshipBook(report);
+  if (book) return relationshipPdf(report, book, (value, bold) => textRuns(value, bold).map(run =>
+    bold && bookFont === run.font ? {...run, font: bookFont + "Book"} : run));
   // Parse the existing, escaped export template; never serialize the raw report into the PDF.
   const document = new DOMParser().parseFromString(reportHtml(report, labels), "text/html");
   const full = report.access === "full" && report.full_state === "ready";
@@ -331,6 +336,24 @@ function pdfEngine(): Promise<PdfEngine> {
 }
 
 const regionalFontLoads = new Map<string, Promise<void>>();
+const bookHeadingFonts = new Map<string, Promise<string>>();
+
+function bookHeadingFont(pdf: PdfEngine, language: string): Promise<string | undefined> {
+  if (language !== "zh" && language !== "th") return Promise.resolve(undefined);
+  const chinese = language === "zh";
+  const family = chinese ? "NotoChinese" : "NotoThai";
+  if (!bookHeadingFonts.has(family)) {
+    const file = chinese ? "NotoSansSC-Bold.ttf" : "NotoSansThai-Bold.ttf";
+    const pending = fontData(file).then(data => {
+      pdf.addVirtualFileSystem({[file]: data});
+      pdf.addFonts({[family + "Book"]: {normal: file, bold: file, italics: file, bolditalics: file}});
+      return family;
+    });
+    bookHeadingFonts.set(family, pending);
+  }
+  // A missing display face must not prevent a reader from saving the report.
+  return bookHeadingFonts.get(family)!.catch(() => { bookHeadingFonts.delete(family); return undefined; });
+}
 async function ensureRegionalPdfFonts(pdf: PdfEngine, content: string) {
   await Promise.all(regionalFonts.filter(item => item.script.test(content)).map(item => {
     if (!regionalFontLoads.has(item.font)) {
@@ -413,9 +436,12 @@ export async function saveReportPdf(
   const filename = full && !report.claim_code ? fullFilename : `Life-Report-${id}-${full ? "full" : "preview"}.pdf`;
   signal.throwIfAborted();
   const pdf = await pdfEngine();
-  await ensureRegionalPdfFonts(pdf, reportHtml(report, labels) + sectionedPdfBirthDetails(report, labels));
+  const [bookFont] = await Promise.all([
+    fullRelationshipBook(report) ? bookHeadingFont(pdf, report.input.profile.language) : undefined,
+    ensureRegionalPdfFonts(pdf, reportHtml(report, labels) + sectionedPdfBirthDetails(report, labels)),
+  ]);
   signal.throwIfAborted();
-  const blob = await renderPdfBlob(pdf, pdfDefinition(report, labels));
+  const blob = await renderPdfBlob(pdf, pdfDefinition(report, labels, bookFont));
   signal.throwIfAborted();
 
   const picker = showSaveDialog && (window as SaveWindow).showSaveFilePicker;

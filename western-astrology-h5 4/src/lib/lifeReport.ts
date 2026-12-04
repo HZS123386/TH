@@ -2,6 +2,7 @@ import { api, ApiError, ui, type Language, type Place, type Reading, type Readin
 import { additionalCopy, languages } from "./locales";
 import { fortuneCopy, fortuneTopicKeys, type FortuneTopicKey } from "./fortuneTopics";
 import informationCopy from "../content/jy.json";
+import { bookKeys, fullRelationshipBook, type BookKey, type RelationshipBook } from "./relationshipBook";
 
 export type CareerStage = "unspecified" | "considering" | "searching" | "offer";
 export type CareerFocus = "decision" | "stay" | "move" | "next";
@@ -28,8 +29,9 @@ const natalTopicKeys = [...natalPreviewKeys, "planet_details"] as const;
 const layeredNatalKeys = ["identity", "tensions", "life_scene", "timing"] as const;
 const expressionPreviewKeys = ["opening", "personality", "tension"] as const;
 const expressionKeys = [...expressionPreviewKeys, "resources", "timing", "action"] as const;
-type NatalTopic = typeof natalTopicKeys[number] | typeof layeredNatalKeys[number] | typeof expressionKeys[number];
+type NatalTopic = typeof natalTopicKeys[number] | typeof layeredNatalKeys[number] | typeof expressionKeys[number] | BookKey;
 function natalKeys(report: LifeReport, preview = false): readonly NatalTopic[] {
+  if (!preview && fullRelationshipBook(report)) return bookKeys;
   if (report.version?.startsWith("pyephem-deepseek-natal-")) return preview ? expressionPreviewKeys : expressionKeys;
   return report.version?.startsWith("swiss-gemini-natal-") ? layeredNatalKeys : preview ? natalPreviewKeys : natalTopicKeys;
 }
@@ -70,7 +72,7 @@ export interface LifeReport {
   format?: "western-compact" | "western-personal" | "thai-marriage" | "roxy-natal" | "legacy";
   personal?: PersonalReading | null;
   marriage?: { preview: MarriageSection[] | null; full: MarriageSection[] | null };
-  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; source?: "deepseek" | "pyephem_local" | "gemini" | "swiss_local"; refining?: boolean; refinement_percent?: number };
+  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; book?: RelationshipBook; source?: "deepseek" | "pyephem_local" | "gemini" | "swiss_local"; refining?: boolean; refinement_percent?: number };
   title: string;
   input: LifeInput;
   reference_period?: { start: string; end: string };
@@ -316,6 +318,15 @@ function isContentProgress(value: unknown, keys: readonly string[]): boolean {
 export function isLifeReport(value: unknown): value is LifeReport {
   if (!value || typeof value !== "object") return false;
   const report = value as LifeReport;
+  if (report.natal?.book) {
+    const book = fullRelationshipBook(report);
+    if (!book || report.format !== "roxy-natal" || !book.title || !book.writer || !book.labels?.sections ||
+        !Array.isArray(book.sky?.points) || !Array.isArray(book.sky.houses) || !Array.isArray(book.sky.windows) ||
+        !Array.isArray(book.sections) || book.sections.length !== bookKeys.length ||
+        !book.sections.every((s,i) => s?.key === bookKeys[i] && Array.isArray(s.items) && s.items.length === (i===0?6:3) &&
+          s.items.every(q=>typeof q.question === "string" && typeof q.text === "string" && q.evidence?.length && q.evidence.every(e=>typeof e === "string"))))
+      return false;
+  }
   const personal = report.format === "western-personal";
   const marriage = report.format === "thai-marriage";
   const natal = report.format === "roxy-natal";

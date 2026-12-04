@@ -4,6 +4,7 @@ import {reportPageCopy} from '../lib/reportContent';
 import {additionalLocales} from '../lib/locales';
 import jy from '../content/jy.json';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
+import relationshipGuide from '../../../TH/backend/content/natal-relationship-guide.json';
 import {ReportPayment} from './ReportPayment';
 
 function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open_line_contact') {
@@ -20,6 +21,31 @@ function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open
       }).catch(() => {});
     }
   } catch { /* Contact remains available when visit storage or analytics are unavailable. */ }
+}
+
+function LineLink({reportId, label, className}:{reportId:string; label:string; className:string}) {
+  return <a className={className} href="https://line.me/R/ti/p/TrGGcMWmuV" onClick={() => trackContact(reportId,'click_line')}>{label}</a>;
+}
+
+function RelationshipGuide({report}:{report:LifeReport}) {
+  const copy = relationshipGuide[report.input.profile.language];
+  const saved = report.catalog.filter(chapter => Object.hasOwn(copy.sections, chapter.key) &&
+    Array.isArray(chapter.questions) && chapter.questions.length === 3);
+  const currentEdition = saved.length === Object.keys(copy.sections).length;
+  const chapters = currentEdition ? saved : Object.values(copy.sections);
+  return <section className="relationship-guide" aria-labelledby="relationship-guide-heading">
+    <header>
+      <h2 id="relationship-guide-heading">{copy.heading}</h2>
+      <p>{currentEdition ? copy.intro : copy.previousEdition}</p>
+    </header>
+    {chapters.map(chapter =>
+      <article key={chapter.title} className="relationship-guide-chapter">
+        <h3 className="flex items-center justify-center gap-2">{chapter.title}</h3>
+        <ul className="list-disc text-start">{chapter.questions.map(question => <li key={question}>{question}</li>)}</ul>
+        <LineLink reportId={report.id} label={copy.cta} className="relationship-guide-link inline-flex items-center justify-center"/>
+      </article>
+    )}
+  </section>;
 }
 
 function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
@@ -68,20 +94,20 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
     <span className="report-claim-number" ref={number}>{claim}</span>
     <button type="button" className="report-copy-number" onClick={() => void copyNumber()} aria-live="polite">{copied ? copy.appLogin.copied : line.copyReportId}</button>
     <p className="report-claim-hint">{line.claimHint}</p>
-    <a className="report-line-button" href="https://line.me/R/ti/p/TrGGcMWmuV" onClick={() => trackContact(report.id,'click_line')}>
-      {marriage ? hook.action : line.open}
-    </a>
+    <LineLink reportId={report.id} label={marriage ? hook.action : line.open} className="report-line-button"/>
   </div>;
 }
 
 export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(report:LifeReport)=>void}) {
   const {language} = report.input.profile;
   const copy = reportPageCopy(language);
-  const marriage = report.format === 'thai-marriage' || report.format === 'roxy-natal' && report.input.report_kind === 'marriage';
+  const marriage = report.format === 'thai-marriage' || report.format === 'roxy-natal' &&
+    (report.input.focus ? report.input.focus === 'relationship' : report.input.report_kind === 'marriage');
   const relationship = !!report.personal?.relationship && !report.input.relationship;
   const badges = [...jy.jyThemes.outlook,...jy.jyThemes.highlights];
   return <>
     {marriage && <section className="report-card report-contact-card"><LineContact marriage report={report}/></section>}
+    {marriage && <RelationshipGuide report={report}/>}
     <section className="report-card report-contents">
       <h2>{copy.report.contents}</h2>
       <ul className={'report-badges' + (marriage ? ' labels-inside' : '')}>

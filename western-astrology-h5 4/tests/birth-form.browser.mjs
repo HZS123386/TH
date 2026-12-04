@@ -925,14 +925,21 @@ test('a lost submission reply reuses the receipt and a slow writer updates the r
     } finally { await page.close(); }
   });
 
-for (const kind of ['natal-preview','marriage-preview','natal-full','natal-opening']) {
+for (const kind of ['natal-preview','marriage-preview','natal-full','natal-opening','natal-thai-preview']) {
   test('saved React report layout: ' + kind, async () => {
     const page = await browser.newPage({viewport:{width:390,height:780},locale:'zh-CN'});
     try {
-      const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+      const language = kind === 'natal-thai-preview' ? 'th' : 'zh';
+      const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/' + language + '-preview.json',import.meta.url),'utf8'));
+      const guideCopy = JSON.parse(await readFile(new URL('../../TH/backend/content/natal-relationship-guide.json', import.meta.url),'utf8'))[language];
       const natal = kind.startsWith('natal'), full = kind.endsWith('full');
       const opening = kind === 'natal-opening';
-      const preview = opening ? [
+      const latest = kind === 'natal-thai-preview';
+      const guideChapters = Object.entries(guideCopy.sections).map(([key, chapter]) => ({key,...chapter}));
+      const preview = latest ? [
+        {key:'opening',title:'ท้องฟ้าในวันเกิด',paragraphs:['เรื่องราวในวันเกิดของคุณ']},
+        ...guideChapters.slice(0,2).map(({key,title}) => ({key,title,paragraphs:['ตัวอย่างสำหรับการทดสอบ']})),
+      ] : opening ? [
         {key:'identity',title:'人格底色',paragraphs:['从这张星盘看，你是一个沉稳的人。结合你的出生资料，两种倾向在你的星盘里交织在一起。']},
         ...['tensions','life_scene','timing'].map(key => ({key,title:key,paragraphs:['其余解读。下一句。']})),
       ] : natal ? [
@@ -948,6 +955,11 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
         preview_state:'ready',full_state:full ? 'ready' : 'not_started',access:full ? 'full' : 'preview',
         [natal ? 'natal' : 'marriage']:{preview,full:complete}});
       report.input.report_kind = 'marriage';
+      if (latest) {
+        report.version = 'pyephem-deepseek-natal-2';
+        report.catalog = [{key:'opening',title:preview[0].title,questions:[]},...guideChapters];
+        report.natal.full = null;
+      }
       if (opening) {
         report.version = 'swiss-gemini-natal-3';
         Object.assign(report.natal,{source:'swiss_local',refining:true,full:null});
@@ -968,15 +980,16 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
         if (address.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
         return route.continue();
       });
-      await page.goto(url + 'report.html?id=' + report.id + '&lang=zh');
+      await page.goto(url + 'report.html?id=' + report.id + '&lang=' + language);
       const reading = page.locator('article.report-reading');
       await expect(reading.getByRole('heading',{name:report.title})).toBeVisible();
-      await expect(page.getByRole('link',{name:'返回首页'})).toHaveAttribute('href',url + '?lang=zh');
+      await expect(page.locator('.report-header a')).toHaveAttribute('href',url + '?lang=' + language);
       await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
       assert.equal(requests.some(path => /main\.dart|canvaskit|skwasm/.test(path)),false);
       if (full) {
         await expect(reading.getByText('已解锁的正文')).toBeVisible();
         await expect(page.locator('.report-line')).toHaveCount(0);
+        await expect(page.locator('.relationship-guide')).toHaveCount(0);
         return;
       }
       await expect(reading.getByText('已解锁的正文')).toHaveCount(0);
@@ -987,6 +1000,8 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
         finishWriting = true;
         await expect(reading.locator('h1 + p')).toHaveText(writtenIntro,{timeout:6500});
         await expect(reading.locator('h2')).toHaveText(['tensions','life_scene','timing']);
+      } else if (latest) {
+        await expect(reading.locator('h2')).toHaveText(guideChapters.slice(0, 2).map(s => s.title));
       } else if (natal) {
         await expect(reading).toContainText(report.input.profile.birth_date);
         await expect(reading.locator('.report-section p')).toHaveText(['第一段正文','第二段正文','配置名称\n配置解读']);
@@ -997,7 +1012,14 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
       await expect(page.locator('.report-line-qr')).toHaveAttribute('src','assets/assets/images/line-contact-qr-515aa969.jpg');
       await expect(page.locator('.report-claim-number')).toHaveText('90210');
       await expect(page.locator('.report-badges li')).toHaveCount(6);
-      const link = page.getByRole('link',{name:'点击添加好友，马上获取。'});
+      const guide = page.locator('.report-contact-card + .relationship-guide');
+      await expect(guide.locator('header p')).toHaveText(latest ? guideCopy.intro : guideCopy.previousEdition);
+      await expect(guide.getByRole('heading', {level: 3})).toHaveText(Object.values(guideCopy.sections).map(s => s.title));
+      await expect(guide.locator('li')).toHaveText(Object.values(guideCopy.sections).flatMap(s => s.questions));
+      const links = guide.getByRole('link',{name:guideCopy.cta});
+      await expect(links).toHaveCount(5);
+      for (const action of await links.all()) await expect(action).toHaveAttribute('href','https://line.me/R/ti/p/TrGGcMWmuV');
+      const link = kind === 'natal-preview' ? page.getByRole('link',{name:'点击添加好友，马上获取。'}) : links.last();
       await link.click();
       await expect(page).toHaveURL('https://line.me/R/ti/p/TrGGcMWmuV');
     } finally { await page.close(); }

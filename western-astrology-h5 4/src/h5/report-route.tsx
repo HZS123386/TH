@@ -99,7 +99,7 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
       </header>
       <div className="report-scroll">
         <div className="report-byline flex items-center"><img src="assets/assets/images/fate-brand-gold.png" alt="FATE" height="18"/></div>
-        {report.natal?.source === 'pyephem_local' && <aside className="mb-3 text-sm text-[var(--report-muted)]">
+        {report.natal?.source === 'pyephem_local' && !report.natal.book && <aside className="mb-3 text-sm text-[var(--report-muted)]">
           <span role="status">{(chartPreviewLabels[lang] || chartPreviewLabels.en)[report.natal.refining ? 1 : 0]}</span>
           {onRetryPreview && <button className="ms-2 underline" type="button" disabled={retryingPreview} onClick={onRetryPreview}>
             {window.fateBirthCopies?.[lang]?.generation?.retry || copy.retry}
