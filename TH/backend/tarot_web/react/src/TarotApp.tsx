@@ -98,9 +98,10 @@ function capturePaymentReturn() {
   if(!reportId||!/^MIRA-[A-Z0-9-]{1,43}$/.test(reportId))return undefined;
   const storageKey = `fate-tarot-return:${reportId}`;
   const token = /^#payment-return=([a-f0-9]{64})$/.exec(url.hash)?.[1];
+  // Open the returned report even if the wallet restores an older page fragment.
+  url.hash=`report/${encodeURIComponent(reportId)}`;
+  history.replaceState(null,'',url);
   if(token){
-    url.hash='';
-    history.replaceState(null,'',url);
     try { sessionStorage.setItem(storageKey,token) } catch {}
     return {reportId,token};
   }
@@ -237,9 +238,6 @@ function useHashRoute(reports:Report[]) {
     if((raw==='report'||raw==='chat')&&id){
       try{return {view:raw,id:decodeURIComponent(id)}}catch{return {view:'home'}}
     }
-    const query = new URLSearchParams(location.search);
-    const returnedId = query.get('id');
-    if (!raw && returnedId && query.get('payment_return') === '1') return {view:'report',id:returnedId};
     return {view:'home'};
   };
   const [route,setRoute] = useState(parse);
@@ -249,7 +247,6 @@ function useHashRoute(reports:Report[]) {
     if((route.view==='report'||route.view==='chat')&&!reports.some(report=>report.id===route.id))location.hash='#home';
   },[route,reports]);
   useEffect(()=>{
-    document.body.dataset.view = route.view;
     scrollTo({top:0,behavior:'auto'});
   },[route]);
   return route;
@@ -1328,6 +1325,9 @@ function ReadyApp() {
   );
   const showHome=route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread'));
   const showDraw=route.view==='draw'&&Boolean(draft)&&!needsAnalysis;
+  useEffect(()=>{
+    document.body.dataset.view=showHome?'home':route.view;
+  },[route.view,showHome]);
   return <div className="relative min-h-screen">
     <a className="sr-only skip-link" href="#app">Skip</a>
     <Header language={language} consulting={Boolean(needsAnalysis)} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
