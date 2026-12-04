@@ -292,20 +292,46 @@
       cardReadings:rendered, deep,
     };
   }
-  async function requestOverview(report, language) {
+  async function readOverviewEvents(response, onCard) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) throw new Error('Report stream ended before the result');
+        buffer += decoder.decode(value, {stream:true});
+        let boundary;
+        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
+          const frame = buffer.slice(0,boundary);
+          buffer = buffer.slice(boundary+2);
+          if (!frame.startsWith('data: ')) continue;
+          const event = JSON.parse(frame.slice(6));
+          if (event.type === 'card') onCard(event.index,event.text);
+          if (event.type === 'result') return event.report;
+          if (event.type === 'error') throw new Error('Overview generation failed');
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async function requestOverview(report, language, fullReportTest = false, onCard) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 58000);
     try {
-      if (!report.drawReference) {
+      if (!report.drawReference && !fullReportTest) {
         const status = await fetch('/api/tarot/status', {signal: controller.signal});
         if (!status.ok) throw new Error('Overview status unavailable');
         const {enabled} = await status.json();
         if (enabled === false) return null;
         if (enabled !== true) throw new Error('Invalid overview status');
       }
-      const result = await fetch('/api/tarot/readings', {
+      const result = await fetch(fullReportTest ? '/api/tarot/readings?full_report_test=true' : '/api/tarot/readings', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json', 'Accept-Language': language},
+        headers: {'Content-Type': 'application/json', 'Accept-Language': language,
+          ...(onCard && window.ReadableStream ? {Accept:'text/event-stream'} : {})},
         signal: controller.signal,
         body: JSON.stringify({
           question: report.question, spread_id: report.spreadId || 'relationship', topic: report.topic,
@@ -315,15 +341,22 @@
         }),
       });
       if (!result.ok) throw new Error('Overview generation failed');
-      const overview = await result.json();
-      if (overview?.language !== language ||
-          typeof overview.summary !== 'string' || !overview.summary.trim()) {
+      const overview = result.headers.get('content-type')?.includes('text/event-stream')
+        ? await readOverviewEvents(result,onCard) : await result.json();
+      if (fullReportTest) {
+        const reading = overview?.test_reading;
+        if (reading?.language !== language || reading.cards?.length !== report.cards.length || !reading.synthesis?.length) {
+          throw new Error('Invalid full test reading');
+        }
+        return reading;
+      }
+      const previews = overview?.card_previews;
+      if (overview?.language !== language || typeof overview.summary !== 'string' || !overview.summary.trim() ||
+          !Array.isArray(previews) || previews.length !== report.cards.length ||
+          previews.some(value => typeof value !== 'string' || !value.trim())) {
         throw new Error('Invalid overview');
       }
-      const cardTexts = values => Array.isArray(values) && values.length===report.cards.length &&
-        values.every(value=>typeof value==='string'&&value.trim()) ? values : undefined;
-      return {summary:overview.summary.trim().slice(0,560),
-        meanings:cardTexts(overview.base_meanings),previews:cardTexts(overview.card_previews)};
+      return {summary:overview.summary.trim().slice(0,560),previews};
     } finally {
       clearTimeout(timeout);
     }
@@ -343,6 +376,10 @@
     reading.cardReadings.forEach((card, i) => {
       const heading = t(`${card.position}：【${card.name}】（${card.orientation}）`, `${card.position}: ${card.name} (${card.orientation})`);
       lines.push('', separator, '', `${i + 1}. ${heading}`);
+      if (paidReading) {
+        lines.push('', card.sections[1].text);
+        return;
+      }
       const sections = full ? card.sections : card.sections.slice(0, 2);
       for (const section of sections) lines.push('', section.title+t('：', ':'), section.text);
     });

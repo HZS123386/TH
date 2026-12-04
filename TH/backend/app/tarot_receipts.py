@@ -91,7 +91,8 @@ def tarot_receipt_router(readings, payments):
         result = {"claim_code": receipt["claim_code"], "amount": order["amount"], "order_reference": order["reference"]}
         if receipt["paid_reading"] is not None:
             return {**result, "state": "paid", "reading": receipt["paid_reading"]}
-        if retry:
+        # A confirmed buyer can start a missing job without waiting for the recovery loop.
+        if retry or not readings.checkout_failed(request_hash):
             readings.queue_checkout(request_hash)
         state = "paid_report_failed" if readings.checkout_failed(request_hash) else "paid_generating"
         return {**result, "state": state}

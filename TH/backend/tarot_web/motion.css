@@ -1,4 +1,4 @@
-/* Card movement runs during shuffle, selection and reveal. */
+/* Card movement and loading indicators. */
 .deck-grid{position:relative;isolation:isolate;perspective:900px}
 .deck-grid .deck-card{transform-origin:50% 55%}
 .deck-grid .deck-card:focus-visible>.tarot-back,.deck-grid .deck-card:active:not(:disabled)>.tarot-back{box-shadow:0 0 14px #e2b78435,inset 0 0 0 2px #1f182b,inset 0 0 0 3px #e3c19782}
@@ -19,5 +19,23 @@
 .flip-back>.tarot-back{border-radius:inherit;border-color:#d1ab7b;box-shadow:0 9px 22px #0003,inset 0 0 0 4px #1f182b,inset 0 0 0 5px #c8a58a42}
 .is-revealing .flip-inner{will-change:transform}
 body.motion-paused .deck-grid .deck-card{transition:none}
+.tarot-card-writing{display:flex;align-items:center;gap:5px;min-height:18px;color:var(--chapter-dark,#b99272)}
+.tarot-card-writing>i{width:5px;height:5px;border-radius:50%;background:currentColor;animation:tarot-writing 1.15s ease-in-out infinite}
+.tarot-card-writing>i:nth-child(2){animation-delay:.14s}
+.tarot-card-writing>i:nth-child(3){animation-delay:.28s}
+.spread-analysis-context .tarot-card-writing{display:inline-flex;vertical-align:middle;margin-inline-end:7px;color:var(--gold)}
+@keyframes tarot-writing{0%,65%,100%{opacity:.28;transform:translateY(0)}35%{opacity:.9;transform:translateY(-3px)}}
+.tarot-card-loader{display:grid;gap:11px;padding:8px 0 5px;color:#55435c;font:500 14px/1.5 var(--sans)}
+.tarot-card-loader-status{display:flex;align-items:center;gap:8px}
+.tarot-card-loader-status .tarot-card-writing>i{width:6px;height:6px}
+.tarot-card-loader-lines{display:grid;gap:7px}
+.tarot-card-loader-lines>i{
+  height:8px;
+  border-radius:4px;
+  background:linear-gradient(95deg,#e5d7c1 24%,#fff6e6 50%,#e5d7c1 76%) 100% 0/200% 100%;
+  animation:tarot-card-shimmer 1.35s linear infinite;
+}
+.tarot-card-loader-lines>i:last-child{width:72%}
+@keyframes tarot-card-shimmer{to{background-position:-100% 0}}
 @media(max-width:760px){.card-flip{aspect-ratio:.6;border-radius:6px}}
-@media(prefers-reduced-motion:reduce){.deck-grid .deck-card{transition:none}.tarot-flight{display:none}}
+@media(prefers-reduced-motion:reduce){.deck-grid .deck-card{transition:none}.tarot-flight{display:none}.tarot-card-writing>i{animation:none;opacity:.65}.tarot-card-loader-lines>i{animation:none;background:#e5d7c1}}

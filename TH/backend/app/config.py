@@ -78,6 +78,7 @@ class Settings:
     sunlands_province_id: str = ""
     sunlands_merchant_notify_uri: str = ""
     tarot_checkout_enabled: bool = False
+    tarot_full_report_test: bool = False
     tarot_sunlands_return_url: str = ""
     tarot_sunlands_dev_return_url: str = ""
     tarot_sunlands_item_no: str = ""
@@ -164,6 +165,7 @@ class Settings:
             sunlands_province_id=os.getenv("SUNLANDS_PROVINCE_ID", ""),
             sunlands_merchant_notify_uri=os.getenv("SUNLANDS_MERCHANT_NOTIFY_URI", ""),
             tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
+            tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
             tarot_sunlands_return_url=os.getenv("TAROT_SUNLANDS_RETURN_URL", ""),
             tarot_sunlands_dev_return_url=os.getenv("TAROT_SUNLANDS_DEV_RETURN_URL", ""),
             tarot_sunlands_item_no=os.getenv("TAROT_SUNLANDS_ITEM_NO", ""),

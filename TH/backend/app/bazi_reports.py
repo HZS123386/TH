@@ -355,6 +355,7 @@ class BaziReports:
         config = self.config
         model = model or config.model
         progress = report_progress_context.get()
+        progress_interval = 8 if bundle.get("stage") == "preview" or bundle.get("reading") == "tarot" else 64
         provider = self.provider
         model_input = self.model_input(bundle)
         if correction:
@@ -501,7 +502,7 @@ class BaziReports:
                                     if output_size > 50000:
                                         raise InvalidBaziReport("upstream_size")
                                     fragments.append(fragment)
-                                    if progress and not repair_fields and output_size - observed_size >= (8 if bundle.get("stage") == "preview" else 64):
+                                    if progress and not repair_fields and output_size - observed_size >= progress_interval:
                                         progress("".join(fragments))
                                         observed_size = output_size
                         raw = "".join(fragments)

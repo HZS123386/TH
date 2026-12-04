@@ -5,10 +5,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
 from backend.app.main import create_app
 from backend.app.storage import Storage
-from backend.app.tarot_readings import PRODUCT_SPREADS, WORD_CARD_MEANINGS, TarotReadings, TarotRequest
+from backend.app.tarot_readings import (
+    PRODUCT_SPREADS, WORD_CARD_MEANINGS, TarotOverviewRequest, TarotReadings, TarotRequest, TarotWriter,
+    publish_card_interpretations,
+)
 
 
 CARD_IDS = {
@@ -17,30 +21,39 @@ CARD_IDS = {
 }
 COPIES = {
     "zh": ("先看看你最在意的条件", "这组牌提醒你先把已经发生的事写下来，再想你想怎样回应。",
-           "今天可以先记下一项最重要的需要。", "确认边界",
+           "今天先问自己一句‘我眼下最需要确认的是什么？’", "确认边界",
            "这张牌像在说，你可以给自己的决定留一点余地。", "放回咱们的选择里，这一位指向可能还没确认的条件。这个条件一变，原本更适合的方向也可能会变。"),
     "th": ("ค่อยทบทวนสิ่งที่สำคัญ", "ไพ่ชุดนี้ชวนให้ทบทวนสิ่งที่เกิดขึ้นจริง แล้วดูว่าคุณอยากตอบอย่างไร",
            "ลองจดความต้องการที่สำคัญที่สุดหนึ่งข้อ", "ขอบเขต",
            "ไพ่ใบนี้เหมือนชวนให้คุณเผื่อเวลาให้ตัวเองได้ตัดสินใจ", "เราลองดูด้วยกันว่าเงื่อนไขไหนที่คุณอยากรู้ให้ชัดก่อนเลือก"),
 }
+POSITION_SIGNALS = {
+    "zh": ("这个牌位上的正位指向一段经历的收尾和回顾。", "这个牌位上的逆位指向手头还有细节没有收好。"),
+    "th": ("ไพ่ตั้งตรงในตำแหน่งนี้ชี้ไปที่การทบทวนสิ่งที่ทำสำเร็จแล้ว", "ไพ่กลับหัวในตำแหน่งนี้ชี้ไปที่รายละเอียดที่ยังต้องจัดการ"),
+}
 SYNTHESES = {
     "zh": [
         "这道题难在眼下的选择和你真正想保住的东西可能不是同一回事。几张牌连起来，可以先看看你在比较不同方向时是否用了一样的标准。一个方案听起来有吸引力，实际需要的时间和手边能投入的时间却可能对不上。",
-        "有时迟迟没有决定，是因为还缺一个能从外部查清的条件。有时条件已经明确，只是没试过，心里没有底。可以看看前一次类似的尝试停在了哪儿。如果当时缺的是时间，就先核对安排。如果缺的是把握，就看有没有一小步能试。",
-        "如果用现有的条件就能做出一个小结果，值得先试试看，因为结果可以帮你判断要不要继续投入。若第一步需要先承诺很久或者等别人给答复，就先问清具体限制，留下回头比较的余地。这样即使改方向，也能知道自己依据的是什么。",
+        "迟迟没有决定有两条线索值得核对，一条是外部条件还没问清，另一条是有了信息却缺一次实际试做。先回看上一次类似的尝试停在哪一步。时间不足需要重新排安排，缺少把握则要从能当场看到结果的一步起手。",
+        "当前最值得先投入的是手上条件足够支撑的小尝试。它能帮你判断要不要继续投入。需要提前承诺很久的安排应当往后放，把限制和答复时间问清，再留一段时间比较。这样即使改方向，你也知道这次决定是依据什么做出的。",
     ],
     "th": [
         "ความยากของคำถามนี้อาจอยู่ที่สิ่งที่คุณอยากรักษาไว้กับสิ่งที่อยากเปลี่ยนยังไม่ไปทางเดียวกัน ลองดูว่าคุณให้ความสำคัญกับเงื่อนไขเดียวกันในแต่ละทางเลือกหรือเปล่า",
-        "ถ้ายังขาดข้อมูลสำคัญ ความลังเลอาจคลี่คลายได้เมื่อรู้เงื่อนไขนั้น แต่ถ้าข้อมูลครบแล้วและยังไม่แน่ใจ ลองนึกถึงครั้งก่อนว่าอะไรที่ทำให้การลงมือทำติดขัดจริง",
-        "ถ้าทดลองได้ด้วยเวลาและทรัพยากรที่มีอยู่ การเริ่มจากก้าวเล็กจะช่วยให้เห็นผลก่อนตัดสินใจ แต่ถ้าต้องผูกพันระยะยาวตั้งแต่แรก ควรรอจนรู้เงื่อนไขที่จะเปลี่ยนทางได้",
+        "ข้อมูลสำคัญที่ยังขาดเป็นจุดแรกที่ควรตรวจสอบ การรู้เงื่อนไขนั้นจะช่วยคลายความลังเลได้ อีกด้านหนึ่งคือลองย้อนดูว่าครั้งก่อนอะไรทำให้การลงมือทำติดขัดจริง",
+        "การเริ่มจากก้าวเล็กด้วยเวลาและทรัพยากรที่มีจะช่วยให้เห็นผลก่อนตัดสินใจ ส่วนทางที่ต้องผูกพันระยะยาวตั้งแต่แรกควรรอจนรู้ข้อจำกัดที่อาจเปลี่ยนทางเลือกได้",
     ],
 }
 
 
+def expected_card_prose(language, reversed):
+    return (" " if language == "th" else "").join((POSITION_SIGNALS[language][reversed], COPIES[language][5], COPIES[language][2]))
+
+
 @pytest.fixture
-def tarot_settings(postgres_url):
+def tarot_settings(postgres_url, request):
+    model = getattr(request, "param", "test")
     return Settings(database_url=postgres_url,
-                    providers={"qwen": ProviderConfig(key="writer-test-key", base_url="https://writer.example/v1", model="test")})
+                    providers={"qwen": ProviderConfig(key="writer-test-key", base_url="https://writer.example/v1", model=model)})
 
 
 @pytest.fixture
@@ -54,8 +67,12 @@ def tarot_client(tarot_settings, monkeypatch):
         if behavior.get("writer_down"):
             return httpx.Response(503)
         payload = json.loads(request.content)
+        behavior.setdefault("models", []).append(payload["model"])
+        if behavior.get("flash_unavailable") and payload["model"] == "qwen3.7-flash":
+            return httpx.Response(404)
         bundle = json.loads(payload["messages"][1]["content"])
         prompts.append(bundle)
+        behavior.setdefault("instructions", []).append(payload["messages"][0]["content"])
         if bundle.get("stage") == "question_analysis":
             story = behavior.pop("first_plan", behavior["plan"])
         elif bundle.get("stage") == "spread_focus":
@@ -68,13 +85,18 @@ def tarot_client(tarot_settings, monkeypatch):
 
     def write_report(bundle):
         headline, summary, step, keyword, _, interpretation = COPIES[bundle["language"]]
-        story = {"headline": headline, "summary": summary, "next_step": step, "cards": [
-            {"id": card["id"], "reversed": card["reversed"], "keyword": keyword,
-             "interpretation": interpretation}
+        story = {"summary": summary, "cards": [
+            {"id": card["id"], "reversed": card["reversed"],
+             "position_signal": POSITION_SIGNALS[bundle["language"]][card["reversed"]],
+             "interpretation": interpretation, "action": step}
             for card in bundle["cards"]
         ]}
         if bundle["include_synthesis"]:
-            story["synthesis"] = SYNTHESES[bundle["language"]]
+            story.update(headline=headline, next_step=step, synthesis=SYNTHESES[bundle["language"]])
+            for card in story["cards"]:
+                card["keyword"] = keyword
+            if behavior.pop("hypothetical_aside_once", False):
+                story["synthesis"] = [*story["synthesis"][:-1], story["synthesis"][-1] + "若他主动回应，就说明愿意进一步沟通。"]
         if behavior.pop("overconfident_report_once", False):
             story["summary"] = "先整理现有条件。再观察手边的变化。最后决定先试哪一步。"
             story["synthesis"] = ["先看看手里的条件。"]
@@ -85,10 +107,11 @@ def tarot_client(tarot_settings, monkeypatch):
         if behavior.get("wrong_orientation"):
             story["cards"][0]["reversed"] = not story["cards"][0]["reversed"]
         if behavior.get("wrong_language") or behavior.pop("wrong_language_once", False):
-            story["cards"][0]["keyword"] = "Lost direction"
-            story["cards"][0]["meaning"] = "This card is about reflection."
+            story["summary"] = "Look for what you can do first."
         if behavior.pop("jargon_once", False):
             story["cards"][0]["interpretation"] = "在技能匹配上，这里指向如何让专业能力服务于关键目标。"
+        if behavior.pop("missing_card_action_once", False):
+            story["cards"][0].pop("action")
         if "correction" in bundle:
             replacements = {}
             for name, path in bundle["correction"]["fields"].items():
@@ -100,7 +123,7 @@ def tarot_client(tarot_settings, monkeypatch):
         return story
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
-    with TestClient(create_app(tarot_settings)) as client:
+    with TestClient(create_app(tarot_settings), base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
         yield client, prompts, behavior
 
 
@@ -135,8 +158,9 @@ def test_tarot_draw_draft_saves_final_plan_and_rejects_an_old_revision(postgres_
     }
 
 
-def test_tarot_report_reuses_the_saved_question_plan_and_order(tarot_client, postgres_url):
-    client, prompts, _ = tarot_client
+@pytest.mark.parametrize("tarot_settings", ["qwen3.7-plus"], indirect=True)
+def test_tarot_report_reuses_the_saved_question_plan_and_order(tarot_client, postgres_url, tarot_settings):
+    client, prompts, behavior = tarot_client
     names = [("你的看法", "มุมมองของคุณ"), ("对方态度", "ท่าทีของอีกฝ่าย"), ("关系走向", "แนวโน้มความสัมพันธ์")]
     questions = [("哪些回应让你觉得她在疏远你？", "คำตอบแบบไหนทำให้คุณรู้สึกว่าเธอเริ่มห่างออกไป"),
                  ("她最近回应你时有什么变化？", "ช่วงนี้วิธีตอบของเธอเปลี่ยนไปอย่างไร"),
@@ -165,16 +189,59 @@ def test_tarot_report_reuses_the_saved_question_plan_and_order(tarot_client, pos
     assert client.post("/api/tarot/readings", json=read).status_code == 200
     assert prompts[0]["question"] == draft["original_question"]
     assert prompts[0]["background"] == draft["background"]
+    assert prompts[0]["question_analysis"] == plan["analysis"]["zh"]
     assert prompts[0]["core_question"] == plan["core_question"] and prompts[0]["intent"] == plan["intent"]
+    assert prompts[0]["spread_name"] == "关系评估"
+    assert "where the interaction is heading" in prompts[0]["spread_purpose"]
+    assert [card["position"] for card in prompts[0]["cards"]] == [
+        "your view of the relationship", "the other person's possible attitude", "relationship trend",
+    ]
+    assert [card["position_name"] for card in prompts[0]["cards"]] == [name[0] for name in names]
     assert [card["position_question"] for card in prompts[0]["cards"]] == [question[0] for question in questions]
+    instructions = behavior["instructions"][0]
+    assert "core_question, spread_purpose, the card's fixed position" in instructions
+    assert "unrelated meaning, all textbook explanations" in instructions
     assert [card["id"] for card in prompts[0]["cards"]] == [card["id"] for card in choices]
     assert client.post("/api/tarot/readings", json={**read, "cards": choices[::-1]}).status_code == 409
+    behavior["flash_unavailable"] = True
     assert client.post("/api/tarot/readings", json={**read, "language": "th"}).status_code == 200
+    assert prompts[1]["question_analysis"] == plan["analysis"]["th"]
     assert [card["position_question"] for card in prompts[1]["cards"]] == [question[1] for question in questions]
     with Storage(postgres_url).connect() as db:
         row = db.execute("SELECT drawn_cards FROM tarot_draw_drafts WHERE report_id=%s", (reference["report_id"],)).fetchone()
     assert row["drawn_cards"] == [{"sequence": i, "card_id": card["id"], "reversed": card["reversed"]}
                                  for i, card in enumerate(choices, 1)]
+
+    readings = TarotReadings(Storage(tarot_settings.database_url), tarot_settings, asyncio.Semaphore(1))
+    body = TarotRequest.model_validate({key: value for key, value in read.items() if key != "draw_reference"})
+    saved_plan = readings.bind_draw_plan(body, reference["report_id"])
+    behavior["flash_unavailable"] = False
+    behavior["hypothetical_aside_once"] = True
+    report = asyncio.run(readings.read(body, "tarot:test", saved_plan))
+    assert report["synthesis"] == SYNTHESES["zh"]
+    assert prompts[2]["question_analysis"] == plan["analysis"]["zh"]
+    assert prompts[2]["include_synthesis"] is True
+    assert prompts[2]["core_question"] == prompts[0]["core_question"]
+    assert prompts[2]["cards"] == prompts[0]["cards"]
+    assert "unrelated meaning, all textbook explanations" in behavior["instructions"][2]
+    assert behavior["models"] == ["qwen3.7-flash", "qwen3.7-flash", "qwen3.7-plus", "qwen3.7-flash"]
+
+    test_path = "/api/tarot/readings?full_report_test=true"
+    assert client.post(test_path, json=read).status_code == 404
+    tarot_settings.tarot_full_report_test = True
+    assert client.post(test_path, json=read, headers={"Host": "fate.example"}).status_code == 404
+    behavior["flash_unavailable"] = True
+    result = client.post(test_path, json=read, headers={"Accept": "text/event-stream"})
+    assert result.status_code == 200
+    frames = [json.loads(line[6:]) for line in result.text.splitlines() if line.startswith("data: ")]
+    assert frames[:-1] == [{"type": "card", "index": index, "text": expected_card_prose("zh", card["reversed"])}
+                           for index, card in enumerate(choices)]
+    assert frames[-1] == {"type": "result", "report": {"test_reading": report}}
+    assert prompts[3]["question_analysis"] == plan["analysis"]["zh"]
+    assert behavior["models"][-2:] == ["qwen3.7-flash", "qwen3.7-plus"]
+    assert "test_reading" not in client.post("/api/tarot/readings", json=read).json()
+    with Storage(postgres_url).connect() as db:
+        assert db.execute("SELECT 1 FROM tarot_receipts WHERE report_id=%s", (reference["report_id"],)).fetchone() is None
 
 
 def test_tarot_matches_main_intent_and_returns_fixed_position_names(tarot_client):
@@ -187,8 +254,9 @@ def test_tarot_matches_main_intent_and_returns_fixed_position_names(tarot_client
                for key, roles in PRODUCT_SPREADS.items()}
     options["relationship-assessment"] = names
     behavior["plan"] = {
-        "analysis": COPIES["zh"][1], "analysis_translation": COPIES["th"][1],
-        "core_question": question, "intent": "current_state", "spread_id": "relationship-assessment",
+        "restated_question": "好，我们就看看你们现在算是什么关系？",
+        "translated_question": "ตอนนี้ความสัมพันธ์ของคุณสองคนเป็นแบบไหน",
+        "intent": "current_state", "spread_id": "relationship-assessment",
         "position_questions": [{"zh": f"这段来往的第{i}个具体观察点是什么？", "th": f"ควรสังเกตอะไรในข้อที่ {i}"} for i in range(1, 4)],
     }
 
@@ -199,7 +267,13 @@ def test_tarot_matches_main_intent_and_returns_fixed_position_names(tarot_client
     assert response.status_code == 200
     result = response.json()
     assert result["spread_id"] == "relationship-assessment"
-    assert result["plan"]["core_question"] == question and result["plan"]["intent"] == "current_state"
+    assert result["analysis"] == "好，我们就看看你们现在算是什么关系。先在心里想一想你在意的这件事，慢慢静下来。准备好了，我们就开始抽牌。"
+    assert result["plan"]["analysis"] == {
+        "zh": result["analysis"],
+        "th": "เรามาดูกันว่าตอนนี้ความสัมพันธ์ของคุณสองคนเป็นแบบไหน ลองนึกถึงเรื่องที่คุณใส่ใจ แล้วค่อย ๆ ทำใจให้สงบ ถ้าพร้อมแล้ว เรามาเริ่มเลือกไพ่กันนะ",
+    }
+    assert result["plan"]["core_question"] == "你们现在算是什么关系"
+    assert result["plan"]["intent"] == "current_state"
     assert [position["name"] for position in result["plan"]["positions"]] == names
     assert set(prompts[0]["spread_roles"]) == set(PRODUCT_SPREADS)
     assert "spread_options" not in prompts[0]
@@ -215,8 +289,9 @@ def test_tarot_open_work_question_retries_a_presumed_next_task(tarot_client):
         {"zh": "做过之后怎么看要不要继续？", "th": "หลังจากลองแล้วจะดูอย่างไรว่าควรทำต่อไหม"},
     ]
     behavior["plan"] = {
-        "analysis": COPIES["zh"][1], "analysis_translation": COPIES["th"][1],
-        "core_question": question, "intent": "action", "position_questions": angles,
+        "restated_question": "你接下来的工作可以从哪一步做起",
+        "translated_question": "คุณควรเริ่มงานจากขั้นตอนไหน",
+        "intent": "action", "position_questions": angles,
     }
     assumed = {"zh": "你的技能如何匹配下一个关键任务？", "th": "ทักษะของคุณเหมาะกับงานสำคัญชิ้นถัดไปอย่างไร"}
     behavior["first_plan"] = {**behavior["plan"], "position_questions": [angles[0], assumed, angles[2]]}
@@ -267,6 +342,10 @@ def test_tarot_draw_first_saves_angles_and_binds_actual_cards(tarot_client, post
     assert client.post("/api/tarot/readings", json={**args, "cards": cards[::-1]}).status_code == 409
     assert client.post("/api/tarot/readings", json=args).status_code == 200
     assert prompts[-1]["core_question"] == plan["core_question"]
+    if question:
+        assert prompts[-1]["question_analysis"] == plan["analysis"]["zh"]
+    else:
+        assert "question_analysis" not in prompts[-1]
     assert [card["position_question"] for card in prompts[-1]["cards"]] == spoken_questions
     with Storage(postgres_url).connect() as db:
         result = db.execute("SELECT question_plan, drawn_cards FROM tarot_draw_drafts WHERE report_id=%s",
@@ -293,8 +372,10 @@ def test_tarot_uses_original_order_orientation_and_question(tarot_client, spread
     report = response.json()
     meanings = [WORD_CARD_MEANINGS[language][card["id"]][card["reversed"]] for card in choices]
     assert report == {"source": "word", "language": language, "summary": COPIES[language][1],
-                      "base_meanings": meanings, "card_previews": [COPIES[language][5]] * count}
+                      "base_meanings": meanings,
+                      "card_previews": [expected_card_prose(language, card["reversed"]) for card in choices]}
     assert len(prompts) == 1 and prompts[0]["question"] == question
+    assert prompts[0]["core_question"] == question
     assert prompts[0]["include_synthesis"] is False
     assert [{"id": card["id"], "reversed": card["reversed"]} for card in prompts[0]["cards"]] == choices
     assert [card["meaning"] for card in prompts[0]["cards"]] == meanings
@@ -325,32 +406,106 @@ def test_tarot_rejects_mismatched_cards_and_upstream_failures(tarot_client):
     assert len(prompts) == 1
 
 
+@pytest.mark.parametrize("tarot_settings", ["qwen3.7-plus"], indirect=True)
 def test_tarot_repairs_wrong_language_and_jargon_without_changing_cards(tarot_client):
     client, prompts, behavior = tarot_client
     body = {"question": "眼前这件事我可以做什么？", "spread_id": "single", "language": "zh",
             "topic": "general", "cards": [{"id": 0, "reversed": True}]}
     behavior["wrong_language_once"] = True
     behavior["jargon_once"] = True
+    behavior["missing_card_action_once"] = True
     repaired = client.post("/api/tarot/readings", json=body)
     assert repaired.json() == {"source": "word", "language": "zh", "summary": COPIES["zh"][1],
                                "base_meanings": [WORD_CARD_MEANINGS["zh"][0][True]],
-                               "card_previews": [COPIES["zh"][5]]}
+                               "card_previews": [expected_card_prose("zh", True)]}
     assert len(prompts) == 2
     repair = prompts[1].pop("correction")
     assert repair["fields"] == {
-        "card_1_keyword": ["cards", 0, "keyword"],
+        "summary": ["summary"],
         "card_1_interpretation": ["cards", 0, "interpretation"],
+        "card_1_action": ["cards", 0, "action"],
     }
     draft = json.loads(repair["draft"])
-    assert draft["summary"] == COPIES["zh"][1]
-    assert draft["cards"] == [{"id": 0, "reversed": True, "meaning": "This card is about reflection.", "keyword": None,
-                               "interpretation": None}]
+    assert draft == {"summary": None, "cards": [{"id": 0, "reversed": True, "position_signal": POSITION_SIGNALS["zh"][True],
+                                                 "interpretation": None, "action": None}]}
+    assert behavior["models"] == ["qwen3.7-flash", "qwen3.7-plus"]
     assert "Simplified Chinese" in prompts[1].pop("writing_rules") and prompts[0] == prompts[1]
 
     behavior["wrong_language"] = True
     rejected = client.post("/api/tarot/readings", json={**body, "question": "我该怎么做下一步？"})
     assert rejected.status_code == 503 and rejected.json()["code"] == "upstream_unavailable"
     assert len(prompts) == 4
+
+
+def test_tarot_direct_reading_streams_completed_sentences():
+    card = {"id": CARD_IDS["world"], "reversed": False}
+    bundle = {"language": "zh", "question": "我最近顺利吗？", "include_synthesis": False,
+              "cards": [{**card, "meaning": WORD_CARD_MEANINGS["zh"][card["id"]][False]}]}
+    _, summary, step, _, _, _ = COPIES["zh"]
+    signal = POSITION_SIGNALS["zh"][False]
+    reading = {**card, "position_signal": signal, "action": step,
+               "interpretation": "如果你惦记的事只差最后确认，接下来就会有进展。"}
+    story = {"summary": summary, "cards": [reading]}
+    with pytest.raises(InvalidBaziReport) as error:
+        TarotWriter.validate(json.dumps(story), bundle)
+    assert error.value.repair_fields == {"card_1_interpretation": ("cards", 0, "interpretation")}
+
+    reading["interpretation"] = "这张牌的基础牌义是阶段的完成与新的开始。"
+    with pytest.raises(InvalidBaziReport) as error:
+        TarotWriter.validate(json.dumps(story), bundle)
+    assert error.value.repair_fields == {"card_1_interpretation": ("cards", 0, "interpretation")}
+
+    first_sentence = "进展主要体现在收好手头这一段。"
+    reading["interpretation"] = first_sentence + "眼下最值得确认的是仍悬着的那个细节。"
+    prefix = '{"cards": [' + json.dumps({**card, "position_signal": signal}, ensure_ascii=False)[:-1]
+    updates = []
+    published = {}
+    publish_card_interpretations(prefix, bundle, published, lambda i, text: updates.append((i, text)))
+    publish_card_interpretations(prefix + ', "interpretation": "' + first_sentence + "眼下最值得", bundle, published,
+                                 lambda i, text: updates.append((i, text)))
+    assert updates == [(0, signal), (0, signal + first_sentence)]
+    assert TarotWriter.validate(json.dumps(story), bundle)["cards"][0]["interpretation"] == signal + reading["interpretation"] + step
+
+
+def test_tarot_refresh_replays_and_continues_the_same_preview(monkeypatch):
+    async def read_after_refresh():
+        settings = Settings(providers={"qwen": ProviderConfig(key="test-key", base_url="https://writer.example/v1", model="test")})
+        readings = TarotReadings(None, settings, asyncio.Semaphore(1))
+        body = TarotOverviewRequest(question="最近这件事该怎么处理？", spread_id="single", language="zh", topic="general",
+                                   cards=[{"id": 21, "reversed": False}])
+        started, replayed, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        calls, previous, refreshed = [], [], []
+        opening = "正位提醒你先处理还没有收尾的环节。"
+        complete = opening + "把仍在等确认的那件事列出来。"
+
+        async def generate(body, network, key, plan, *, on_card):
+            calls.append(key)
+            on_card(0, opening)
+            started.set()
+            await finish.wait()
+            on_card(0, complete)
+            return {"summary": opening}
+
+        def after_refresh(index, text):
+            refreshed.append((index, text))
+            replayed.set()
+
+        monkeypatch.setattr(readings, "generate", generate)
+        async with asyncio.timeout(2):
+            first = asyncio.create_task(readings.read(body, "test", on_card=lambda i, text: previous.append((i, text))))
+            await started.wait()
+            second = asyncio.create_task(readings.read(body, "test", on_card=after_refresh))
+            await replayed.wait()
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            finish.set()
+            assert await second == {"summary": opening}
+        assert len(calls) == 1
+        assert previous == [(0, opening)]
+        assert refreshed == [(0, opening), (0, complete)]
+
+    asyncio.run(read_after_refresh())
 
 
 def test_tarot_repairs_short_synthesis_and_other_prose_without_redrawing(tarot_client, tarot_settings):

@@ -17,6 +17,9 @@ assert.ok(runtime.length < 380_000, `tarot runtime is unexpectedly large: ${runt
 assert.ok(!runtime.includes('innerHTML='), 'domain bundle must not render UI');
 assert.ok(!runtime.includes('TarotMotion'), 'legacy motion runtime must not ship');
 assert.ok((await stat(path.join(root, 'tarot-domain.js.br'))).size < 90_000, 'tarot domain Brotli is too large');
+for (const file of ['content.js', 'core.js', 'reading.js']) {
+  assert.ok((await stat(path.join(root, file))).size > 0, `missing admin runtime ${file}`);
+}
 
 const files = await readdir(path.join(root, 'assets'));
 assert.ok(files.some(file => /^tarot-app-.*\.js$/.test(file)));

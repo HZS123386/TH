@@ -32,6 +32,9 @@ const drawDraftSaves=new WeakMap();
 const paymentJobs=new WeakSet();
 const selectedPaymentMethod=report=>paymentStates.get(report)?.method??defaultPaymentMethod;
 let checkoutOptions=null, loadingCheckout=false;
+const fullReportTestRequested=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)&&
+ new URLSearchParams(location.search).get('full_report_test')==='1';
+let fullReportTest=false;
 let motionBusy=false,motionEpoch=0,drawNeedsShuffle=false,freshReportId=null,motionEnabled=!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const L=v=>typeof v==='string'?v:(v?.[lang]||v?.zh||'');
 const t=(zh,th)=>lang==='th'?th:zh;
@@ -291,14 +294,14 @@ function drawSlotContent(index, filled) {
 }
 
 function drawSlots(count) {
-  const labelsBelow = spreadOf(draft).questionFirst;
+  const {questionFirst: labelsBelow, layout = 'row'} = spreadOf(draft);
   const slots = Array.from({length:count}, (_, index) => {
     const filled = draft.selected[index] !== undefined;
     const label = esc(position(index, draft));
     const slot = `<div class="card-slot${filled?' filled':''}" title="${label}">${drawSlotContent(index,filled)}</div>`;
     return labelsBelow ? `<div class="draw-slot">${slot}<span class="slot-label">${label}</span></div>` : slot;
   });
-  return `<div class="selected-slots" data-count="${count}" data-labels="${labelsBelow?'below':'above'}" aria-label="${t('已选牌位','ตำแหน่งไพ่ที่เลือก')}" aria-live="polite">${slots.join('')}</div>`;
+  return `<div class="selected-slots" data-count="${count}" data-labels="${labelsBelow?'below':'above'}" data-spread-layout="${layout}" aria-label="${t('已选牌位','ตำแหน่งไพ่ที่เลือก')}" aria-live="polite">${slots.join('')}</div>`;
 }
 
 function drawStatus(remaining) {
@@ -340,8 +343,10 @@ function drawPage(){const count=countOf(draft),remaining=count-draft.selected.le
 function spread(r,reading){return `<div class="report-spread" data-count="${r.cards.length}">${r.cards.map((c,i)=>`<article class="report-card"><span class="position-label">0${i+1} / ${esc(reading.cardReadings[i].position)}</span><div class="card-flip"><div class="flip-inner"><div class="flip-front">${cardFace(c,true)}</div><div class="flip-back" aria-hidden="true">${cardBack()}</div></div></div><span class="card-orientation">${c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง')}</span></article>`).join('')}</div>`}
 let reportAssetsPromise = null;
 let reportAssetsReady = false;
-let wordCardMeanings = null;
 const overviewStates = new WeakMap();
+const testReadings = new WeakMap();
+const partialReadings = new WeakMap();
+const writingDots = '<span class="tarot-card-writing" aria-hidden="true"><i></i><i></i><i></i></span>';
 
 function loadReportAssets() {
   if (reportAssetsPromise) return reportAssetsPromise;
@@ -350,9 +355,9 @@ function loadReportAssets() {
   const bundled = typeof window.TarotReading?.build === 'function';
   const marker = $('#line-handoff-styles');
   const assets = bundled ? [] : ['report.css', 'value.css', 'report-story.css', 'report-classic.css'].map(href =>
-    Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=23.18` })
+    Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=${href==='report-story.css'?'23.20':'23.18'}` })
   );
-  if (!bundled) assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.56' }));
+  if (!bundled) assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.60' }));
 
   // Preserve stylesheet order and reuse one request per resource.
   const loads = assets.map(asset => new Promise(resolve => {
@@ -360,11 +365,8 @@ function loadReportAssets() {
     asset.onerror = () => resolve(false);
     document.head.insertBefore(asset, marker);
   }));
-  const meaningsLoad = fetch('assets/tarot-word-meanings.json')
-    .then(response=>response.ok?response.json():null).catch(()=>null);
-  reportAssetsPromise = Promise.all([meaningsLoad,...loads]).then(([meanings,...results]) => {
+  reportAssetsPromise = Promise.all(loads).then(results => {
     if (results.every(Boolean) && typeof window.TarotReading?.build === 'function') {
-      wordCardMeanings = meanings;
       reportAssetsReady = true;
       return;
     }
@@ -386,19 +388,16 @@ function showReportLoading(epoch) {
   });
 }
 
-const REPORT_OVERVIEW_VERSION = 11;
+const REPORT_OVERVIEW_VERSION = 17;
 const reportOverview = (report,language) => report?.overviewVersion === REPORT_OVERVIEW_VERSION
  ? report.overviews?.[language] : undefined;
 
 function readingOf(r){
- const paid=paymentStates.get(r)?.reading;
- const language=paid?.language||lang;
- const reading=window.TarotReading.build(r,language,paid);
- const overview=reportOverview(r,lang);
- const meanings=wordCardMeanings?.[language];
- const base=meanings?r.cards.map(card=>meanings[card.id][Number(card.reversed)]):overview?.meanings;
- base?.forEach((meaning,i)=>{reading.cardReadings[i].sections[0].text=meaning});
- if(!paid&&overview){
+ const fullReading=fullReportTest?testReadings.get(r)?.[lang]:paymentStates.get(r)?.reading;
+ const language=fullReading?.language||lang;
+ const reading=window.TarotReading.build(r,language,fullReading);
+ const overview=fullReportTest?null:reportOverview(r,lang);
+ if(!fullReading&&overview){
   reading.overallIntro=overview.summary;
   overview.previews?.forEach((preview,i)=>{reading.cardReadings[i].sections[1].text=preview});
  }
@@ -407,31 +406,46 @@ function readingOf(r){
 function reportOverviewFeedback(report,language){
  if(paymentStates.get(report)?.reading)return '';
  const state=overviewStates.get(report)?.[language];
- if(state==='loading')return `<p class="fine-print">${t('正在生成解读总览…','กำลังสร้างสรุปคำอ่าน…')}</p>`;
- if(state==='failed')return `<p class="fine-print">${t('解读总览暂时无法生成。','ยังสร้างสรุปคำอ่านไม่ได้ในขณะนี้')}</p>
-  <button type="button" class="text-button" data-action="retry-report-overview">${t('重试生成总览','ลองสร้างสรุปอีกครั้ง')}</button>`;
+ if(fullReportTest&&testReadings.get(report)?.[language])return `<p class="fine-print">${t('本地完整报告测试','ทดสอบคำอ่านฉบับเต็มในเครื่อง')}</p>`;
+ if(state==='loading')return `<p class="fine-print">${fullReportTest?t('正在生成完整报告…','กำลังสร้างคำอ่านฉบับเต็ม…'):t('正在生成逐张解读…','กำลังสร้างคำอ่านทีละใบ…')}</p>`;
+ if(state==='failed')return `<p class="fine-print">${fullReportTest?t('完整报告暂时无法生成。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ในขณะนี้'):t('逐张解读暂时无法生成。','ยังสร้างคำอ่านทีละใบไม่ได้ในขณะนี้')}</p>
+  <button type="button" class="text-button" data-action="retry-report-overview">${t('重试生成解读','ลองสร้างคำอ่านอีกครั้ง')}</button>`;
  return '';
 }
 function updateReportOverview(report,language){
  if(currentView!=='report'||activeReport!==report||lang!==language)return;
- const overview=reportOverview(report,language), text=$('#report-overview-text'), status=$('#report-overview-status');
- if(text&&overview&&!paymentStates.get(report)?.reading){
-  text.textContent=overview.summary;
+ const overview=fullReportTest?null:reportOverview(report,language), text=$('#report-overview-text'), status=$('#report-overview-status');
+ if(!paymentStates.get(report)?.reading){
+  if(text&&overview)text.textContent=overview.summary;
   const chapters=$('#report-chapters');
-  if(chapters&&(overview.meanings||overview.previews))chapters.outerHTML=reportChapters(report,readingOf(report));
+  if(chapters)chapters.outerHTML=reportChapters(report,readingOf(report));
  }
  if(status)status.innerHTML=reportOverviewFeedback(report,language);
 }
 async function improveReportOverview(report,language,retry=false){
- if(!report||reportOverview(report,language)||paymentStates.get(report)?.reading)return;
+ if(!report||(fullReportTest?testReadings.get(report)?.[language]:reportOverview(report,language)||paymentStates.get(report)?.reading))return;
  const states=overviewStates.get(report)||{};
  const state=states[language];
  if(state&&!(state==='failed'&&retry))return;
  states[language]='loading';
  overviewStates.set(report,states);
+ const partials=partialReadings.get(report)||{};
+ const pendingCards=partials[language]=[];
+ partialReadings.set(report,partials);
  updateReportOverview(report,language);
  try{
-  const overview=await window.TarotReading.requestOverview({...report,question:questionOf(report)},language);
+  const overview=await window.TarotReading.requestOverview({...report,question:questionOf(report)},language,fullReportTest,(index,text)=>{
+   if(!Number.isInteger(index)||index<0||index>=report.cards.length||typeof text!=='string'||!text.trim())return;
+   pendingCards[index]=text;
+   updateReportOverview(report,language);
+  });
+  delete partials[language];
+  if(fullReportTest){
+   testReadings.set(report,{...testReadings.get(report),[language]:overview});
+   states[language]='finished';
+   if(currentView==='report'&&activeReport===report&&lang===language)render();
+   return;
+  }
   if(overview&&reports.includes(report)){
    if(report.overviewVersion!==REPORT_OVERVIEW_VERSION)report.overviews={};
    report.overviews={...report.overviews,[language]:overview};
@@ -457,17 +471,27 @@ function reportReadingMask(){
 
 function reportChapters(r,reading){
  const unlocked=reportUnlocked(r);
- const overview=reportOverview(r,lang);
- const hasBasicMeanings=wordCardMeanings?.[lang]||overview?.meanings;
- const freeSectionCount=overview?.previews ? 2 : hasBasicMeanings ? 1 : 0;
+ const ready=unlocked||(!fullReportTest&&Boolean(reportOverview(r,lang)?.previews));
+ const pendingCards=partialReadings.get(r)?.[lang];
+ const question=String(r.originalQuestion||r.question||'').trim();
+ const state=overviewStates.get(r)?.[lang];
+ const loading=!ready&&(!state||state==='loading');
+ const placeholder=`<div class="tarot-card-loader">
+   <span class="tarot-card-loader-status">${writingDots}${t('正在解读这张牌…','กำลังอ่านไพ่ใบนี้…')}</span>
+   <span class="tarot-card-loader-lines" aria-hidden="true"><i></i><i></i></span>
+  </div>`;
  const heading=unlocked?t('逐张深度解读','คำอ่านเชิงลึกทีละใบ'):t('逐张解读','คำอ่านทีละใบ');
  const cards=reading.cardReadings.map((card,i)=>{
-  const sections=unlocked?card.sections:card.sections.slice(0,freeSectionCount);
-  const content=sections.map(section=>
-   `<h4 class="tarot-reading-label">${esc(section.title)}</h4><p>${esc(section.text)}</p>`).join('');
+  const section=card.sections[1];
+  const label=question?'':`<h4 class="tarot-reading-label">${esc(section.title)}</h4>`;
+  const text=ready?section.text:pendingCards?.[i];
+  const content=text?`${label}<p>${esc(text)}</p>`:'';
+  const feedback=text?(loading?writingDots:''):loading
+   ?placeholder
+   :`<p>${t('这张牌的解读暂未生成。','ยังไม่มีคำอ่านของไพ่ใบนี้')}</p>`;
   return `<article class="report-chapter" data-chapter="${i}">
     <header class="chapter-heading"><span class="chapter-number">${String(i+1).padStart(2,'0')}</span><div><small>${esc(card.position)}</small><h3>${esc(card.name)} · ${esc(card.orientation)}</h3></div></header>
-    <div class="chapter-answer">${content}</div>
+    <div class="chapter-answer">${content}${feedback}</div>
   </article>`;
  }).join('');
  return `<section class="report-chapters" id="report-chapters">
@@ -490,6 +514,7 @@ function lineReceiptContent(code){
 }
 
 function reportUnlocked(r){
+ if(fullReportTest)return Boolean(testReadings.get(r)?.[lang]);
  return Boolean(paymentStates.get(r)?.reading || (checkoutOptions?.enabled===false&&!r.checkoutStarted&&r.unlocked));
 }
 
@@ -498,6 +523,7 @@ function paidWithoutReading(state){
 }
 
 function reportDelivery(r){
+ if(fullReportTest)return '';
  const state=paymentStates.get(r)||{};
  const orderReference=state.order_reference?`<p class="line-receipt-note">${t('订单号','เลขที่คำสั่งซื้อ')} <strong>${esc(state.order_reference)}</strong></p>`:'';
  if(reportUnlocked(r))return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
@@ -565,10 +591,10 @@ function refreshDelivery(r){
  if(currentView==='report'&&activeReport===r&&$('#report-delivery'))$('#report-delivery').innerHTML=reportDelivery(r);
 }
 
-async function loadCheckoutOptions(){
+async function loadCheckoutOptions(timeout){
  if(loadingCheckout)return;
  loadingCheckout=true;
- try{checkoutOptions=await requestPayment()}catch{checkoutOptions=false}
+ try{checkoutOptions=await requestPayment('',null,timeout)}catch{checkoutOptions=false}
  finally{loadingCheckout=false}
  if(currentView==='report'){
   if(reportAssetsReady)render();
@@ -603,7 +629,8 @@ function savePaymentReport(r){
 
 function preparePayment(r,onSelection=false){
  const state=paymentStates.get(r)?.state;
- if(currentView!=='report'||activeReport!==r||!checkoutOptions?.enabled||paymentJobs.has(r)||reportUnlocked(r)
+ // A report opened through a test link may show checkout, but only the pay button can create its order.
+ if(fullReportTestRequested||currentView!=='report'||activeReport!==r||!checkoutOptions?.enabled||paymentJobs.has(r)||reportUnlocked(r)
   ||paidWithoutReading(state)||(state==='pending'&&!onSelection))return;
  const previous=paymentPreparations.get(r);
  if(previous&&(previous.finishedAt===null||Date.now()-previous.finishedAt<60000))return;
@@ -697,7 +724,7 @@ async function restorePayment(r,returned=false){
 }
 
 function resumePayment(r){
- if(paymentJobs.has(r))return;
+ if(fullReportTest||paymentJobs.has(r))return;
  if(r.id===paymentHandoffId){
   rememberPaymentHandoff();
   void restorePayment(r,true);
@@ -720,15 +747,18 @@ async function checkPayment(r, attempts=1, retryReport=false){
    applyPaymentResult(r,saved);
    if(saved.state!=='pending'&&saved.state!=='paid_generating')return;
   }
-  if(paymentStates.get(r)?.state==='paid_generating')attempts=Math.max(attempts,12);
+  let reportPolls=0;
+  if(paymentStates.get(r)?.state==='paid_generating')attempts=Math.max(attempts,32);
   for(let attempt=0;attempt<attempts;attempt++){
    const path=paidWithoutReading(paymentStates.get(r)?.state)?'/status':'/status?check=true';
    const result=await requestPayment(path,paymentReportKey(r));
    applyPaymentResult(r,result);
-   if(result.state==='paid_generating')attempts=Math.max(attempts,12);
+   if(result.state==='paid_generating')attempts=Math.max(attempts,32);
    else if(result.state!=='pending')break;
    if(attempt+1===attempts)break;
-   await new Promise(resolve=>setTimeout(resolve,5000));
+   // Once paid, polling reads only the stored report and skips the wallet gateway.
+   const delay=result.state==='paid_generating'?(reportPolls++<5?1000:2000):5000;
+   await new Promise(resolve=>setTimeout(resolve,delay));
    if(currentView!=='report'||activeReport!==r||document.hidden)break;
   }
  }catch{paymentStates.set(r,{...paymentStates.get(r),error:true})}
@@ -776,12 +806,12 @@ function render(){stopQuestionViewportFollow?.();const previousView=currentView,
  analytics?.page(['question','guide'].includes(currentView)?'home':currentView, ['report','chat'].includes(currentView)?activeReport.id:undefined);
  if(currentView==='spread')void loadQuestionAnalysis(draft);
  if(currentView==='report'){
-  if(activeReport.checkoutStarted&&!paymentStates.has(activeReport)&&!paymentPreparations.has(activeReport)){
+  if(!fullReportTest&&activeReport.checkoutStarted&&!paymentStates.has(activeReport)&&!paymentPreparations.has(activeReport)){
    const report=activeReport, returned=report.id===cashierReturnId||report.id===paymentHandoffId;
    if(report.id===cashierReturnId)cashierReturnId=null;
    if(report.id===paymentHandoffId)rememberPaymentHandoff();
    void restorePayment(report,returned);
-  }else preparePayment(activeReport);
+  }else if(!fullReportTest)preparePayment(activeReport);
   void improveReportOverview(activeReport,lang,previousView!=='report'||previousReport!==activeReport);
  }
  $('#app').id='app';if(currentView==='home')updateSticky();if(storageFailed)toast(t('浏览器暂时无法保存，请导出报告留存。','เบราว์เซอร์บันทึกไม่ได้ในขณะนี้ โปรดดาวน์โหลดคำอ่านไว้'));if(currentView==='chat')$('.chat-messages').scrollTop=$('.chat-messages').scrollHeight;if(currentView==='draw'&&(drawNeedsShuffle||previousView!=='draw')&&!draft.selected.length){drawNeedsShuffle=false;runShuffleMotion()}if(currentView==='report'&&freshReportId===activeReport.id){freshReportId=null;window.TarotMotion?.reveal($('.report-spread'))}}
@@ -1024,6 +1054,7 @@ function finishReport() {
   const record=draft.drawDraftRecord;
   if(record?.question_plan){
     report.id=record.report_id;
+    report.originalQuestion=record.original_question;
     report.questionPlan=record.question_plan;
     report.drawReference={request_key:record.request_key,revision:record.revision,report_id:record.report_id};
   }
@@ -1036,6 +1067,8 @@ function finishReport() {
   draft=null;
   save();
   track('free_report_generated');
+  const language=lang;
+  void loadReportAssets().then(()=>improveReportOverview(report,language)).catch(()=>{});
   go('report',report.id);
 }
 
@@ -1068,8 +1101,12 @@ function questionPlanSubject(reading) {
   };
 }
 
+function questionPlanSubjectKey(subject) {
+  return JSON.stringify({version:3,...subject});
+}
+
 function questionPlanKey(reading) {
-  return JSON.stringify({...questionPlanSubject(reading), spread_id:spreadOf(reading).id});
+  return JSON.stringify([questionPlanSubjectKey(questionPlanSubject(reading)),spreadOf(reading).id]);
 }
 
 function savedQuestionPlan(reading) {
@@ -1081,16 +1118,18 @@ function savedQuestionPlan(reading) {
 function questionAnalysisContent(reading) {
   const prepared = reading.preparedQuestionPlan;
   const plan = savedQuestionPlan(reading);
-  const currentAnalysis = plan?.analysis ?? (prepared?.subject === JSON.stringify(questionPlanSubject(reading)) ? prepared.plan.analysis : null);
+  const currentAnalysis = plan?.analysis ?? (prepared?.subject === questionPlanSubjectKey(questionPlanSubject(reading)) ? prepared.plan.analysis : null);
   const ready = plan || reading.selected.length;
   const failed = !ready && questionAnalysisRequest?.reading === reading &&
     questionAnalysisRequest.key === questionPlanKey(reading) && questionAnalysisRequest.done;
+  const question = questionPlanSubject(reading).question;
   const text = currentAnalysis ? L(currentAnalysis) : failed
     ? t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')
-    : t('米拉正在看你写的问题…','มิรากำลังอ่านคำถามของคุณ…');
+    : t(`好，我们先看看「${question}」。想着你在意的这件事，慢慢静下来。`,
+        `เรามาดูคำถาม “${question}” กัน ค่อย ๆ นึกถึงเรื่องที่คุณใส่ใจ`);
   return `<p class="spread-analysis-reason">${esc(text)}</p>
     ${failed ? `<button type="button" class="text-button spread-analysis-retry" data-action="retry-question-plan">${t('重试','ลองใหม่')}</button>`
-      : !ready && currentAnalysis ? `<p class="spread-analysis-context">${t('正在准备新的牌阵…','กำลังเตรียมผังไพ่ใหม่…')}</p>` : ''}`;
+      : !ready ? `<p class="spread-analysis-context">${writingDots}${t('正在分析问题并匹配牌阵…','กำลังวิเคราะห์คำถามและเลือกผังไพ่…')}</p>` : ''}`;
 }
 
 function questionPlanPositions(plan) {
@@ -1107,7 +1146,7 @@ async function loadQuestionAnalysis(reading, retry=false) {
   questionAnalysisRequest = request;
   if (retry) $('#spread-analysis-content').innerHTML = questionAnalysisContent(reading);
   const subject = questionPlanSubject(reading);
-  const subjectKey = JSON.stringify(subject);
+  const subjectKey = questionPlanSubjectKey(subject);
   const previous = reading.preparedQuestionPlan?.subject === subjectKey ? reading.preparedQuestionPlan.plan : null;
   const spread = spreadOf(reading);
   const automatic = !reading.spreadChosen;
@@ -1170,7 +1209,7 @@ function spreadAnalysisPage() {
     <button type="button" class="${spread.id===info.id?'selected':''}" data-action="spread-choice"
       data-value="${spread.id}" aria-pressed="${spread.id===info.id}">
       <span><strong>${esc(L(spread.name))}</strong><small>${esc(L(spread.description))}</small></span>
-      <span class="spread-mini-cards" aria-label="${spread.count} ${t('张牌','ใบ')}">${'<i aria-hidden="true">✦</i>'.repeat(spread.count)}</span>
+      <span class="spread-mini-cards" data-spread-layout="${spread.layout}" aria-label="${spread.count} ${t('张牌','ใบ')}">${'<i aria-hidden="true">✦</i>'.repeat(spread.count)}</span>
     </button>`).join('');
   return `<div class="flow-shell spread-analysis">
     <div class="spread-analysis-thread">
@@ -1341,7 +1380,15 @@ document.addEventListener('visibilitychange',()=>{
  if(!document.hidden&&currentView==='report')resumePayment(activeReport);
 });
 window.TarotMotion?.setEnabled(motionEnabled);
-render();
-void loadCheckoutOptions();
+if(fullReportTestRequested){
+ void loadCheckoutOptions(4000).then(()=>{
+  // An enabled checkout takes priority over a saved test URL.
+  fullReportTest=checkoutOptions?.enabled===false&&!checkoutOptions.reason;
+  render();
+ });
+}else{
+ render();
+ void loadCheckoutOptions();
+}
 window.setInterval(updateDrawQueueCount, 5000);
 })();

@@ -69,6 +69,9 @@ def prepare(release: Path, version: str):
     database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
     if not database_url.startswith(('postgresql://', 'postgres://')) or any(char in database_url for char in '\r\n'):
         raise SystemExit('Set FATE_DEPLOY_DATABASE_URL to the migrated server PostgreSQL database.')
+    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
+    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
+        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
     context = release / 'context'
     context.mkdir(parents=True)
     for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):

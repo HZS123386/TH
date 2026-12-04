@@ -54,6 +54,51 @@ body[data-view="draw"] .compact-draw .draw-slot > .slot-label {
   overflow-wrap: anywhere;
 }
 body[data-view="draw"] .compact-draw .slot-remove { inset: 0; }
+
+/* The thumbnails and draw slots share the same positions in draw order. */
+body[data-view="draw"] .compact-draw .selected-slots {
+  --spread-step: 18px;
+  --spread-half-row: calc((var(--slot-height) + 48px) / 2);
+  align-items: start;
+}
+.spread-mini-cards {
+  --spread-step: 6px;
+  --spread-half-row: 12px;
+  min-width: 61px;
+  justify-content: center;
+  align-items: start;
+}
+.spread-mini-cards:is([data-spread-layout="peak"], [data-spread-layout$="cross"]) {
+  display: grid;
+  grid-template-columns: repeat(3, 13px);
+}
+body[data-view="draw"] .compact-draw .selected-slots[data-spread-layout$="cross"] {
+  grid-template-columns: repeat(3, minmax(0, 92px));
+}
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout$="cross"] {
+  grid-template-rows: repeat(4, var(--spread-half-row));
+  row-gap: 0;
+}
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="dip"] > :nth-child(2),
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="steps"] > :nth-child(2),
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="peak"] > :is(:nth-child(2), :nth-child(3)) {
+  margin-block-start: var(--spread-step);
+}
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="steps"] > :nth-child(3) {
+  margin-block-start: calc(2 * var(--spread-step));
+}
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="peak"] > :nth-child(1) { grid-area: 1 / 2; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="peak"] > :nth-child(2) { grid-area: 1 / 1; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout="peak"] > :nth-child(3) { grid-area: 1 / 3; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout$="cross"] > :nth-child(1) { grid-area: 1 / 2 / span 2; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout$="cross"] > :nth-child(2) { grid-area: 2 / 1 / span 2; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout$="cross"] > :nth-child(3) { grid-area: 2 / 3 / span 2; }
+:is(.selected-slots, .spread-mini-cards)[data-spread-layout$="cross"] > :nth-child(4) { grid-area: 3 / 2 / span 2; }
+.spread-mini-cards[data-spread-layout="fan-cross"] > :nth-child(2),
+.selected-slots[data-spread-layout="fan-cross"] > :nth-child(2) > .card-slot { rotate: -16deg; }
+.spread-mini-cards[data-spread-layout="fan-cross"] > :nth-child(3),
+.selected-slots[data-spread-layout="fan-cross"] > :nth-child(3) > .card-slot { rotate: 16deg; }
+
 body[data-view="draw"] .compact-draw .deck-toolbar { margin: 0; min-height: 36px; gap: 8px; }
 body[data-view="draw"] .compact-draw .deck-toolbar > strong { font-size: 14px; line-height: 1.35; white-space: nowrap; }
 body[data-view="draw"] .compact-draw .deck-tools { gap: 12px; }

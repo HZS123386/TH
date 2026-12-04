@@ -234,7 +234,12 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         }
         assert state["generation_attempts"] == 1
 
-    # A fresh app resumes the saved order after the first worker is stopped.
+    # In the local preview, verify that a paid status request can resume the job before a recovery scan.
+    if lan_preview:
+        async def wait_without_scanning(self, stop):
+            await stop.wait()
+
+        monkeypatch.setattr(TarotReadings, "recover_checkout_jobs", wait_without_scanning)
     restarted = create_app(settings)
     with TestClient(restarted, base_url=origin) as http:
         def wait_for_state(expected):

@@ -33,14 +33,18 @@ function tarotAssets(): Plugin {
   return {
     name: 'fate-tarot-assets',
     async generateBundle() {
-      const source = (await Promise.all(domainFiles.map(file => readFile(path.join(tarotRoot, file), 'utf8'))))
-        .join('\n;\n');
+      const sources = await Promise.all(domainFiles.map(file => readFile(path.join(tarotRoot, file), 'utf8')));
+      const source = sources.join('\n;\n');
       const compiled = await transformWithEsbuild(source, 'tarot-domain.js', {
         minify: true,
         target: 'es2020',
         legalComments: 'none',
       });
       this.emitFile({ type: 'asset', fileName: 'tarot-domain.js', source: compiled.code });
+      // The admin page also loads the reporting scripts individually from /tarot/.
+      for (const file of ['content.js', 'core.js', 'reading.js']) {
+        this.emitFile({ type: 'asset', fileName: file, source: sources[domainFiles.indexOf(file)] });
+      }
       for (const asset of await assetFiles(path.join(tarotRoot, 'assets'))) {
         this.emitFile({ type: 'asset', fileName: asset.name, source: asset.source });
       }

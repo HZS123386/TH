@@ -574,7 +574,7 @@ function bindTarotLookup() {
         }
       }
       await Promise.all([
-        import('/tarot/content.js'), import('/tarot/core.js?v=23.54'), import('/tarot/reading.js?v=23.48'),
+        import('/tarot/content.js'), import('/tarot/core.js?v=23.54'), import('/tarot/reading.js?v=23.60'),
       ]);
       if (!viewing()) return;
       const report = {

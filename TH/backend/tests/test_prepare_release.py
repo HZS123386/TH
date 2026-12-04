@@ -21,6 +21,10 @@ def release(tmp_path, monkeypatch):
         folder.mkdir(parents=True)
         (folder / 'fixture.txt').write_text('source fixture', encoding='utf-8')
     (module.TH / 'package.json').write_text('{}', encoding='utf-8')
+    tarot_build = module.TH / 'backend/tarot_web/dist'
+    tarot_build.mkdir(parents=True)
+    for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js'):
+        (tarot_build / file).write_text('compiled Tarot fixture', encoding='utf-8')
     (module.ROOT / 'deploy').mkdir(parents=True)
     for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
         (module.ROOT / 'deploy' / name).write_text('deployment fixture', encoding='utf-8')
@@ -44,7 +48,7 @@ def test_fixed_output_rotates_and_removes_stale_build_files(release):
     assert (previous / 'context/TH/backend/fixture.txt').exists()
     release.main()
     assert {p.name for p in release.PRIVATE.iterdir()} == {'latest', 'previous', 'latest.json'}
-    assert json.loads((release.PRIVATE / 'latest.json').read_text())['directory'] == str(latest)
+    assert json.loads((release.PRIVATE / 'latest.json').read_text(encoding='utf-8'))['directory'] == str(latest)
 
 
 def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
@@ -60,6 +64,8 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
     assert 'H5_NATAL_PROVIDER=pyephem-deepseek' in runtime and 'DEEPSEEK_MODEL=deepseek-flash' in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:
         names = archive.getnames()
+        assert 'TH/backend/tarot_web/dist/tarot-domain.js' in names
+        assert 'TH/backend/tarot_web/dist/reading.js' in names
         assert not any('.env' in name or 'sabai.db' in name for name in names)
         for member in archive.getmembers():
             if member.isfile():
