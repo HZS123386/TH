@@ -631,10 +631,32 @@ def progress(raw):
     return dict.fromkeys(("preview_summary", "preview_strength", "preview_decisions", "preview_relationships"), percent)
 
 
-class DeepSeekNatalWriter(BaziReports):
+class NatalWriter(BaziReports):
+    read_timeout = 60
+
+    async def reading(self, bundle, model):
+        correction = None
+        async with self.slots, asyncio.timeout(self.generation_timeout):
+            for attempt in range(2):
+                try:
+                    return await self.write(bundle, model=model, correction=correction)
+                except InvalidBaziReport as error:
+                    if attempt or (error.candidate is None and error.retry_after is None):
+                        raise
+                    if error.retry_after:
+                        await asyncio.sleep(error.retry_after)
+                    else:
+                        correction = {"error": str(error), "feedback": error.feedback}
+                        if error.repair_fields:
+                            correction.update(draft=error.candidate, fields=error.repair_fields, field_errors=error.field_errors)
+                except httpx.TransportError:
+                    if attempt:
+                        raise
+
+
+class DeepSeekNatalWriter(NatalWriter):
     provider = "deepseek"
     validate = staticmethod(editions)
-    read_timeout = 60
 
     def prompt(self, bundle):
         if bundle.get("stage") == "relationship_book":
@@ -661,22 +683,3 @@ class DeepSeekNatalWriter(BaziReports):
 
     def model_input(self, bundle):
         return {key: value for key, value in bundle.items() if key != "opening_values"}
-
-    async def reading(self, bundle, model):
-        correction = None
-        async with self.slots, asyncio.timeout(self.generation_timeout):
-            for attempt in range(2):
-                try:
-                    return await self.write(bundle, model=model, correction=correction)
-                except InvalidBaziReport as error:
-                    if attempt or (error.candidate is None and error.retry_after is None):
-                        raise
-                    if error.retry_after:
-                        await asyncio.sleep(error.retry_after)
-                    else:
-                        correction = {"error": str(error), "feedback": error.feedback}
-                        if error.repair_fields:
-                            correction.update(draft=error.candidate, fields=error.repair_fields, field_errors=error.field_errors)
-                except httpx.TransportError:
-                    if attempt:
-                        raise

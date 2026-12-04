@@ -345,9 +345,9 @@ def test_personal_forecast_refresh_clears_only_its_own_memory_cache_and_failure(
             "startDate": start.isoformat(), "endDate": (start + timedelta(days=89)).isoformat(), "minSignificance": 0}
     key = hashlib.sha256(json.dumps(["transits", body, "en", "owner"], sort_keys=True).encode()).hexdigest()
     adapter.cache[key] = (999999999999, {})
-    adapter.failures[key] = (999999999999, "roxy_unavailable")
+    adapter.failures[key] = (999999999999, "roxy_unavailable", "http_503")
     adapter.cache["other-owner"] = (999999999999, {})
-    adapter.failures["other-owner"] = (999999999999, "roxy_unavailable")
+    adapter.failures["other-owner"] = (999999999999, "roxy_unavailable", "http_503")
     async def request(operation, received, language, owner, network):
         assert operation == "transits" and received == body
         assert key not in adapter.cache and key not in adapter.failures

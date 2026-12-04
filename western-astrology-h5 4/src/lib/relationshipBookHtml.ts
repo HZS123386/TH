@@ -1,13 +1,13 @@
 import type {LifeReport} from "./lifeReport";
-import {birthLine, bookPages, chartCaption, coverKeys, curveSvg, escapeMarkup as e, pageNote, wheelSvg, type RelationshipBook} from "./relationshipBook";
+import {birthLine, birthTimeNote, bookPages, coverKeys, curveSvg, escapeMarkup as e, forecastRows, pageNote, wheelSvg, type RelationshipBook} from "./relationshipBook";
 
 export function relationshipBookMarkup(report: LifeReport, book: RelationshipBook) {
   const l=book.labels, sky=book.sky;
   const table=(rows: string[][]) => '<table><tbody>'+rows.map(row=>'<tr>'+row.map(s=>'<td>'+e(s)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
   const directory=[...book.sections.map(s=>({key:s.key,title:s.title})),{key:"appendix",title:l.sections.appendix}];
   const heading=(id:string,title:string) => '<h2 id="book-'+e(id)+'">'+e(title)+'</h2>';
-  const cover='<header><div class="book-mast"><b>✦ FATE</b><span>'+e(l.name)+'</span><span>'+e(book.writer)+'</span></div><h1>'+e(book.title)+'</h1><p>'+e(birthLine(report,book))+'</p></header>'
-    +'<div class="book-chart"><figure>'+wheelSvg(book,report.input.profile.language)+'<figcaption>'+e(sky.known?chartCaption(book):l.unknown)+'</figcaption></figure>'
+  const cover='<header><div class="book-mast"><b>✦ FATE</b><span>'+e(l.name)+'</span></div><h1>'+e(book.title)+'</h1><p>'+e(birthLine(report,book))+'</p></header>'
+    +'<div class="book-chart"><figure>'+wheelSvg(book,report.input.profile.language)+'<figcaption>'+e(sky.known?l.wheel:l.unknown)+'</figcaption></figure>'
     +'<div><h3>'+e(l.chartKeys)+'</h3>'+table(coverKeys(book))+'</div></div>'
     +'<nav aria-label="'+e(l.contents)+'">'+directory.map(s=>'<a href="#book-'+e(s.key)+'">'+e(s.title)+'</a>').join('')+'</nav>';
   const chapters=bookPages(book).map(s=>{
@@ -22,9 +22,8 @@ export function relationshipBookMarkup(report: LifeReport, book: RelationshipBoo
   const appendix='<section>'+heading('appendix',l.sections.appendix)+'<p>'+e([birthLine(report,book),sky.zone,sky.utc,sky.coordinates].filter(Boolean).join(' · '))+'</p>'
     +'<div class="book-tables">'+table(sky.points.map(p=>[p.name,p.position,p.house]))+(sky.known?table(sky.houses.map(h=>[h.name,h.position])):'')+'</div>'
     +(sky.aspects.length?'<h3>'+e(l.aspects)+'</h3>'+table(sky.aspects.map(a=>[a.label])):'')
-    +(sky.windows.length?'<h3>'+e(l.forecast)+'</h3>'+table(sky.windows.map(w=>[w.date,w.label+' · '+w.orb+'°',w.progressedDate+' · '+l.progressed+' · '+w.progressed])):'')
-    +(sky.sensitivity?'<p>'+e(sky.sensitivity)+'</p>':'')
-    +'<p>'+e([chartCaption(book),sky.version,sky.windows.length?'Swiss Ephemeris · 00:00 UTC · 1 d / 365.2422 d':'',book.writer+' · '+book.model].filter(Boolean).join('　/　'))+'</p></section>';
+    +(sky.windows.length?'<h3>'+e(l.forecast)+'</h3>'+table(forecastRows(book)):'')
+    +(sky.sensitivity?'<p>'+e(birthTimeNote(book))+'</p>':'')+'</section>';
   return '<article class="relationship-book">'+cover+chapters+appendix+'</article>';
 }
 

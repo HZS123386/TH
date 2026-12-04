@@ -19,7 +19,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
-from . import deepseek_natal, gemini_natal, marriage_report, pyephem_natal, relationship_book, swiss_natal, thai
+from . import deepseek_natal, gemini_natal, marriage_report, openai_natal, pyephem_natal, relationship_book, swiss_natal, thai
 from .astrology import (
     CHAPTERS as WESTERN_CHAPTERS, FORECAST_VERSION, NATAL_REPORT_COPY, NATAL_REPORT_FORMAT, NATAL_REPORT_KEYS,
     NATAL_REPORT_VERSION, NATAL_TEXT_VERSION, QUESTIONS as WESTERN_QUESTIONS, TITLES as WESTERN_TITLES, VERSION as WESTERN_VERSION,
@@ -40,7 +40,9 @@ from .report_languages import REGIONAL_LANGUAGES
 from .thai_readings import HOUSES, copy_for, grounding
 
 logger = logging.getLogger(__name__)
-LOCAL_NATAL_SOURCES = ["swiss_local", "pyephem_local"]
+RETRYABLE_CHART_SOURCES = ["pyephem_local", "roxy_chart"]
+READABLE_LOCAL_NATAL_SOURCES = ["swiss_local", "pyephem_local"]
+LOCAL_NATAL_SOURCES = [*READABLE_LOCAL_NATAL_SOURCES, "roxy_chart"]
 PERSONAL_CATALOG = {
     "zh": ("天赋与发展方向", "机会节点一", "机会节点二", "机会节点三"),
     "th": ("พรสวรรค์และแนวทางพัฒนา", "จังหวะโอกาสที่หนึ่ง", "จังหวะโอกาสที่สอง", "จังหวะโอกาสที่สาม"),
@@ -249,12 +251,13 @@ class LifeReports:
         self.settings = settings
         if settings.life_astrology_provider not in ("thai", "roxy"):
             raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
-        if settings.h5_natal_provider not in ("", "pyephem-deepseek"):
+        if settings.h5_natal_provider not in ("", "pyephem-deepseek", "roxy-openai"):
             raise ValueError("invalid H5_NATAL_PROVIDER")
         # Domain adapters own calculations/evidence; report access and generation remain here.
         self.adapters = {"astrology": RoxyAstrology(settings, store)}
         self.gemini = gemini_natal.GeminiNatalWriter(store, settings, model_slots)
         self.deepseek = deepseek_natal.DeepSeekNatalWriter(store, settings, model_slots)
+        self.openai = openai_natal.OpenAINatalWriter(store, settings, model_slots)
         self.writer = LifeWriter(store, settings, model_slots)
         self.fast_preview_writer = self.writer
         primary = settings.providers.get(settings.fortune_provider)
@@ -405,12 +408,14 @@ class LifeReports:
             snapshot["career"].pop("focus")
         roxy_selected = self.settings.life_astrology_provider == "roxy"
         pyephem_selected = self.settings.h5_natal_provider == "pyephem-deepseek"
-        is_natal = ((pyephem_selected or roxy_selected or bool(self.settings.h5_gemini_api_key)) and body.report_kind in ("marriage", "fortune")
+        openai_selected = self.settings.h5_natal_provider == "roxy-openai"
+        is_natal = ((pyephem_selected or openai_selected or roxy_selected or bool(self.settings.h5_gemini_api_key)) and body.report_kind in ("marriage", "fortune")
                     and not (body.career or body.career_question or body.relationship or body.user_question))
         use_pyephem = is_natal and pyephem_selected
-        use_gemini = is_natal and not (roxy_selected or use_pyephem)
+        use_openai = is_natal and openai_selected
+        use_gemini = is_natal and not (roxy_selected or use_pyephem or use_openai)
         is_marriage = body.report_kind == "marriage" and not is_natal
-        use_roxy = roxy_selected and not (body.career or is_marriage or use_pyephem)
+        use_roxy = use_openai or roxy_selected and not (body.career or is_marriage or use_pyephem)
         marriage_date = datetime.now(ZoneInfo("Asia/Bangkok")).date().isoformat() if is_marriage else None
         if body.relationship and not use_roxy:
             raise HTTPException(503, "life_astrology_unavailable")
@@ -421,9 +426,14 @@ class LifeReports:
                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
         if use_pyephem and (body.focus == "relationship" or not body.focus and body.report_kind == "marriage"):
             version = deepseek_natal.RELATIONSHIP_VERSION
+        if use_openai:
+            new_roxy_chart = openai_natal.queued_chart(body, self.openai.config.model if self.openai.config else "")
+            version = new_roxy_chart["version"]
         identity = [version, snapshot]
-        if version == deepseek_natal.RELATIONSHIP_VERSION:
+        if version in (deepseek_natal.RELATIONSHIP_VERSION, openai_natal.RELATIONSHIP_VERSION):
             identity.append(relationship_book.EDITION)
+        if use_openai:
+            identity.append(new_roxy_chart["model"])
         if use_gemini or use_pyephem:
             reference_date = datetime.now(timezone.utc).date().isoformat()
             model = self.settings.h5_gemini_model
@@ -497,7 +507,9 @@ class LifeReports:
                              "domain": "astrology", "version": version}
                     if is_natal:
                         chart["presentation"] = NATAL_REPORT_FORMAT
-                        if use_pyephem or use_gemini:
+                        if use_openai:
+                            chart = new_roxy_chart
+                        elif use_pyephem or use_gemini:
                             if local_error:
                                 raise HTTPException(422, local_error)
                             chart = local_chart
@@ -553,17 +565,20 @@ class LifeReports:
         # Retries reuse the persisted input/chart and cannot duplicate an active job.
         with self.store.connect() as db:
             db.execute("UPDATE life_reports SET preview_state='queued',preview_network=%s,lease='',lease_until=0,generation_progress='{}' "
-                       "WHERE id=%s AND preview_state=%s AND (preview IS NULL OR preview::jsonb->>'source'='pyephem_local') AND lease_until<%s AND "
+                       "WHERE id=%s AND preview_state=%s AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) AND lease_until<%s AND "
+                       "full_state NOT IN ('pending','queued','generating') AND "
                        "(preview_state NOT IN ('queued','generating') OR "
                        "(preview_state='generating' AND preview_network=''))",
-                       (network, row["id"], row["preview_state"], time.time()))
+                       (network, row["id"], row["preview_state"], RETRYABLE_CHART_SOURCES, time.time()))
         self.wake_dispatcher()
         return await self.preview_result(self.row(row["id"], owner), owner, wait=wait)
 
     @staticmethod
     def can_retry_preview(row, chart):
-        return (row["preview_state"] == "unavailable" and (not row["preview"] or json.loads(row["preview"]).get("source") == "pyephem_local")
-                and chart.get("provider") == "pyephem" and chart.get("status") == "ready")
+        return (row["preview_state"] == "unavailable"
+                and (not row["preview"] or json.loads(row["preview"]).get("source") in RETRYABLE_CHART_SOURCES)
+                and (chart.get("version") in openai_natal.VERSIONS
+                     or chart.get("provider") == "pyephem" and chart.get("status") == "ready"))
 
     async def retry_preview(self, report_id, owner, network):
         row = self.row(report_id, owner)
@@ -576,7 +591,7 @@ class LifeReports:
         if wait:
             deadline = time.monotonic() + 15
             while current["preview_state"] in ("queued", "generating"):
-                if current["preview"] and (json.loads(current["preview"]).get("source") != "pyephem_local" or time.monotonic() >= deadline):
+                if current["preview"] and (json.loads(current["preview"]).get("source") not in RETRYABLE_CHART_SOURCES or time.monotonic() >= deadline):
                     break
                 await asyncio.sleep(0.05)
                 current = self.row(current["id"], owner)
@@ -692,6 +707,12 @@ class LifeReports:
         heartbeat = asyncio.create_task(self.keep_lease(row["id"], lease))
         usage_token = report_usage_context.set((row["id"], "preview"))
         chart = json.loads(row["chart"])
+        # Recalculate an unfinished legacy preview on retry, retaining its readable chart until Roxy succeeds.
+        switch_chart = (self.settings.h5_natal_provider == "roxy-openai" and chart.get("provider") == "pyephem"
+                        and row["preview"] and json.loads(row["preview"]).get("source") == "pyephem_local"
+                        and not row["unlocked"] and row["full_state"] == "not_started" and not json.loads(row["chapters"]))
+        if switch_chart:
+            chart = openai_natal.queued_chart(body, self.openai.config.model if self.openai.config else "")
         four_questions = western(chart)
         is_natal = natal_report(chart)
         is_marriage = body.report_kind == "marriage" and not is_natal
@@ -704,7 +725,13 @@ class LifeReports:
 
         def record_preview(raw):
             nonlocal last_progress
-            if chart.get("provider") in ("swiss", "pyephem"):
+            if chart.get("version") in openai_natal.VERSIONS:
+                changes = openai_natal.progress(raw)
+                total = sum(changes.values())
+                if total <= last_progress:
+                    return
+                last_progress = total
+            elif chart.get("provider") in ("swiss", "pyephem"):
                 if row["preview"] and chart["provider"] != "pyephem":
                     return
                 changes = (deepseek_natal.progress(raw) if chart["provider"] == "pyephem" else gemini_natal.preview_progress(raw))
@@ -741,9 +768,13 @@ class LifeReports:
                         chart["model"] = model
                         chart["version"] = writing_version
                     elif is_natal:
+                        requested = chart
                         chart = await self.adapters["astrology"].calculate(
                             body.profile, owner, network, native_report=True,
                         )
+                        if requested["version"] in openai_natal.VERSIONS:
+                            chart.update(version=requested["version"], model=requested["model"], engine="RoxyAPI Western Astrology",
+                                         house_system=chart["raw"]["houseSystem"], engine_version="v2")
                     elif is_marriage:
                         reference = date.fromisoformat(chart["reference_date"])
                         chart = await asyncio.to_thread(thai.marriage_preview_chart, profile, reference)
@@ -761,7 +792,7 @@ class LifeReports:
                     raise ValueError("chart_unavailable")
                 if is_natal:
                     chart["presentation"] = NATAL_REPORT_FORMAT
-                    if chart["provider"] == "roxy":
+                    if chart["provider"] == "roxy" and chart["version"] not in openai_natal.VERSIONS:
                         chart["version"] = NATAL_REPORT_VERSION
                 elif use_roxy:
                     chart["presentation"] = "western-relationship" if body.relationship else "western-personal"
@@ -772,6 +803,9 @@ class LifeReports:
                 values = {"chart": row["chart"]}
                 if chart.get("provider") == "pyephem" and not row["preview"]:
                     row["preview"] = values["preview"] = encoded(deepseek_natal.local_preview(chart, body))
+                elif chart.get("version") in openai_natal.VERSIONS:
+                    factual = self.adapters["astrology"].natal_report_sections(chart, body.profile.language)
+                    row["preview"] = values["preview"] = encoded({"source": "roxy_chart", "sections": factual})
                 self.update(row["id"], expected_lease=lease, **values)
             await self.write_preview(row, body, owner, network, lease)
         except ReportLeaseLost:
@@ -779,10 +813,13 @@ class LifeReports:
         except (HTTPException, RoxyError) as error:
             # Preserve the calculation error for synchronous callers. Queued
             # callers keep the report ID and can retry without resubmitting.
-            if chart.get("status") != "ready":
+            if chart.get("status") != "ready" and not switch_chart:
                 chart["status"] = "unavailable"
                 chart["calculation_error"] = ({"roxy": error.code} if isinstance(error, RoxyError)
                                               else {"status": error.status_code, "code": str(error.detail)})
+                if isinstance(error, RoxyError) and error.reason:
+                    chart["calculation_error"]["reason"] = error.reason
+                    logger.warning("Roxy chart failed for report %s: %s (%s)", row["id"], error.code, error.reason)
                 self.update(row["id"], expected_lease=lease, chart=encoded(chart),
                             preview_state="unavailable", lease="", lease_until=0)
             else:
@@ -816,6 +853,17 @@ class LifeReports:
 
     async def write_preview(self, row, body, owner, network, lease):
         chart = json.loads(row["chart"])
+        if chart.get("version") in openai_natal.VERSIONS:
+            if not self.openai.enabled or not chart.get("model"):
+                self.update(row["id"], expected_lease=lease, preview_state="unconfigured", lease="", lease_until=0)
+                return
+            if not self.openai.reserve_run(owner, network):
+                self.update(row["id"], expected_lease=lease, preview_state="limited", lease="", lease_until=0)
+                return
+            free = await self.openai.reading(openai_natal.bundle_for(chart, body), chart["model"])
+            self.update(row["id"], expected_lease=lease, preview=encoded({"source": "openai", "sections": free}),
+                        preview_state="ready", lease="", lease_until=0)
+            return
         if chart.get("provider") == "pyephem":
             if not self.deepseek.enabled or not chart["model"]:
                 self.update(row["id"], expected_lease=lease, preview_state="unconfigured", lease="", lease_until=0)
@@ -1049,7 +1097,9 @@ class LifeReports:
         is_relationship = relationship_chart(chart)
         records = json.loads(row["chapters"]) if full_access else {}
         preview = json.loads(row["preview"]) if row["preview"] else None
-        local_preview = bool(is_natal and preview and preview.get("source") in LOCAL_NATAL_SOURCES)
+        # The Roxy chart is a checkpoint for retries. The free edition is published with the saved ChatGPT text.
+        chart_only = bool(is_natal and preview and preview.get("source") == "roxy_chart")
+        local_preview = bool(is_natal and preview and preview.get("source") in READABLE_LOCAL_NATAL_SOURCES)
         preview_state = "ready" if local_preview else row["preview_state"]
         title = (REGIONAL_LANGUAGES[language]["report_title" if fortune else "life_title"] if language in REGIONAL_LANGUAGES else ({"zh": "运程解析", "th": "วิเคราะห์ดวงชะตา", "en": "Personal reading", "vi": "Luận giải cá nhân"} if fortune else
                  {"zh": "人生报告", "th": "รายงานชีวิต", "en": "Life report", "vi": "Báo cáo cuộc sống"})[language])
@@ -1059,7 +1109,7 @@ class LifeReports:
             version = preview.get("version", "career-decision-1") if preview else CAREER_VERSION
         marks = json.loads(row.get("generation_progress", "{}"))
         preview_marks = marks if not is_marriage or row["preview_state"] == "generating" else {}
-        preview_sections = [{"key": key, "percent": 100 if preview else min(99, preview_marks.get(key, 0))}
+        preview_sections = [{"key": key, "percent": 100 if preview and not chart_only else min(99, preview_marks.get(key, 0))}
                             for key in ("preview_summary", "preview_strength", "preview_decisions", "preview_relationships")]
         chapter_keys = WESTERN_CHAPTERS if is_western else FORTUNE_CHAPTERS if fortune else CHAPTERS
         full_marks = marks if full_access else {}
@@ -1092,10 +1142,10 @@ class LifeReports:
             chapter_keys = NATAL_REPORT_KEYS
             if chart["provider"] == "swiss":
                 titles, chapter_keys = gemini_natal.TITLES[language], gemini_natal.LAYERS
-            elif chart["provider"] == "pyephem":
+            elif chart["provider"] == "pyephem" or chart["version"] in openai_natal.VERSIONS:
                 titles, chapter_keys = deepseek_natal.TITLES[language], deepseek_natal.KEYS
             questions = [[] for _ in chapter_keys]
-            if chart.get("version") == deepseek_natal.RELATIONSHIP_VERSION:
+            if chart.get("version") in (deepseek_natal.RELATIONSHIP_VERSION, openai_natal.RELATIONSHIP_VERSION):
                 copy = deepseek_natal.RELATIONSHIP_GUIDE[language]
                 title, guide = copy["reportTitle"], copy["sections"]
                 titles = [titles[0], *(guide[key]["title"] for key in chapter_keys[1:])]
@@ -1182,6 +1232,9 @@ class LifeReports:
                        if preview and not (is_natal or is_personal or is_marriage) else None,
             "chapters": [], "plan": None,
         }
+        if preview_state == "unavailable" and version in openai_natal.VERSIONS:
+            if code := chart.get("calculation_error", {}).get("roxy"):
+                result["preview_failure_code"] = code
         position = 0
         if preview_state == "queued":
             with self.store.connect() as db:
@@ -1191,7 +1244,7 @@ class LifeReports:
         result["generation_queue"] = {"state": "calculating" if preview_state == "generating" and chart.get("status") != "ready"
                                       else preview_state, "position": position}
         if is_natal:
-            free_sections = preview["sections"] if preview else None
+            free_sections = preview["sections"] if preview and not chart_only else None
             full_sections = records.get("natal") if ready else None
             natal = {}
             if ready and (book := records.get("relationship_book")):
@@ -1200,7 +1253,23 @@ class LifeReports:
                                   "paragraphs": [line for q in s["items"] for line in
                                                  (q["question"], q["text"], " / ".join(q["evidence"]))]}
                                  for s in book["sections"]]
-            if chart["provider"] == "pyephem":
+            if version in openai_natal.VERSIONS:
+                natal["source"] = preview.get("source") if preview else None
+                if language == "zh" and free_sections and chart.get("status") == "ready":
+                    birth = deepseek_natal.opening_fields(LifeProfile.model_validate(body["profile"]), chart)
+                    free_sections = openai_natal.public_chinese_preview(free_sections, birth, result["chart"])
+                progress = result["preview_generation_progress"]
+                if chart_only:
+                    natal["refining"] = row["preview_state"] in ("queued", "generating")
+                    natal["refinement_percent"] = progress["percent"]
+                elif preview:
+                    result["method"].update(writer="ChatGPT", model=chart["model"])
+                if natal["source"] != "openai" or preview_state != "ready":
+                    if chart.get("status") == "ready":
+                        progress["percent"] = 20 + min(79, 80 * progress["percent"] // 100)
+                    else:
+                        progress["percent"] = 5 if preview_state == "generating" else 0
+            elif chart["provider"] == "pyephem":
                 if chart.get("version") != deepseek_natal.RELATIONSHIP_VERSION and (free_sections or full_sections):
                     fields = deepseek_natal.opening_fields(LifeProfile.model_validate(body["profile"]), chart)
                     free_sections = deepseek_natal.public_sections(free_sections, language, fields)
@@ -1306,15 +1375,15 @@ class LifeReports:
         if not row.get("preview_network") and row["preview_state"] == "generating" and row["lease_until"] < time.time():
             with self.store.connect() as db:
                 db.execute("UPDATE life_reports SET preview_state='unavailable',lease='',lease_until=0 "
-                           "WHERE id=%s AND lease=%s AND (preview IS NULL OR preview::jsonb->>'source'='pyephem_local') "
+                           "WHERE id=%s AND lease=%s AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
                            "AND preview_state='generating' AND lease_until<%s",
-                           (report_id, row["lease"], time.time()))
+                           (report_id, row["lease"], RETRYABLE_CHART_SOURCES, time.time()))
             row = self.row(report_id, owner)
         return self.public(row)
 
     def _history_rows(self, owner, limit, before=None):
         cursor_filter = "AND (created,id)<(%s,%s)" if before is not None else ""
-        params = (LOCAL_NATAL_SOURCES, owner, *before, limit) if before is not None else (LOCAL_NATAL_SOURCES, owner, limit)
+        params = (READABLE_LOCAL_NATAL_SOURCES, owner, *before, limit) if before is not None else (READABLE_LOCAL_NATAL_SOURCES, owner, limit)
         with self.store.connect() as db:
             return db.execute(
                 f"SELECT id,input,created,unlocked,CASE WHEN preview::jsonb->>'source'=ANY(%s) "
@@ -1478,10 +1547,12 @@ class LifeReports:
         if records.get("relationship_book") or records.get("natal"):
             self.update(row["id"], expected_lease=lease, full_state="ready", lease="", lease_until=0)
             return
-        if not self.deepseek.enabled or not chart.get("model"):
+        roxy = chart.get("version") == openai_natal.RELATIONSHIP_VERSION
+        writer = self.openai if roxy else self.deepseek
+        if not writer.enabled or not chart.get("model"):
             self.finish_full_attempt(row["id"], lease, "unconfigured")
             return
-        if not self.deepseek.reserve_run(owner, network):
+        if not writer.reserve_run(owner, network):
             self.finish_full_attempt(row["id"], lease, "limited")
             return
         async with self.calculation_slots:
@@ -1492,9 +1563,9 @@ class LifeReports:
             bundle = relationship_book.batch(groups, facts, language)
             if all(key in pages for key in bundle["rows"]):
                 continue
-            pages.update(await self.deepseek.reading(bundle, chart["model"]))
+            pages.update(await writer.reading(bundle, chart["model"]))
             self.update(row["id"], expected_lease=lease, chapters=encoded({"book_draft": pages}))
-        book = relationship_book.assemble(sky, pages, language, chart["model"])
+        book = relationship_book.assemble(sky, pages, language, chart["model"], writer="ChatGPT" if roxy else "DeepSeek")
         self.update(row["id"], expected_lease=lease, chapters=encoded({"relationship_book": book}),
                     full_state="ready", lease="", lease_until=0)
 
@@ -1511,8 +1582,27 @@ class LifeReports:
                             full_state="ready", lease="", lease_until=0)
                 return
             chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
-            if chart.get("version") == deepseek_natal.RELATIONSHIP_VERSION:
+            if chart.get("version") in openai_natal.VERSIONS and "forecast" not in chart:
+                # Request dated evidence at unlock, independently of the free preview's latency.
+                chart["forecast"] = await self.adapters["astrology"].forecast(body.profile, owner, network)
+                self.update(report_id, expected_lease=lease, chart=encoded(chart))
+            if chart.get("version") in (deepseek_natal.RELATIONSHIP_VERSION, openai_natal.RELATIONSHIP_VERSION):
                 await self.complete_relationship_book(row, chart, body, owner, network, lease)
+                return
+            if chart.get("version") == openai_natal.VERSION:
+                if not self.openai.enabled or not chart.get("model"):
+                    self.finish_full_attempt(report_id, lease, "unconfigured")
+                    return
+                if not self.openai.reserve_run(owner, network):
+                    self.finish_full_attempt(report_id, lease, "limited")
+                    return
+                free = preview_record["sections"]
+                if preview_record.get("source") != "openai":
+                    free = await self.openai.reading(openai_natal.bundle_for(chart, body), chart["model"])
+                extra = await self.openai.reading(openai_natal.bundle_for(chart, body, full=True), chart["model"])
+                self.update(report_id, expected_lease=lease, chapters=encoded({"natal": free + extra}),
+                            preview=encoded({"source": "openai", "sections": free}), preview_state="ready",
+                            full_state="ready", lease="", lease_until=0)
                 return
             if chart.get("provider") in ("swiss", "pyephem"):
                 if not json.loads(row["chapters"]).get("natal"):

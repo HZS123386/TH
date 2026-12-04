@@ -2,9 +2,11 @@
 import asyncio
 from collections import OrderedDict
 from copy import deepcopy
-from datetime import datetime, time
+from datetime import datetime, time, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
+import logging
 import math
 from time import monotonic
 from zoneinfo import ZoneInfo
@@ -17,6 +19,8 @@ from .schemas import ProfileInput
 from .storage import Storage
 
 BASE_URL = "https://roxyapi.com/api/v2"
+logger = logging.getLogger(__name__)
+TRANSIENT_HTTP = {408, 500, 502, 503, 504}
 PATHS = {"chart": "chart", "strength": "day-master", "luck": "luck-pillars", "annual": "annual-forecast"}
 CONVENTIONS = {"dayBoundary": "split-zi", "yearBoundary": "li-chun", "hourClock": "clock"}
 POSITIONS = ("year", "month", "day", "hour")
@@ -63,9 +67,26 @@ def validate_day_master(value, stem):
 
 
 class RoxyError(Exception):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, reason: str = "", retry_after: float | None = None):
         self.code = code
+        self.reason = reason
+        self.retry_after = retry_after
         super().__init__(code)
+
+    @property
+    def transient(self):
+        return self.code == "roxy_unavailable" and self.retry_after is not None
+
+
+def retry_after_seconds(value):
+    if not value:
+        return 0.0
+    try:
+        if value.isdigit():
+            return float(value)
+        return max(0.0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
 
 
 def calculation_instant(profile: ProfileInput, clock: str):
@@ -178,7 +199,7 @@ class RoxyClient:
     def enabled(self):
         return bool(self.settings.roxy_enabled and self.settings.roxy_api_key)
 
-    async def request(self, operation: str, body: dict, language: str, owner: str, network: str):
+    async def request(self, operation: str, body: dict, language: str, owner: str, network: str, *, retry_transient=False):
         if not self.enabled:
             raise RoxyError("roxy_unconfigured")
         if operation not in self.paths:
@@ -192,48 +213,73 @@ class RoxyClient:
             return {"data": deepcopy(cached[1]), "cached": True, "language": lang}
         failure = self.failures.get(key)
         if failure and failure[0] > monotonic():
-            raise RoxyError(failure[1])
+            _, code, reason = failure
+            raise RoxyError(code, reason=reason)
         task = self.inflight.get(key)
         if task is None:
-            task = asyncio.create_task(self._fetch(key, operation, body, lang, owner, network))
+            task = asyncio.create_task(self._fetch(key, operation, body, lang, owner, network, retry_transient))
             self.inflight[key] = task
             task.add_done_callback(lambda completed: (self.inflight.pop(key, None), completed.exception() if not completed.cancelled() else None))
         return await asyncio.shield(task)
 
-    async def _fetch(self, key, operation, body, lang, owner, network):
+    async def _request_data(self, client, operation, body, lang, owner, network):
+        if not self.store.reserve_roxy([owner, network], self.settings.roxy_per_minute, self.settings.roxy_per_day):
+            raise RoxyError("roxy_local_limit")
+        payload = {"json": body} if self.method == "POST" else {}
         try:
-            if not self.store.reserve_roxy([owner, network], self.settings.roxy_per_minute, self.settings.roxy_per_day):
-                raise RoxyError("roxy_local_limit")
-            async with self.slots, asyncio.timeout(30):
-                async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
-                    payload = {"json": body} if self.method == "POST" else {}
-                    async with client.stream(self.method, BASE_URL + self.paths[operation],
-                                             headers={"X-API-Key": self.settings.roxy_api_key}, params={"lang": lang}, **payload) as response:
-                        if response.status_code != 200:
-                            code = {401: "roxy_auth_failed", 403: "roxy_auth_failed", 429: "roxy_quota", 400: "roxy_input_rejected", 422: "roxy_input_rejected"}.get(response.status_code, "roxy_unavailable")
-                            raise RoxyError(code)
-                        content = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            content.extend(chunk)
-                            if len(content) > 524288:
-                                raise RoxyError("roxy_invalid_response")
-                if self.settings.roxy_api_key.encode() in content:
-                    raise RoxyError("roxy_invalid_response")
-                value = json.loads(content)
-                self.validator(operation, value, body)
+            async with client.stream(self.method, BASE_URL + self.paths[operation], headers={"X-API-Key": self.settings.roxy_api_key},
+                                     params={"lang": lang}, **payload) as response:
+                status = response.status_code
+                if status != 200:
+                    code = {401: "roxy_auth_failed", 403: "roxy_auth_failed", 429: "roxy_quota",
+                            400: "roxy_input_rejected", 422: "roxy_input_rejected"}.get(status, "roxy_unavailable")
+                    delay = retry_after_seconds(response.headers.get("Retry-After")) if status in TRANSIENT_HTTP or status == 429 else None
+                    raise RoxyError(code, reason=f"http_{status}", retry_after=delay)
+                content = bytearray()
+                async for chunk in response.aiter_bytes():
+                    content.extend(chunk)
+                    if len(content) > 524288:
+                        raise RoxyError("roxy_invalid_response")
+            if self.settings.roxy_api_key.encode() in content:
+                raise RoxyError("roxy_invalid_response")
+            value = json.loads(content)
+            self.validator(operation, value, body)
+            return value
+        except httpx.HTTPError as cause:
+            temporary = isinstance(cause, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError))
+            raise RoxyError("roxy_unavailable", reason=type(cause).__name__, retry_after=0 if temporary else None) from None
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+            raise RoxyError("roxy_invalid_response") from None
+
+    async def _fetch(self, key, operation, body, lang, owner, network, retry_transient):
+        # The free chart's two attempts share one deadline, quota limits and in-flight task.
+        attempts = 2 if retry_transient else 1
+        timeout = httpx.Timeout(25, connect=8) if retry_transient else 25
+        try:
+            async with self.slots, asyncio.timeout(30), httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                for attempt in range(1, attempts + 1):
+                    try:
+                        value = await self._request_data(client, operation, body, lang, owner, network)
+                        break
+                    except RoxyError as failure:
+                        if attempt == attempts or not failure.transient or failure.retry_after > 3:
+                            raise
+                        logger.warning("Retrying Roxy %s after %s", operation, failure.reason)
+                        await asyncio.sleep(max(1.0, failure.retry_after))
+        except TimeoutError:
+            error = RoxyError("roxy_unavailable", reason="request_deadline", retry_after=0)
+        except RoxyError as caught:
+            error = caught
+        else:
             self.cache[key] = (monotonic() + 86400, value)
             while len(self.cache) > 128:
                 self.cache.popitem(last=False)
             return {"data": deepcopy(value), "cached": False, "language": lang}
-        except (httpx.HTTPError, TimeoutError):
-            error = RoxyError("roxy_unavailable")
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
-            error = RoxyError("roxy_invalid_response")
-        except RoxyError as caught:
-            error = caught
-        self.failures[key] = (monotonic() + 30, error.code)
-        while len(self.failures) > 128:
-            self.failures.popitem(last=False)
+        cooldown = error.retry_after if retry_transient and error.transient else max(30, error.retry_after or 0)
+        if cooldown:
+            self.failures[key] = (monotonic() + cooldown, error.code, error.reason)
+            while len(self.failures) > 128:
+                self.failures.popitem(last=False)
         raise error
 
 class RoxyBazi(RoxyClient):

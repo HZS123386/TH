@@ -278,7 +278,8 @@ function pdfDefinition(report: LifeReport, labels: LifeLabels, bookFont?: string
   }
   return {
     pageSize: "A4", pageMargins: personal ? [52, 52, 52, 48] : [52, 62, 52, 62],
-    info: { title: labels.title, author: "FATE", subject: full ? labels.fullVersion : labels.previewVersion, keywords: `${report.method.version} / ${report.version}` },
+    info: { title: labels.title, author: "FATE", subject: full ? labels.fullVersion : labels.previewVersion,
+      ...(report.format === "roxy-natal" ? {} : {keywords: `${report.method.version} / ${report.version}`}) },
     defaultStyle: { font: "NotoChinese", fontSize: 10.5, color: palette.ink, lineHeight: 1.5 },
     // Stacked Myanmar marks require a taller title band to retain subtitle contrast.
     background: (page, size) => ({ svg: pageArtwork(size.width, size.height, page === 1, personal ? report.input.profile.language === "my" ? 206 : 156 : report.input.profile.language === "my" ? 250 : 194), width: size.width, height: size.height }),

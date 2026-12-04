@@ -1,6 +1,6 @@
 import type {Content, ContentText, Style, TDocumentDefinitions} from "pdfmake/interfaces";
 import type {LifeReport} from "./lifeReport";
-import {birthLine, bookPages, chartCaption, coverKeys, curveSvg, pageNote, wheelSvg, type RelationshipBook} from "./relationshipBook";
+import {birthLine, birthTimeNote, bookPages, coverKeys, curveSvg, forecastRows, pageNote, wheelSvg, type RelationshipBook} from "./relationshipBook";
 
 const paper="#FBFAF6", ink="#2C2630", muted="#6D6569", accent="#365F55", gold="#A3804C", line="#DAD1C5";
 const width=511;
@@ -26,7 +26,7 @@ export function relationshipPdf(report: LifeReport, book: RelationshipBook,
     {...head(book.title,"cover"),fontSize:27,margin:[0,0,0,10]},
     {...txt(birthLine(report,book),{fontSize:11,color:muted}),margin:[0,0,0,18]},rule(),
     {columns:[
-      {width:307,stack:[chart?{svg:chart,width:307}:note(l.unknown),txt(chartCaption(book),{fontSize:8.7,color:muted,alignment:"center"})]},
+      {width:307,stack:[chart?{svg:chart,width:307}:note(l.unknown),txt(l.wheel,{fontSize:8.7,color:muted,alignment:"center"})]},
       {width:"*",stack:[{...txt(l.chartKeys,{fontSize:12,bold:true}),margin:[0,12,0,13]},...coverKeys(book).flatMap(([label,value]):Content[]=>[
         txt(label,{fontSize:8.4,color:muted}),{...txt(value,{fontSize:11,bold:true,color:accent}),margin:[0,2,0,4]},rule(175),{text:"",margin:[0,0,0,10]},
       ])]},
@@ -59,7 +59,8 @@ export function relationshipPdf(report: LifeReport, book: RelationshipBook,
     if(annotation) content.push(note(annotation));
     if(page.key==="future" && sky.windows.length) {
       content.push({...txt(l.orb,{fontSize:10,bold:true,color:accent}),margin:[0,9,0,5]},
-        {columns:sky.windows.map(w=>({width:"*",stack:[txt(w.date+" · "+w.label,{fontSize:8.6,color:accent}),{svg:curveSvg(w),width:214}]})),columnGap:16});
+        {columns:sky.windows.map(w=>({width:"*",stack:[txt(w.date+" · "+w.label,{fontSize:8.6,color:accent}),
+          ...(w.samples.length>1?[{svg:curveSvg(w),width:214}]:[txt(w.orb.toFixed(2)+"°",{fontSize:9,color:muted})])]})),columnGap:16});
     }
     const fields=l.worksheets[page.key];
     if(fields) content.push({...txt(l.worksheet,{fontSize:10.3,color:accent,bold:true}),margin:[0,12,0,7]},
@@ -74,19 +75,19 @@ export function relationshipPdf(report: LifeReport, book: RelationshipBook,
     {columns:[{width:"*",stack:[table(sky.points.map(p=>[p.name,p.position,p.house]),["auto","*","auto"],8.7)]},
       ...(sky.houses.length?[{width:177,stack:[table(sky.houses.map(h=>[h.name,h.position]),["auto","*"],8.7)]}]:[])],columnGap:20});
   if(sky.aspects.length) content.push({...txt(l.aspects,{fontSize:13,bold:true}),margin:[0,15,0,5]},table(sky.aspects.map(a=>[a.label]),["*"],8.9));
-  if(sky.windows.length) content.push({...txt(l.forecast,{fontSize:13,bold:true}),margin:[0,13,0,4]},
-    table(sky.windows.map(w=>[w.date,w.label+" · "+w.orb.toFixed(2)+"°",w.progressedDate+" · "+l.progressed+" · "+w.progressed]),["auto","*","*"],8.7));
-  if(sky.sensitivity) content.push({...txt(sky.sensitivity,{fontSize:9.2,color:muted}),margin:[0,10,0,0]});
-  const calculation=[sky.engine,sky.version===l.zodiac?"":sky.version].filter(Boolean).join(" ");
-  content.push(note([chartCaption(book),calculation,sky.windows.length?"Swiss Ephemeris · 00:00 UTC · 1 d / 365.2422 d":"",book.writer+" · "+book.model].filter(Boolean).join("   /   ")));
+  if(sky.windows.length) {
+    const rows=forecastRows(book);
+    content.push({...txt(l.forecast,{fontSize:13,bold:true}),margin:[0,13,0,4]},
+      table(rows,rows[0].length===3?["auto","*","*"]:["auto","*"],8.7));
+  }
+  if(sky.sensitivity) content.push({...txt(birthTimeNote(book),{fontSize:9.2,color:muted}),margin:[0,10,0,0]});
   const city=report.input.profile.birthplace;
-  return {info:{title:book.title,author:"FATE · "+book.writer,subject:l.name},pageSize:"A4",pageMargins:[42,67,42,52],
+  return {info:{title:book.title,author:"FATE",subject:l.name},pageSize:"A4",pageMargins:[42,67,42,52],
     defaultStyle:{font:"NotoChinese",fontSize:11,color:ink},
     background:(_n,size)=>({canvas:[{type:"rect",x:0,y:0,w:size.width,h:size.height,color:paper}]}),
     header:()=>({stack:[{columns:[{svg:mark,width:12,margin:[0,2,0,0]},{width:40,text:"FATE",fontSize:11.5,bold:true,color:gold},
       {...txt(l.name,{bold:true,fontSize:10}),width:"auto"},
-      {...txt(city.length>26?city.slice(0,25)+"…":city,{fontSize:8.6,color:muted}),width:"*",margin:[5,1,0,0]},
-      {...txt(book.writer,{fontSize:10,color:accent,alignment:"right"}),width:"auto"}],columnGap:5,margin:[0,0,0,9]},mastRule],margin:[42,23,42,0]}),
+      {...txt(city.length>26?city.slice(0,25)+"…":city,{fontSize:8.6,color:muted}),width:"*",margin:[5,1,0,0]}],columnGap:5,margin:[0,0,0,9]},mastRule],margin:[42,23,42,0]}),
     footer:(n,total)=>({stack:[rule(),{columns:[txt([report.input.profile.birth_date,report.input.profile.birth_time,l.localTime].filter(Boolean).join("  "),{fontSize:8,color:muted}),
       txt(String(n).padStart(2,"0")+" / "+total,{fontSize:8.8,color:accent,alignment:"right"})],margin:[0,7,0,0]}],margin:[42,0,42,0]}),
     content};

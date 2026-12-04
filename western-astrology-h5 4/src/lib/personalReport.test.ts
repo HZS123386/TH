@@ -70,6 +70,10 @@ it("exports the Roxy natal sections for the edition the user can read", () => {
   expect(isLifeReport(report)).toBe(true);
   expect(reportHtml(report, lifeLabels(report))).toContain("&lt;core_configurations&gt;");
   expect(reportHtml(report, lifeLabels(report))).not.toContain("planet_details");
+  const factualPreview: LifeReport = {...report, version: "roxy-openai-natal-1", natal: {...report.natal!, source: "roxy_chart"}};
+  const factualHtml = reportHtml(factualPreview, lifeLabels(factualPreview));
+  expect(factualHtml.match(/&lt;chart_overview&gt;/g)).toHaveLength(1);
+  expect(factualHtml).not.toContain("<h2>chart_overview</h2>");
   report.access = "full";
   expect(isLifeReport(report)).toBe(true);
   expect(reportGenerationProgress(report).phase).toBe("ready");

@@ -139,7 +139,8 @@ test('the native landing form creates a report without loading or waiting for Fl
     assert.equal(requests.some(path => /main\.dart\.(?:js|mjs|wasm)$/.test(path)),false);
     assert.equal(requests.some(path => /report-loading-(?:poster|inline|web|animated)/.test(path)),false);
     releasePost();
-    await expect(page).toHaveURL(/report\.html\?id=native-accepted-report&lang=zh$/);
+    await page.waitForFunction(() => window.fateBoot?.openingReportId === 'native-accepted-report');
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
     await expect(page.locator('.fate-generation-panel')).toBeVisible();
@@ -223,7 +224,8 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
 
     await expect(page.locator('#birth-generation')).toHaveCount(0);
     await expect(page.locator('.birth-generation-visual')).toHaveCount(0);
-    await expect(page).toHaveURL(/report\.html\?id=embedded-accepted-report&lang=zh$/);
+    await page.waitForFunction(() => window.fateBoot?.openingReportId === 'embedded-accepted-report');
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await expect(page.locator('#fate-generation-status')).toBeVisible();
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);

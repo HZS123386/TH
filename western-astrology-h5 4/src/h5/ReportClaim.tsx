@@ -1,8 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
-import {additionalLocales} from '../lib/locales';
-import jy from '../content/jy.json';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
 import relationshipGuide from '../../../TH/backend/content/natal-relationship-guide.json';
 import {ReportPayment} from './ReportPayment';
@@ -104,31 +102,12 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
   const marriage = report.format === 'thai-marriage' || report.format === 'roxy-natal' &&
     (report.input.focus ? report.input.focus === 'relationship' : report.input.report_kind === 'marriage');
   const relationship = !!report.personal?.relationship && !report.input.relationship;
-  const badges = [...jy.jyThemes.outlook,...jy.jyThemes.highlights];
+  const contact = <section className="report-card report-contact-card"><LineContact marriage={marriage} report={report}/></section>;
   return <>
-    {marriage && <section className="report-card report-contact-card"><LineContact marriage report={report}/></section>}
+    {marriage && contact}
     {marriage && <RelationshipGuide report={report}/>}
-    <section className="report-card report-contents">
-      <h2>{copy.report.contents}</h2>
-      <ul className={'report-badges' + (marriage ? ' labels-inside' : '')}>
-        {badges.map(badge => {
-          const label = language === 'zh' || language === 'th' ? badge[language]
-            : additionalLocales[language].themes[badge.key as keyof typeof additionalLocales.en.themes];
-          const art = badge.key === 'warning' ? 'opportunities' : badge.key;
-          return <li key={badge.key} data-theme={badge.key}>
-            <div className="report-medallion">
-              <img src={'assets/assets/images/badges/' + art + '.svg'} alt="" loading="lazy"/>
-              <span aria-hidden="true">{badge.icon}</span>
-              {marriage && <b>{label}</b>}
-              <i className="report-badge-lock" aria-hidden="true"/>
-            </div>
-            {!marriage && <b>{label}</b>}
-          </li>;
-        })}
-      </ul>
-      <ReportPayment report={report} onReport={onReport}/>
-      {!marriage && <LineContact marriage={false} report={report}/>}
-    </section>
+    <ReportPayment report={report} onReport={onReport}/>
+    {!marriage && contact}
     {!marriage && <section className="report-card report-about">
       <h2>{(relationship ? copy.checkout.relationshipAboutTitle : copy.checkout.aboutTitle).join('\n')}</h2>
       <p>{relationship ? copy.checkout.relationshipAbout : copy.checkout.about}</p>

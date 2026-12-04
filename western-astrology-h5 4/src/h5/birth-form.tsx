@@ -119,8 +119,7 @@ export default function BirthForm(){
       saveSubmission(null);
     };
     if (!window.fateOpenReactReport?.(id,report,navigate)) {
-      navigate();
-      location.reload();
+      throw Error('report_view_unavailable');
     }
   };
   const submit = async (event:FormEvent) => {

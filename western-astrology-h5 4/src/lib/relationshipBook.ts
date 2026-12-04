@@ -6,7 +6,7 @@ export interface BookItem { question: string; text: string; evidence: string[] }
 export interface BookSection { key: BookKey; title: string; items: BookItem[] }
 interface BookPoint { id: string; name: string; longitude: number | null; position: string; house: string }
 interface BookHouse { number: number; longitude: number; name: string; position: string }
-export interface BookWindow { date: string; label: string; orb: number; samples: { date: string; orb: number }[]; progressedDate: string; progressed: string }
+export interface BookWindow { date: string; label: string; orb: number; samples: { date: string; orb: number }[]; progressedDate?: string; progressed?: string }
 export interface RelationshipBook {
   edition: "relationship-book-1"; title: string; writer: string; model: string;
   labels: Record<"name"|"chartKeys"|"evidence"|"wheel"|"localTime"|"contents"|"aspects"|"forecast"|"unknown"|"score"|"scoring"|"orb"|"progressed"|"juno", string> &
@@ -38,6 +38,12 @@ export function coverKeys(book: RelationshipBook) {
 export function birthLine(report: LifeReport, book: RelationshipBook) {
   const p = report.input.profile;
   return [p.birthplace, [p.birth_date, p.birth_time, p.birth_time && book.labels.localTime].filter(Boolean).join("  ")].join("   /   ");
+}
+
+export function birthTimeNote(book: RelationshipBook) {
+  const {engine, sensitivity} = book.sky;
+  // Older saved reports sometimes name the chart service inside this observation.
+  return engine && sensitivity ? sensitivity.replaceAll(engine, book.labels.wheel) : sensitivity;
 }
 
 export function bookPages(book: RelationshipBook) {
@@ -109,9 +115,11 @@ export function wheelSvg(book: RelationshipBook, language: string) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 350" width="350" height="350">${shapes.join("")}</svg>`;
 }
 
-export function chartCaption(book: RelationshipBook) {
-  const system = book.sky.houseSystem;
-  return [book.labels.wheel, book.labels.zodiac || book.sky.engine, system && system[0].toUpperCase()+system.slice(1)].filter(Boolean).join("  /  ");
+export function forecastRows(book: RelationshipBook) {
+  const windows = book.sky.windows;
+  const hasProgressions = windows.some(w => w.progressed);
+  return windows.map(w => [w.date, w.label + " · " + w.orb.toFixed(2) + "°",
+    ...(hasProgressions ? [w.progressed ? [w.progressedDate, book.labels.progressed, w.progressed].filter(Boolean).join(" · ") : ""] : [])]);
 }
 
 export function pageNote(book: RelationshipBook, anchor: string) {

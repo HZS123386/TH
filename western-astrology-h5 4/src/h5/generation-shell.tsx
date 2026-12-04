@@ -55,7 +55,25 @@ const defaults:Record<string,ShellLabels> = {
 
 const loadReportView = () => import('./report-route');
 const progressRequestTimeoutMs = 8000;
-const preferModelForMs = 15000;
+const legacyModelWaitMs = 15000;
+const roxySteps:Record<string,[string,string]> = {
+  zh:['Roxy 排盘','ChatGPT 解读'], th:['Roxy คำนวณดวง','ChatGPT อ่านดวง'],
+  en:['Roxy chart','ChatGPT reading'], vi:['Roxy lập lá số','ChatGPT luận giải'],
+  my:['Roxy ဇာတာတွက်ချက်မှု','ChatGPT ဖတ်ချက်'], km:['Roxy គណនាផែនទី','ChatGPT បកស្រាយ'],
+  lo:['Roxy ຄຳນວນດວງ','ChatGPT ອ່ານດວງ'], ms:['Carta Roxy','Tafsiran ChatGPT'],
+  id:['Bagan Roxy','Tafsiran ChatGPT'],
+};
+const chartUnavailable:Record<string,string> = {
+  zh:'排盘服务暂时未能返回星盘。出生资料已保存，稍后点「重试」即可继续。',
+  th:'บริการผูกดวงยังไม่ส่งผลกลับมา บันทึกข้อมูลเกิดแล้ว กรุณากดลองอีกครั้งในอีกสักครู่',
+  en:'The chart service could not return your chart. Your birth details are saved. Try again shortly.',
+  vi:'Dịch vụ chưa trả về lá số. Thông tin sinh của bạn đã được lưu. Vui lòng thử lại sau ít phút.',
+  my:'ဇာတာတွက်ချက်မှု ရလဒ် မရသေးပါ။ သင့်မွေးဖွားမှု အချက်အလက်များကို သိမ်းထားပြီးပါပြီ။ ခဏနေလျှင် ပြန်စမ်းကြည့်ပါ။',
+  km:'សេវាគណនាមិនទាន់អាចផ្ដល់ផែនទីកំណើតបានទេ។ ព័ត៌មានកំណើតរបស់អ្នកត្រូវបានរក្សាទុក។ សូមសាកល្បងម្ដងទៀតបន្តិចទៀត។',
+  lo:'ບໍລິການຄຳນວນດວງຍັງບໍ່ສົ່ງຜົນກັບມາ. ຂໍ້ມູນເກີດຂອງທ່ານຖືກບັນທຶກແລ້ວ. ກະລຸນາລອງໃໝ່ອີກຈັກໜ້ອຍ.',
+  ms:'Carta anda belum diterima. Maklumat kelahiran anda sudah disimpan. Cuba lagi sebentar nanti.',
+  id:'Bagan kelahiran Anda belum diterima. Data kelahiran Anda sudah tersimpan. Coba lagi sebentar lagi.',
+};
 window.fateWarmReactReport = loadReportView;
 let birthRoot:ReturnType<typeof createRoot>|undefined;
 
@@ -96,9 +114,13 @@ function GenerationShell({host}:{host:HTMLElement}) {
   const language = profile?.language || document.documentElement.lang || 'th';
   const copy = window.fateBirthCopies?.[language];
   const labels = {...(defaults[language] || defaults.th),...copy?.shell};
-  const waitingForModel = !!preferModelUntil && !revealed && report?.natal?.source === 'pyephem_local' && report.natal.refining;
-  const ready = report?.preview_state === 'ready' && !waitingForModel;
-  const terminal = !!report && ['limited','unavailable','unconfigured'].includes(report.preview_state);
+  const natal = report?.natal;
+  const roxyReading = report?.version?.startsWith('roxy-openai-natal-') === true;
+  const waitingForLegacyModel = !!preferModelUntil && !revealed && natal?.refining === true && natal.source === 'pyephem_local';
+  const ready = (report?.access === 'full' && report.full_state === 'ready') ||
+    (report?.preview_state === 'ready' && !waitingForLegacyModel && (!roxyReading || natal?.source === 'openai' && !!natal.preview?.length));
+  const terminal = !ready && !!report && (['limited','unavailable','unconfigured'].includes(report.preview_state)
+    || roxyReading && report.preview_state === 'ready' && natal?.source === 'roxy_chart' && !natal.refining);
 
   async function retryPreview() {
     if (!entry || !report?.can_retry_preview || retrying) return;
@@ -114,7 +136,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
       if (!response.ok) throw Error(String(response.status));
       const next:LifeReport = await response.json();
       if (next.id !== entry.id || !next.input?.profile) throw Error('invalid_report');
-      if (!revealed) setPercent(0);
+      if (!revealed) setPercent(roxyReading ? Math.min(99,next.preview_generation_progress?.percent || 0) : 0);
       setChunkFailed(false);
       setReport(next);
       setEntry({...entry,accepted:next});
@@ -135,7 +157,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
       // Let the report view download while the form submission is in flight.
       void loadReportView().catch(() => {});
       setProfile(detail?.profile);
-      setPreferModelUntil(detail?.startedAt === undefined ? 0 : detail.startedAt + preferModelForMs);
+      setPreferModelUntil(detail?.startedAt === undefined ? 0 : detail.startedAt + legacyModelWaitMs);
       setRevealed(false);
       setPercent(0);
     };
@@ -146,8 +168,8 @@ function GenerationShell({host}:{host:HTMLElement}) {
       const snapshot = accepted?.id === id && accepted.input?.profile ? accepted : undefined;
       setReadIssue(undefined);
       setReport(snapshot || null);
-      setEntry({id,accepted:snapshot});
-      navigate?.();
+      // Keep the submission receipt and the form URL until the finished reading mounts.
+      setEntry({id,accepted:snapshot,navigate});
       window.setTimeout(() => {
         birthRoot?.unmount();
         birthRoot = undefined;
@@ -163,11 +185,10 @@ function GenerationShell({host}:{host:HTMLElement}) {
   },[host]);
 
   useEffect(() => {
-    if (!preferModelUntil) return;
-    // The accepted response already contains a readable chart, even if all later reads stall.
+    if (!waitingForLegacyModel) return;
     const timer = window.setTimeout(() => setPreferModelUntil(0),Math.max(0,preferModelUntil - performance.now()));
     return () => window.clearTimeout(timer);
-  },[preferModelUntil]);
+  },[preferModelUntil,waitingForLegacyModel]);
 
   useEffect(() => {
     if (!entry) return;
@@ -175,7 +196,7 @@ function GenerationShell({host}:{host:HTMLElement}) {
     if (birth) birth.hidden = true;
     document.documentElement.removeAttribute('data-birth-visible');
     let active = true;
-    const deadline = window.setTimeout(() => setChunkFailed(true),preferModelForMs);
+    const deadline = window.setTimeout(() => setChunkFailed(true),15000);
     loadReportView().then(module => {
       if (active) {
         setReportPage(() => module.default);
@@ -248,12 +269,13 @@ function GenerationShell({host}:{host:HTMLElement}) {
     };
   },[entry,language]);
 
-  const progress = waitingForModel ? report?.natal?.refinement_percent : report?.preview_generation_progress?.percent;
-  const written = Math.min(100,Math.max(0,Number(progress) || 0));
-  const chartShare = 18;
-  const chartReady = waitingForModel || report?.generation_queue?.state === 'generating';
-  const stage = chartReady ? chartShare : report?.preview_state === 'generating' ? 10 : entry ? 7 : profile ? 4 : 0;
-  const target = ready ? 100 : written > 0 ? chartShare + Math.ceil(written * (99-chartShare)/100) : stage;
+  const twoStages = !report || roxyReading;
+  const reportedPercent = Math.max(0,Math.min(99,report?.preview_generation_progress?.percent || 0));
+  const written = roxyReading || waitingForLegacyModel ? natal?.refinement_percent || 0 : reportedPercent;
+  const chartReady = report?.generation_queue?.state === 'generating' || waitingForLegacyModel ||
+    (roxyReading && (natal?.source === 'roxy_chart' || natal?.source === 'openai'));
+  const legacyStage = chartReady ? 18 : report?.preview_state === 'generating' ? 10 : entry ? 7 : profile ? 4 : 0;
+  const target = ready ? 100 : twoStages ? reportedPercent : written > 0 ? 18 + Math.ceil(written * 81/100) : legacyStage;
   useEffect(() => {
     if (percent >= target || terminal) return;
     const step = ready ? Math.max(8,Math.ceil((target-percent)/3)) : Math.max(1,Math.ceil((target-percent)/12));
@@ -270,8 +292,8 @@ function GenerationShell({host}:{host:HTMLElement}) {
     onReport={next=>{setReport(next);setEntry(current=>current?{...current,accepted:next}:{id:next.id,accepted:next})}}
     onRetryPreview={report.can_retry_preview ? retryPreview : undefined} retryingPreview={retrying}
     previewError={readIssue === 'failed' ? copy?.generation?.queryError : undefined}/>;
-  const steps = [labels.basics,labels.placements,labels.reading];
-  const completedSteps = percent === 100 ? 3 : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
+  const steps = twoStages ? roxySteps[language] || roxySteps.en : [labels.basics,labels.placements,labels.reading];
+  const completedSteps = percent === 100 ? steps.length : twoStages ? Number(chartReady) : percent >= 66 ? 2 : percent >= 24 ? 1 : 0;
   const birthDate = report?.input.profile.birth_date || profile?.birth_date;
   let status = labels.calculating || labels.preparing;
   if (chartReady) status = labels.preparing;
@@ -279,6 +301,14 @@ function GenerationShell({host}:{host:HTMLElement}) {
   if (written >= 90) status = labels.validating || status;
   if (readIssue) status = copy?.generation?.reconnecting || status;
   if (ready) status = labels.complete;
+  if (terminal) {
+    status = copy?.generation?.previewFailed || copy?.generation?.failed || '';
+    if (roxyReading && report?.preview_state === 'unavailable') {
+      status = report.preview_failure_code === 'roxy_unavailable'
+        ? chartUnavailable[language] || chartUnavailable.en
+        : [steps[chartReady ? 1 : 0],status].filter(Boolean).join(' · ');
+    }
+  }
   const failure = chunkFailed ? (copy?.ui?.network || copy?.generation?.queryError) : readIssue === 'failed' && copy?.generation?.queryError;
   return <div className="fate-generation-panel mx-auto w-full max-w-[560px]">
     <div className="fate-generation-status-brand select-none" aria-hidden="true">✦ FATE</div>
@@ -289,11 +319,11 @@ function GenerationShell({host}:{host:HTMLElement}) {
     </section>
     <section className="fate-generation-progress-card">
       <ol className="fate-generation-steps">
-        {steps.map((step,index) => <li key={step} data-complete={index < completedSteps || undefined}>
+        {steps.map((step,index) => <li key={step} data-complete={index < completedSteps || undefined} aria-current={index === completedSteps ? 'step' : undefined}>
           <span>{index < completedSteps ? '✓' : index + 1}</span>{step}
         </li>)}
       </ol>
-      <p id="fate-generation-status-message" role="status">{terminal ? copy?.generation?.previewFailed : status}</p>
+      <p id="fate-generation-status-message" role="status">{status}</p>
       {!terminal && <div className="fate-generation-meter-row">
         <div className="fate-generation-meter" role="progressbar" aria-label={labels.title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
           <span className="fate-shell-progress" style={{width:percent + '%'}}><i aria-hidden="true">✦</i></span>

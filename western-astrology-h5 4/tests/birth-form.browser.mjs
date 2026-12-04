@@ -361,7 +361,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await page.locator('#birth-form').evaluate(form => form.requestSubmit());
     releasePost();
     await page.waitForFunction(id => sessionStorage.getItem('active-preview') === id,fixture.id);
-    assert.equal(new URL(page.url()).pathname,new URL(url + 'report.html').pathname);
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     await page.waitForFunction(id => window.fateBoot?.openingReportId === id,fixture.id);
     await expect(page.locator('#fate-startup')).toBeHidden();
     await expect(page.locator('.fate-startup-track')).toHaveCount(0);
@@ -372,7 +372,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     await expect.poll(() => reads.length).toBeGreaterThan(0);
     assert.ok(reads.every(query => query === ''));
     release();
-    assert.equal(new URL(page.url()).pathname,new URL(url + 'report.html').pathname);
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
     assert.equal(generated.input.user_question,undefined);
     assert.equal(generated.input.career_question,undefined);
     assert.equal(generated.input.report_kind,'fortune');
@@ -862,6 +862,93 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
   } finally { await page.close(); }
 });
 
+test('Roxy and ChatGPT share one meter and open the report only after the saved interpretation', {timeout:60000}, async () => {
+  const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const finalText = '遇到临时的邀请，你通常先看时间，再决定要不要给原计划留点余地。';
+  let state = 'calculating', total = 5, posts = 0, retries = 0, lookups = 0;
+  const snapshot = () => {
+    const ready = state === 'ready', chartFailed = state === 'chart_failed', failed = chartFailed || state === 'failed';
+    const hasChart = !chartFailed && state !== 'calculating';
+    return {...fixture,format:'roxy-natal',version:'roxy-openai-natal-relationship-1',preview:null,claim_code:'12345',
+      preview_state:ready ? 'ready' : failed ? 'unavailable' : 'generating',can_retry_preview:failed,
+      preview_failure_code:chartFailed ? 'roxy_unavailable' : undefined,
+      generation_queue:{state},preview_generation_progress:{percent:ready ? 100 : total},
+      natal:{source:ready ? 'openai' : hasChart ? 'roxy_chart' : null,refining:state === 'writing',
+        refinement_percent:hasChart ? (total - 20) * 100 / 80 : 0,full:null,
+        preview:ready ? ['opening','personality','tension'].map(key=>({key,title:key,paragraphs:[key === 'opening' ? finalText : '留意自己的节奏。']})) : null}};
+  };
+  try {
+    await page.clock.install();
+    await page.route('**/*',route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
+      if (!address.pathname.startsWith('/api/')) return route.continue();
+      const reply = json => route.fulfill({json});
+      if (address.pathname === '/api/thai-locations') return reply({items:[beijing],total:1});
+      if (address.pathname === '/api/landing/config') return reply({notice_version:'h5-data-use-3'});
+      if (address.pathname === '/api/landing/consents') return reply({accepted:true});
+      if (address.pathname === '/api/life-reports' && request.method() === 'POST') {
+        posts++;
+        fixture.input = request.postDataJSON();
+        return reply(snapshot());
+      }
+      if (address.pathname.startsWith('/api/life-reports/submissions/')) { lookups++; return reply(snapshot()); }
+      if (address.pathname === '/api/life-reports/' + fixture.id + '/retry-preview') {
+        retries++;
+        if (state === 'chart_failed') { state = 'calculating'; total = 5; }
+        else { state = 'writing'; total = 20; }
+        return reply(snapshot());
+      }
+      if (address.pathname === '/api/life-reports/' + fixture.id) return reply(snapshot());
+      return reply({ok:true});
+    });
+    await page.goto(url + '?lang=zh');
+    await page.locator('#birth-date-trigger').click();
+    await page.locator('#birth-picker-confirm').click();
+    await page.locator('#birth-unknown').check();
+    await page.locator('#birth-city').fill('北京');
+    await page.getByRole('option',{name:/北京/}).first().click();
+    await page.locator('#birth-submit').click();
+    const meter = page.getByRole('progressbar'), steps = page.locator('.fate-generation-steps li');
+    await expect(steps).toHaveText([/Roxy 排盘/,/ChatGPT 解读/]);
+    await expect(meter).toHaveAttribute('aria-valuenow','5');
+    state = 'chart_failed';
+    await expect(page.locator('#fate-generation-status-message')).toContainText('排盘服务暂时未能返回星盘');
+    await page.getByRole('alert').getByRole('button',{name:'重试'}).click();
+    await expect(meter).toHaveAttribute('aria-valuenow','5');
+    state = 'writing'; total = 20;
+    await expect(meter).toHaveAttribute('aria-valuenow','20',{timeout:7500});
+    await expect(steps.nth(1)).toHaveAttribute('aria-current','step');
+    await page.clock.fastForward(18000);
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
+    await expect(page.locator('article.report-reading')).toHaveCount(0);
+    total = 60;
+    await expect(meter).toHaveAttribute('aria-valuenow','60',{timeout:8000});
+    await page.reload();
+    await expect.poll(() => lookups).toBe(1);
+    await expect(meter).toHaveAttribute('aria-valuenow','60',{timeout:8000});
+    state = 'failed';
+    const error = page.getByRole('alert');
+    await expect(error).toBeVisible();
+    await expect(page.locator('#fate-generation-status-message')).toContainText('ChatGPT 解读');
+    assert.equal(new URL(page.url()).pathname,new URL(url).pathname);
+    await error.getByRole('button',{name:'重试'}).click();
+    await expect(meter).toHaveAttribute('aria-valuenow','20');
+    await page.evaluate(() => {
+      const bar = document.querySelector('[role="progressbar"]');
+      window.reportPercents = [];
+      new MutationObserver(() => window.reportPercents.push(Number(bar.getAttribute('aria-valuenow'))))
+        .observe(bar,{attributes:true,attributeFilter:['aria-valuenow']});
+    });
+    state = 'ready';
+    await expect(page.locator('article.report-reading')).toContainText(finalText,{timeout:8000});
+    assert.equal(new URL(page.url()).searchParams.get('id'),fixture.id);
+    assert.equal(await page.evaluate(() => window.reportPercents.at(-1)),100);
+    assert.deepEqual({posts,retries},{posts:1,retries:2});
+  } finally { await page.close(); }
+});
+
 test('a lost submission reply reuses the receipt and a slow writer updates the readable report in place',
   {timeout:65000}, async () => {
     const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
@@ -985,6 +1072,10 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
       await expect(reading.getByRole('heading',{name:report.title})).toBeVisible();
       await expect(page.locator('.report-header a')).toHaveAttribute('href',url + '?lang=' + language);
       await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
+      await expect(page.locator('.report-contents, .report-badges')).toHaveCount(0);
+      const footer = page.locator('.report-footer');
+      await expect(footer.locator('summary')).toHaveCount(0);
+      await expect(footer.getByRole('button',{name:/PDF/i})).toHaveCount(full ? 1 : 0);
       assert.equal(requests.some(path => /main\.dart|canvaskit|skwasm/.test(path)),false);
       if (full) {
         await expect(reading.getByText('已解锁的正文')).toBeVisible();
@@ -1011,7 +1102,6 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
       }
       await expect(page.locator('.report-line-qr')).toHaveAttribute('src','assets/assets/images/line-contact-qr-515aa969.jpg');
       await expect(page.locator('.report-claim-number')).toHaveText('90210');
-      await expect(page.locator('.report-badges li')).toHaveCount(6);
       const guide = page.locator('.report-contact-card + .relationship-guide');
       await expect(guide.locator('header p')).toHaveText(latest ? guideCopy.intro : guideCopy.previousEdition);
       await expect(guide.getByRole('heading', {level: 3})).toHaveText(Object.values(guideCopy.sections).map(s => s.title));

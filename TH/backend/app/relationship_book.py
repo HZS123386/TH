@@ -110,6 +110,24 @@ def sky_windows(chart, birth_jd, language):
     return [str(start), str(end)], windows
 
 
+def roxy_windows(chart, language):
+    forecast = chart.get("forecast") or {}
+    if forecast.get("state") != "ready":
+        return [], []
+    column = LANGUAGE_COLUMNS[language]
+    # A Roxy event supplies a dated orb, not a daily curve or a progressed Moon.
+    chosen = {}
+    for event in forecast["events"]:
+        chosen.setdefault(event["date"], event)
+        if len(chosen) == 2:
+            break
+    windows = [{"phase": i, "date": event["date"], "orb": event["orb"], "samples": [],
+                "label": f"{PLANETS[event['body']][column]} × {PLANETS[event['target']][column]} · "
+                         f"{ASPECTS[event['aspect'].upper()][column]}"}
+               for i, (_, event) in enumerate(sorted(chosen.items()), 1)]
+    return [forecast["start"], forecast["end"]], windows
+
+
 def material(chart, profile):
     lang = profile.language
     copy, signs = COPY[lang], SIGN_LABELS[lang]
@@ -125,6 +143,9 @@ def material(chart, profile):
     if known:
         born = localize(datetime.combine(profile.birth_date, time.fromisoformat(profile.birth_time)), ZoneInfo(profile.timezone))
         utc = born.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    if known and chart.get("provider") == "roxy":
+        period, windows = roxy_windows(chart, lang)
+    elif known:
         birth_jd = julian_day(born)
         period, windows = sky_windows(chart, birth_jd, lang)
         sys_code = b"P" if chart["house_system"] == "placidus" else b"E"
@@ -163,7 +184,8 @@ def material(chart, profile):
     for w in windows:
         i = w["phase"]
         facts[f"w{i}"] = f"{w['date']} · {w['label']} · {w['orb']:.2f}°"
-        facts[f"p{i}"] = f"{w['progressedDate']} · {copy['progressed']} · {w['progressed']}"
+        if w.get("progressed"):
+            facts[f"p{i}"] = f"{w['progressedDate']} · {copy['progressed']} · {w['progressed']}"
     if not known:
         facts["unknown_time"] = copy["unknown"]
     place = chart["location"]

@@ -4,16 +4,18 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta
 import hashlib
 import json
+import time
 from pathlib import Path
+from threading import Event
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 import httpx
 import pytest
 
-from backend.app import gemini_natal, swiss_natal, thai
-from backend.app.astrology import ASPECTS, CHAPTERS, MAJOR_PLANETS, NATAL_REPORT_KEYS, VERSION, RoxyAstrology, validate_natal
-from backend.app.bazi_reports import InvalidBaziReport
+from backend.app import gemini_natal, openai_natal, swiss_natal, thai
+from backend.app.astrology import ASPECTS, CHAPTERS, MAJOR_PLANETS, NATAL_REPORT_KEYS, SIGN_LABELS, VERSION, RoxyAstrology, validate_natal
+from backend.app.bazi_reports import InvalidBaziReport, report_progress_context
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_report_content import LifeWriter, writing_progress
 from backend.app.life_reports import LifeInput
@@ -149,6 +151,11 @@ def openai_transport(monkeypatch):
             assert request.headers["X-API-Key"] == "roxy-server-test-key"
             body = json.loads(request.content)
             calculations.append(body)
+            if errors := mode.get("chart_errors"):
+                failure = errors.pop(0)
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
             result = deepcopy(GOLDEN)
             instant = datetime.fromisoformat(body["date"] + "T" + body["time"]).replace(tzinfo=ZoneInfo(body["timezone"]))
             result["birthDetails"].update({key: body[key] for key in ("date", "time", "latitude", "longitude")},
@@ -160,19 +167,33 @@ def openai_transport(monkeypatch):
         assert request.headers["Authorization"] == "Bearer synthetic-openai-key"
         payload = json.loads(request.content)
         assert payload["model"] == "test-gpt" and payload["stream"] is True
-        assert payload["max_completion_tokens"] == 9000 and "max_tokens" not in payload
+        bundle = json.loads(payload["messages"][1]["content"])
+        natal = bundle["stage"] in ("natal_preview", "natal_full", "relationship_book")
+        assert payload["max_completion_tokens"] == (6500 if natal else 9000) and "max_tokens" not in payload
         assert payload["stream_options"] == {"include_usage": True}
         assert payload["reasoning_effort"] == "low" and "enable_thinking" not in payload
         assert payload["response_format"]["type"] == "json_schema"
-        bundle = json.loads(payload["messages"][1]["content"])
         calls.append(bundle)
         if mode["status"] != 200:
             return httpx.Response(mode["status"], json={"error": {"message": "private upstream account details"}})
-        if bundle["stage"] != "plan":
+        if not natal and bundle["stage"] != "plan":
             assert bundle["method"]["provider"] == "RoxyAPI"
             assert bundle["evidence"]["P_sun"]["interpretation"]
             assert "birth_date" not in bundle
-        raw = json.dumps(draft(bundle), ensure_ascii=False)
+        if bundle["stage"] == "relationship_book":
+            result = {k: {"question": q, "text": q + TEXT, "refs": bundle["evidence_by_question"][k][:2]}
+                      for k, q in bundle["rows"].items()}
+            if bundle["needs_title"]:
+                result["title"] = "你记得小事，也在等对方回话"
+        elif natal:
+            assert "birth_lead" not in bundle and PROFILE["birthplace"] not in str(bundle)
+            result = {k: s for k, s in zip(bundle["evidence_by_field"], (
+                "你会先替对方记下见面的时间，也会留意对方是否主动确认你特意留下的安排。",
+                "碰面前你常把路线先规划好。", "听到对方说清为什么改期，你才放得下。",
+                "催促别人答复时，你反而会忘了说自己的想法。", "在下次见面前，试着先说出最想一起做的事。"))}
+        else:
+            result = draft(bundle)
+        raw = json.dumps(result, ensure_ascii=False)
         identifier = f"synthetic-openai-{len(calls)}"
         packets = [{"id": identifier, "choices": [{"delta": {"content": raw[index:index + 32]}, "finish_reason": None}]}
                    for index in range(0, len(raw), 32)]
@@ -191,6 +212,236 @@ def openai_transport(monkeypatch):
 
     monkeypatch.setattr(httpx, "AsyncClient", client)
     return calls, calculations, mode
+
+
+@pytest.mark.parametrize("focus,known", [("relationship", True), ("career", False)])
+def test_h5_roxy_chatgpt_editions(postgres_url, openai_transport, focus, known):
+    calls, calculations, mode = openai_transport
+    config = settings(postgres_url)
+    config.h5_natal_provider = "roxy-openai"
+    config.providers["openai"] = ProviderConfig("synthetic-openai-key", "https://openai.example/v1", "test-gpt",
+                                                reasoning_effort="low")
+    body = {"report_kind": "marriage" if known else "fortune", "focus": focus, "year": 2026,
+            "profile": {**PROFILE, "birth_time": PROFILE["birth_time"] if known else None}}
+    with TestClient(create_app(config)) as client:
+        if known:
+            mode["status"] = 503
+        response = client.post("/api/life-reports", json=body, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        report = response.json()
+        path = "/api/life-reports/" + report["id"]
+        if known:
+            assert report["natal"]["source"] == "roxy_chart" and report["can_retry_preview"]
+            assert report["preview_state"] == "unavailable" and report["natal"]["preview"] is None
+            assert report["preview_generation_progress"]["percent"] == 20
+            assert client.get("/api/life-reports", headers=HEADERS).json()["items"][0]["preview_state"] == "unavailable"
+            assert client.post(path + "/retry-preview", headers={"X-Report-Key": "different-synthetic-report-owner"}).status_code == 404
+            mode["status"] = 200
+            client.post(path + "/retry-preview", headers=HEADERS).raise_for_status()
+            for _ in range(100):
+                report = client.get(path, headers=HEADERS).json()
+                if report["natal"]["source"] == "openai":
+                    break
+                time.sleep(.04)
+        assert len(calculations) == 1
+        assert report["natal"]["source"] == "openai" and not report["can_retry_preview"]
+        assert report["preview_state"] == "ready" and report["preview_generation_progress"]["percent"] == 100
+        assert [s["key"] for s in report["natal"]["preview"]] == ["opening", "personality", "tension"]
+        opening, = report["natal"]["preview"][0]["paragraphs"]
+        assert 80 <= len("".join(opening.split())) <= 100 and opening.count("1992年4月15日") == 1
+        assert all(trait in opening for trait in calls[-1]["opening_traits"])
+        assert ("月亮" in opening) == known and ("时辰待确认" in opening) != known
+        assert client.get(path, headers=HEADERS).json()["natal"]["preview"] == report["natal"]["preview"]
+        assert report["method"]["name"].startswith("Roxy") and report["method"]["writer"] == "ChatGPT"
+        assert report["natal"]["full"] is None and all(c["stage"] == "natal_preview" for c in calls)
+        unlock_after_simulated_payment(client, path)
+        for _ in range(150):
+            full = client.get(path, headers=HEADERS).json()
+            if full["full_state"] == "ready":
+                break
+            time.sleep(.04)
+        assert full["full_state"] == "ready" and len(calculations) == 1
+        if known:
+            book = full["natal"]["book"]
+            assert book["writer"] == "ChatGPT" and book["model"] == "test-gpt"
+            assert len(book["sections"]) == 8 and all(s["items"][0]["evidence"] for s in book["sections"])
+            assert len([c for c in calls if c["stage"] == "relationship_book"]) == 3
+        else:
+            assert len(full["natal"]["full"]) == 6 and calls[-1]["stage"] == "natal_full"
+            assert all("月亮" not in v for v in calls[0]["evidence_by_field"]["inner_need"])
+
+
+def test_free_chart_recovers_from_transient_errors_on_the_same_report(postgres_url, openai_transport):
+    calls, calculations, mode = openai_transport
+    config = settings(postgres_url)
+    config.h5_natal_provider = "roxy-openai"
+    config.providers["openai"] = ProviderConfig("synthetic-openai-key", "https://openai.example/v1", "test-gpt",
+                                               reasoning_effort="low")
+    mode["chart_errors"] = [httpx.ConnectTimeout("test-only timeout"), httpx.Response(503, text="private gateway error")]
+    with TestClient(create_app(config)) as client:
+        body = {"report_kind": "marriage", "focus": "relationship", "profile": PROFILE, "year": 2026}
+        created = client.post("/api/life-reports?wait=false", json=body, headers=HEADERS).json()
+        path = "/api/life-reports/" + created["id"]
+
+        def finished():
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                result = client.get(path + "?wait_preview=true", headers=HEADERS).json()
+                if result["preview_state"] not in ("queued", "generating"):
+                    return result
+                time.sleep(.02)
+            pytest.fail("preview did not finish")
+
+        failed = finished()
+        assert failed["preview_failure_code"] == "roxy_unavailable" and failed["can_retry_preview"]
+        assert len(calculations) == 2 and not calls
+        assert "http_503" not in json.dumps(failed) and "private gateway" not in json.dumps(failed)
+        with client.app.state.store.connect() as db:
+            error = db.execute("SELECT chart::jsonb->'calculation_error' AS error FROM life_reports WHERE id=%s",
+                               (created["id"],)).fetchone()["error"]
+        assert error == {"roxy": "roxy_unavailable", "reason": "http_503"}
+
+        mode["chart_errors"] = [httpx.ReadTimeout("test-only timeout")]
+        client.post(path + "/retry-preview", headers=HEADERS).raise_for_status()
+        ready = finished()
+        assert ready["id"] == created["id"] and ready["preview_state"] == "ready"
+        assert ready["natal"]["source"] == "openai" and "preview_failure_code" not in ready
+        assert len(calculations) == 4 and len(calls) == 1
+        with client.app.state.store.connect() as db:
+            # Each upstream attempt consumes quota in both the owner and the network scope.
+            assert db.execute("SELECT count(*) AS total FROM roxy_usage").fetchone()["total"] == 8
+
+
+@pytest.mark.parametrize("status,code", [(401, "roxy_auth_failed"), (422, "roxy_input_rejected"),
+                                         (429, "roxy_quota"), (503, "roxy_unavailable")])
+def test_free_chart_respects_nontransient_errors_and_provider_cooldown(postgres_url, openai_transport, status, code):
+    calls, calculations, mode = openai_transport
+    config = settings(postgres_url)
+    config.h5_natal_provider = "roxy-openai"
+    config.providers["openai"] = ProviderConfig("synthetic-openai-key", "https://openai.example/v1", "test-gpt",
+                                               reasoning_effort="low")
+    mode["chart_errors"] = [httpx.Response(status, headers={"Retry-After": "60"})]
+    with TestClient(create_app(config)) as client:
+        body = {"report_kind": "marriage", "focus": "relationship", "profile": PROFILE, "year": 2026}
+        response = client.post("/api/life-reports", json=body, headers=HEADERS)
+        assert response.json()["code"] == code and len(calculations) == 1 and not calls
+
+
+def test_free_progress_waits_for_the_chart_stream_and_saved_reading(postgres_url, openai_transport, monkeypatch):
+    config = settings(postgres_url)
+    config.h5_natal_provider = "roxy-openai"
+    config.providers["openai"] = ProviderConfig("synthetic-openai-key", "https://openai.example/v1", "test-gpt",
+                                               reasoning_effort="low")
+    with TestClient(create_app(config)) as client:
+        service = client.app.state.life_reports
+        calculate, write = service.adapters["astrology"].calculate, service.openai.reading
+        calculating, streaming = Event(), Event()
+        finish_chart, finish_text = asyncio.Event(), asyncio.Event()
+
+        async def hold_chart(*args, **kwargs):
+            calculating.set()
+            await finish_chart.wait()
+            return await calculate(*args, **kwargs)
+
+        async def hold_stream(*args, **kwargs):
+            report_progress_context.get()(json.dumps({"opening": TEXT, "first_impression": TEXT}, ensure_ascii=False))
+            streaming.set()
+            await finish_text.wait()
+            return await write(*args, **kwargs)
+
+        monkeypatch.setattr(service.adapters["astrology"], "calculate", hold_chart)
+        monkeypatch.setattr(service.openai, "reading", hold_stream)
+        body = {"report_kind": "marriage", "focus": "relationship", "profile": PROFILE, "year": 2026}
+        start = client.post("/api/life-reports?wait=false", json=body, headers=HEADERS).json()
+        path = "/api/life-reports/" + start["id"]
+        try:
+            assert calculating.wait(5)
+            report = client.get(path, headers=HEADERS).json()
+            assert report["generation_queue"]["state"] == "calculating"
+            assert report["preview_generation_progress"]["percent"] == 5
+            client.portal.call(finish_chart.set)
+            assert streaming.wait(5)
+            report = client.get(path, headers=HEADERS).json()
+            assert report["chart"] and report["natal"]["preview"] is None
+            assert report["preview_state"] == "generating" and report["natal"]["refinement_percent"] == 38
+            assert report["preview_generation_progress"]["percent"] == 50
+            assert client.get("/api/life-reports", headers=HEADERS).json()["items"][0]["preview_state"] == "generating"
+        finally:
+            client.portal.call(finish_chart.set)
+            client.portal.call(finish_text.set)
+        report = client.get(path + "?wait_preview=true", headers=HEADERS).json()
+        assert report["natal"]["source"] == "openai" and len(report["natal"]["preview"]) == 3
+        assert report["preview_state"] == "ready" and report["preview_generation_progress"]["percent"] == 100
+
+
+def test_chinese_preview_uses_chart_and_checks_the_finished_paragraph():
+    labels = {"sun": "太阳", "mercury": "水星", "venus": "金星", "moon": "月亮"}
+    view = {"planets": [{"id": key, "label": label, "sign_index": index, "sign_name": SIGN_LABELS["zh"][index]}
+                        for (key, label), index in zip(labels.items(), (11, 11, 11, 0), strict=True)]}
+    birth = {"birth_date": "1999年2月20日", "birth_time": "07:15", "birthplace": "邯郸市"}
+    context = openai_natal.chinese_preview_context(birth, view)
+    local = openai_natal.chinese_preview_opening(context)
+    assert "太阳、水星与金星同在双鱼座，月亮落在白羊座。" in local
+    assert "细腻" in local and "果断" in local and "愿意当场问清楚" in local
+    assert "清晨7点15分" in local and "邯郸市" in local
+    for size in (79, 80, 100, 101):
+        lead = "你细腻也果断，"
+        tail = lead + "想" * (size - len(context["prefix"]) - len(lead) - 1) + "。"
+        final = openai_natal.chinese_preview_opening(context, tail)
+        assert 80 <= len(final) <= 100 and final.endswith("。")
+        assert (final == context["prefix"] + tail) == (80 <= size <= 100)
+    for invalid in ("你很细腻。", "太阳落在金牛座。" * 5, "你出生在别的地方。" * 4, None):
+        assert openai_natal.chinese_preview_opening(context, invalid) == local
+    rest = {"key": "personality", "paragraphs": ["后续解读。"]}
+    old = [{"key": "opening", "paragraphs": ["旧开头。"]}, rest]
+    shown = openai_natal.public_chinese_preview(old, birth, view)
+    assert shown[0]["paragraphs"] == [local] and shown[1] is rest
+    assert openai_natal.public_chinese_preview(shown, birth, view) is shown
+    assert old[0]["paragraphs"] == ["旧开头。"]
+
+
+def test_saved_personality_opening_keeps_the_personal_scene_and_allows_different_phrasings():
+    birth = {"birth_date": "2003年12月15日", "birth_time": "14:07", "birthplace": "银川市"}
+    planets = [("sun", "太阳", 8), ("moon", "月亮", 5), ("mercury", "水星", 9), ("venus", "金星", 10)]
+    view = {"planets": [{"id": key, "label": name, "sign_index": sign, "sign_name": SIGN_LABELS["zh"][sign]}
+                        for key, name, sign in planets]}
+    context = openai_natal.chinese_preview_context(birth, view)
+    scene = "你说着“下次一起去远一点的地方吧”，手上却已经把对方明早要带的东西收拾好了。"
+    rest = {"key": "personality", "paragraphs": ["后续解读。"]}
+    saved = [{"key": "opening", "paragraphs": [context["prefix"] + "你乐于探索。" + scene]}, rest]
+    updated = openai_natal.public_chinese_preview(saved, birth, view)
+    opening, = updated[0]["paragraphs"]
+    assert all(word in opening for word in ("开朗", "细心"))
+    assert opening.endswith(scene) and "你乐于探索。" not in opening and 80 <= len(opening) <= 100
+    assert updated[1] is rest and openai_natal.public_chinese_preview(updated, birth, view) is updated
+    for authored in ("朋友记得你的开朗，也记得你散场后还会细心地问一声，每个人有没有搭上末班车。",
+                     "你把开朗写在邀约里，又把细心留给临行前，连朋友忘在门口的那把伞都替人拿上了。"):
+        assert openai_natal.chinese_preview_opening(context, authored) == context["prefix"] + authored
+    view["planets"][1].update(sign_index=0, sign_name="白羊座")
+    other = openai_natal.chinese_preview_context(birth, view)
+    assert other["traits"] == ("开朗", "果断") and "果断" in openai_natal.chinese_preview_opening(other)
+
+
+@pytest.mark.parametrize("clock,place", [(None, ""), ("00:00", "A" * 90), ("12:00", "石家庄市" + "某街道" * 12),
+                                         ("23:59", "甲" * 18)])
+def test_chinese_preview_length_for_varied_births(clock, place):
+    for sun in range(12):
+        for response in range(12):
+            placements = [("sun", "太阳", sun), ("venus", "金星", sun), ("mercury", "水星", response)]
+            if clock:
+                placements.append(("moon", "月亮", response))
+            view = {"planets": [{"id": key, "label": label, "sign_index": idx, "sign_name": SIGN_LABELS["zh"][idx]}
+                                for key, label, idx in placements]}
+            birth = {"birth_date": "2000年12月31日", "birth_time": clock, "birthplace": place}
+            context = openai_natal.chinese_preview_context(birth, view)
+            opening = openai_natal.chinese_preview_opening(context)
+            assert all(trait in opening for trait in context["traits"])
+            assert 80 <= len(opening) <= 100 and opening.endswith("。")
+            assert ("月亮" in opening) == bool(clock)
+            if not clock:
+                assert "时辰待确认" in opening and "点" not in opening.split("。")[0]
+            if clock == "12:00":
+                assert "中午12点整" in opening and "石家庄市" in opening
 
 
 def test_openai_stream_writes_free_preview_and_all_six_roxy_topics_with_usage(postgres_url, openai_transport):

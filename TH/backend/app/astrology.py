@@ -322,7 +322,7 @@ class RoxyAstrology(RoxyClient):
                         task.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
         else:
-            result = await self.request("natal", body, reading_language, owner, network)
+            result = await self.request("natal", body, reading_language, owner, network, retry_transient=native_report)
         return {"provider": "roxy", "domain": self.domain, "version": VERSION, "status": "ready",
                 "location": place, "time_known": bool(profile.birth_time), "calculation_input": body,
                 "source": "https://roxyapi.com/docs/guides/astrology", "raw": result["data"],

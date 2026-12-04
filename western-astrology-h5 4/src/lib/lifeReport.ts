@@ -32,8 +32,12 @@ const expressionKeys = [...expressionPreviewKeys, "resources", "timing", "action
 type NatalTopic = typeof natalTopicKeys[number] | typeof layeredNatalKeys[number] | typeof expressionKeys[number] | BookKey;
 function natalKeys(report: LifeReport, preview = false): readonly NatalTopic[] {
   if (!preview && fullRelationshipBook(report)) return bookKeys;
-  if (report.version?.startsWith("pyephem-deepseek-natal-")) return preview ? expressionPreviewKeys : expressionKeys;
+  if (preview && report.natal?.source === "roxy_chart") return natalPreviewKeys;
+  if (expressionVersion(report.version)) return preview ? expressionPreviewKeys : expressionKeys;
   return report.version?.startsWith("swiss-gemini-natal-") ? layeredNatalKeys : preview ? natalPreviewKeys : natalTopicKeys;
+}
+function expressionVersion(version?: string) {
+  return !!version && (version.startsWith("pyephem-deepseek-natal-") || version.startsWith("roxy-openai-natal-"));
 }
 export type ReportTopic = Reading | FortuneTopicKey | typeof personalTopicKeys[number] | typeof legacyPersonalTopicKeys[number] | RelationshipTopic | MarriageTopic | NatalTopic;
 interface ReadingSection<K extends ReportTopic = ReportTopic> { key: K; title: string; paragraphs: string[]; visible?: boolean }
@@ -72,7 +76,7 @@ export interface LifeReport {
   format?: "western-compact" | "western-personal" | "thai-marriage" | "roxy-natal" | "legacy";
   personal?: PersonalReading | null;
   marriage?: { preview: MarriageSection[] | null; full: MarriageSection[] | null };
-  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; book?: RelationshipBook; source?: "deepseek" | "pyephem_local" | "gemini" | "swiss_local"; refining?: boolean; refinement_percent?: number };
+  natal?: { preview: ReadingSection<NatalTopic>[] | null; full: ReadingSection<NatalTopic>[] | null; book?: RelationshipBook; source?: "openai" | "roxy_chart" | "deepseek" | "pyephem_local" | "gemini" | "swiss_local"; refining?: boolean; refinement_percent?: number };
   title: string;
   input: LifeInput;
   reference_period?: { start: string; end: string };
@@ -85,6 +89,7 @@ export interface LifeReport {
   checkout_enabled?: boolean;
   payment_simulation?: boolean;
   preview_state: LifeState;
+  preview_failure_code?: string;
   can_retry_preview?: boolean;
   generation_queue?: { state: string; position?: number | null };
   full_state: LifeState;
@@ -406,7 +411,11 @@ function validReadingSections(sections: ReadingSection[] | null | undefined, key
 }
 
 export function natalPreviewOpening(report: LifeReport) {
-  if (report.version?.startsWith("pyephem-deepseek-natal-")) return readingSections(report).find(section => section.key === "opening");
+  if (report.version?.startsWith("roxy-openai-natal-") && report.input.profile.language === "zh"
+      && report.natal?.source === "roxy_chart" && !(report.access === "full" && report.full_state === "ready")) {
+    return report.natal.preview?.find(section => section.key === "chart_overview");
+  }
+  if (expressionVersion(report.version)) return readingSections(report).find(section => section.key === "opening");
   if (!['swiss-gemini-natal-2','swiss-gemini-natal-3'].includes(report.version) || report.access === 'full' && report.full_state === 'ready') return undefined;
   return report.natal?.preview?.find(section => section.key === 'identity');
 }
