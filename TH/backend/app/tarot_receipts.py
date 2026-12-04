@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from .life_card_payments import sunlands_device_type
 from .schemas import Input
 from .tarot_readings import TarotRequest
 
@@ -131,14 +132,7 @@ def tarot_receipt_router(readings, payments):
             raise HTTPException(503, "tarot_checkout_reading_unavailable")
         network = "network:" + store.hash(request.client.host if request.client else "unknown")
         language = "th-TH" if body.language == "th" else "zh-CN"
-        platform = request.headers.get("sec-ch-ua-platform", "").strip(' "').lower()
-        agent = request.headers.get("user-agent", "").lower()
-        if platform in {"ios", "ipados"} or any(device in agent for device in ("iphone", "ipad", "ipod")):
-            device_type = "iOS"
-        elif platform == "android" or "android" in agent:
-            device_type = "Android"
-        else:
-            device_type = "other"
+        device_type = sunlands_device_type(request.headers)
         async with payments.sunlands_gateway() as gateway:
             order = await payments.create_sunlands(None, network, return_url=f"{return_page}?{query}",
                                                     tarot_receipt_hash=request_hash, gateway=gateway,

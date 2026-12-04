@@ -310,10 +310,10 @@ def test_production_sunlands_does_not_enable_payso_demo(client):
 def sunlands_phone_response():
     return json.dumps({"flag": "1", "data": {
         "isSuccess": True, "channelCode": "sunlands_fb_fate", "currency": "THB",
-        "orderNumber": "OFFLINE_PHONE_ORDER_001", "stuId": 12345, "totalAmount": 10.0,
+        "orderNumber": "OFFLINE_PHONE_ORDER_001", "stuId": 12345, "totalAmount": 32.0,
         "orderStatus": "UNPAID", "paidupAmount": 0.0, "orderType": "OVERSEAS_NORMAL",
         "payDirectUrl": "http://trade.sunlands.com/trade/web/trade/payDirect.action?orderNumber=OFFLINE_PHONE_ORDER_001&termType=mobile&tradeType=WX_MWEB",
-        "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10.0,
+        "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32.0,
                           "subSerialNo": "OFFLINE_PHONE_ORDER_001_1"}],
     }}).encode()
 
@@ -340,7 +340,7 @@ def test_sunlands_data_envelope_persists_order_without_pay_number(client, monkey
     order = response.json()
     assert order["state"] == "CREATED" and order["order_only"] is True
     assert order["order_number"] == expected["orderNumber"] and order["stu_id"] == str(expected["stuId"])
-    assert order["pay_number"] is None and order["amount"] == 1000 and order["currency"] == "THB"
+    assert order["pay_number"] is None and order["amount"] == 3200 and order["currency"] == "THB"
     assert "payDirectUrl" not in order
     assert order["checkout_url"] == expected["payDirectUrl"].replace("http://", "https://", 1)
     restarted = LifeCardPayments(payments.store, payments.settings)
@@ -454,7 +454,7 @@ def test_sunlands_channel_changes_do_not_change_authentication_or_unlock(client,
     http, app, _, _ = client
     calls = []
     mock_result = {"isSuccess": True, "orderNumber": "OFFLINE_ORDER_001", "payNumber": "OFFLINE_PAY_001",
-                   "stuId": 12345, "totalAmount": 10, "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10}]}
+                   "stuId": 12345, "totalAmount": 32, "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32}]}
     def upstream(request):
         calls.append(request)
         assert str(request.url) == "https://api-prod.sunlands.com/tradeApi/trade/externalCreateOrder"
@@ -522,7 +522,7 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
         assert form["itemNo"] == ["193261112000101"]
         assert form["mobile"] == ["13000000000"] and form["nationCode"] == ["86"]
         assert form["provinceId"] == ["4"] and "stuId" not in form
-        assert form["totalAmount"] == form["itemPrice"] == ["10.00"]
+        assert form["totalAmount"] == form["itemPrice"] == ["32.00"]
         assert form["deposit"] == form["depositAmount"] == ["0.00"]
         assert "quicklyPayMethod" not in form
         digest = "SHA-256=" + base64.b64encode(hashlib.sha256(request.content).digest()).decode()
@@ -531,13 +531,13 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
             f'x-date: {request.headers["x-date"]}\ndigest: {digest}'.encode(), hashlib.sha256).digest()).decode()
         assert request.headers["proxy-authorization"].endswith(f'signature="{signature}"')
         return httpx.Response(200, json={"isSuccess": True, "orderNumber": "202611120001",
-            "payNumber": "202611120002", "stuId": 12345, "totalAmount": 10,
+            "payNumber": "202611120002", "stuId": 12345, "totalAmount": 32,
             "payDirectUrl": "https://checkout.example.test/never-open",
-            "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10, "subSerialNo": "202611120001_1"}]})
+            "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32, "subSerialNo": "202611120001_1"}]})
     payments = sunlands_order_only(app, monkeypatch, upstream)
     report = preview(http)
     path = f"/api/life-reports/{report['id']}"
-    assert report["price"] == {"amount": 1000, "currency": "THB", "display": "฿10", "mode": "sunlands_order_only"}
+    assert report["price"] == {"amount": 3200, "currency": "THB", "display": "฿32", "mode": "sunlands_order_only"}
     assert report["payment_simulation"] is False
     assert http.post(path + "/payment", headers={"X-Report-Key": "z" * 48}).status_code == 404
     order = http.post(path + "/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"}).json()
@@ -648,8 +648,8 @@ def test_sunlands_access_denied_allows_manual_retry_without_another_local_order(
         if len(calls) == 1:
             return httpx.Response(403, json={"message": "You cannot consume this service"})
         return httpx.Response(200, json={"isSuccess": True, "orderNumber": "202611120003",
-            "payNumber": "202611120004", "stuId": 54321, "totalAmount": 10,
-            "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10}]})
+            "payNumber": "202611120004", "stuId": 54321, "totalAmount": 32,
+            "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32}]})
     payments = sunlands_order_only(app, monkeypatch, upstream)
     report = preview(http)
     path = f"/api/life-reports/{report['id']}"
@@ -764,12 +764,16 @@ def test_sunlands_settlement_checks_pending_then_unlocks_atomically_and_survives
     assert receipt["paymentStatus"] == "PAID" and receipt["stuId"] == "12345"
     assert [check["status"] for check in receipt["paymentChecks"]] == ["PENDING", "PAID"]
     assert len(receipt["attempts"]) == 1
-    assert http.get(path, headers=HEADERS).json()["access"] == "full"
+    claimable = http.get(path, headers=HEADERS).json()
+    assert claimable["line_delivery"] == "paid" and claimable["access"] == "preview" and claimable["claim_code"]
     app.state.life_reports.card_payments = LifeCardPayments(payments.store, payments.settings)
     assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
     assert calls.count(SUNLANDS_QUERY_ORDER) == 2
     finish(http, app)
-    assert http.get(path, headers=HEADERS).json()["full_state"] == "ready"
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT full_state FROM life_reports WHERE id=%s",
+                          (report["id"],)).fetchone()["full_state"] == "ready"
 
 
 @pytest.mark.parametrize("mismatch", ["order", "student", "channel", "currency", "amount", "item", "suborder", "pay_amount", "nan", "signaling_nan", "provider_conflict"])
@@ -833,7 +837,7 @@ def test_sunlands_callback_cannot_unlock_without_server_confirmation_and_is_idem
     assert len(calls) == before
     assert len(json.loads(payments.order_for(report["id"])["sunlands_order"])["attempts"]) == 1
     finish(http, app)
-    assert http.get(path, headers=HEADERS).json()["full_state"] == "ready"
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
     assert http.post(endpoint, content="orderNumber=a&orderNumber=b", headers={"Content-Type": "application/x-www-form-urlencoded"}).status_code == 400
 
 
@@ -870,10 +874,10 @@ def test_twelve_verified_reports_drain_and_resume_saved_chapters_after_restart(
             payload = {"retCode": "0", "data": [{
                 "orderSerialNo": number, "stuId": "12345", "channelCode": settings.sunlands_app_key,
                 "currency": "THB", "orderType": "OVERSEAS_NORMAL", "orderStatus": "PAID",
-                "totalAmount": "10.00", "paidAmount": "10.00", "unpaidAmount": "0.00",
+                "totalAmount": "32.00", "paidAmount": "32.00", "unpaidAmount": "0.00",
                 "orderDetails": [{"subOrderSerialNo": number + "_1", "subOrderStatus": "PAID",
-                                  "itemNo": settings.sunlands_item_no, "totalAmount": "10.00",
-                                  "payInfo": {"currency": "THB", "totalAmount": "10.00", "paidAmount": "10.00"}}],
+                                  "itemNo": settings.sunlands_item_no, "totalAmount": "32.00",
+                                  "payInfo": {"currency": "THB", "totalAmount": "32.00", "paidAmount": "32.00"}}],
             }]}
         return httpx.Response(200, json=payload, request=httpx.Request("POST", "https://payment.example" + path))
 
@@ -1030,7 +1034,7 @@ def test_sunlands_failure_receipts_are_durable_and_redacted(client, monkeypatch,
     assert receipt["responseBytes"] > 0 and len(receipt["responseHash"]) == 64 and receipt["elapsedMs"] >= 0
     assert len(receipt["attempts"]) == 1 and receipt["attempts"][0]["httpStatus"] == receipt["httpStatus"]
     assert receipt["attempts"][0]["requestSummary"]["mobile"] == "***0000"
-    assert receipt["attempts"][0]["requestSummary"]["totalAmount"] == "10.00"
+    assert receipt["attempts"][0]["requestSummary"]["totalAmount"] == "32.00"
     if outcome.startswith("html"):
         assert receipt["contentType"] == "text/html" and receipt["parseErrorType"] == "JSONDecodeError"
     if outcome == "structured_error":
@@ -1073,8 +1077,8 @@ def test_sunlands_platform_numbers_cannot_bind_two_reports(client, monkeypatch, 
     def upstream(request):
         calls.append(request)
         result = {"isSuccess": True, "orderNumber": f"ORDER_{len(calls)}", "payNumber": f"PAY_{len(calls)}",
-                  "stuId": 12345, "totalAmount": 10,
-                  "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10}]}
+                  "stuId": 12345, "totalAmount": 32,
+                  "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32}]}
         result[duplicate_field] = "SHARED_PLATFORM_NUMBER"
         return httpx.Response(200, json=result)
     payments = sunlands_order_only(app, monkeypatch, upstream)
@@ -1114,7 +1118,7 @@ def test_sunlands_concurrent_responses_reserve_platform_order_once(client, monke
             ready.set()
         await release.wait()
         return httpx.Response(200, json={"isSuccess": True, "orderNumber": "SHARED_ORDER", "payNumber": "SHARED_PAY",
-            "stuId": 12345, "totalAmount": 10, "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 10}]})
+            "stuId": 12345, "totalAmount": 32, "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32}]})
     payments = sunlands_order_only(app, monkeypatch, upstream)
     reports = [preview(http), http.post("/api/life-reports", headers=HEADERS,
                 json={"profile": PROFILE, "year": 2028}).json()]
@@ -1237,7 +1241,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261203_tarot_position_plans"}
+            {"version_num": "20261204_tarot_visit_total"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

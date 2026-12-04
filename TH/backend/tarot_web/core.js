@@ -112,9 +112,17 @@
     return null;
   }
   function randomInt(max){if(!Number.isInteger(max)||max<1)throw new Error('Invalid random range');const limit=Math.floor(4294967296/max)*max;let n;do{const v=new Uint32Array(1);crypto.getRandomValues(v);n=v[0]}while(n>=limit);return n%max}
+  const initialVisitTotal=198806;
   function shuffle(){const a=Array.from({length:22},(_,id)=>({id,reversed:randomInt(2)===1}));for(let i=a.length-1;i>0;i--){const j=randomInt(i+1);[a[i],a[j]]=[a[j],a[i]]}return a}
+  function deckFanRows(){
+    let index=0;
+    return [6,5,6,5].map(size=>Array.from({length:size},(_,offset)=>{
+      const distance=offset-(size-1)/2;
+      return {index:index++,angle:distance*6,drop:Math.round(distance*distance*1.8)};
+    }));
+  }
   function validCards(cards,n){return Array.isArray(cards)&&cards.length===n&&cards.every(c=>c&&typeof c==='object'&&Number.isInteger(c.id)&&c.id>=0&&c.id<22&&typeof c.reversed==='boolean')&&new Set(cards.map(c=>c.id)).size===n}
   function validReport(r){const spreadId=r?.spreadId===undefined?'relationship':r.spreadId;const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;return !!r&&!!spread&&typeof r.id==='string'&&/^MIRA-[A-Z0-9-]+$/.test(r.id)&&typeof r.topic==='string'&&typeof r.question==='string'&&r.question.length<=180&&Number.isFinite(r.created)&&validCards(r.cards,spread.count)&&typeof r.unlocked==='boolean'}
   function makeReport(topic,question,cards,spreadId='relationship'){const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;if(!spread)throw new Error('Unknown spread');if(!validCards(cards,spread.count))throw new Error('Select '+spread.count+' different cards');return {id:'MIRA-'+Date.now().toString(36).toUpperCase()+'-'+randomInt(1679616).toString(36).padStart(4,'0').toUpperCase(),topic,question:String(question||'').trim().slice(0,180),spreadId,cards:cards.map(c=>({...c})),created:Date.now(),unlocked:false,plan:[false,false,false],messages:[]}}
-  root.TarotCore={randomInt,shuffle,validCards,validReport,makeReport,spreads,questionSpreads,clarifyQuestion,cardPositions,validFocuses,payloadCards};
+  root.TarotCore={randomInt,shuffle,deckFanRows,validCards,validReport,makeReport,spreads,questionSpreads,clarifyQuestion,cardPositions,validFocuses,payloadCards,initialVisitTotal};
 })(typeof window==='undefined'?globalThis:window);

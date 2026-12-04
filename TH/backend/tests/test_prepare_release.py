@@ -80,6 +80,7 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
                   'OPENAI_MODEL=test-writer\nOPENAI_REASONING_EFFORT=low\n'
                   'WESTERN_REVIEW_ENABLED=true\nWESTERN_REVIEW_PROVIDER=kimi\n'
                   'KIMI_API_KEY=test-kimi-secret\nKIMI_MODEL=test-review\n'
+                  'SUNLANDS_PAYMENT_REQUIRED=true\nSUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html\n'
                   'SUNLANDS_ORDER_ONLY=true\nSUNLANDS_BASE_URL=https://api-prod.sunlands.com\n'
                   'SUNLANDS_APP_SECRET=test-payment-secret\nSUNLANDS_PROVINCE_ID=4\n')
     release.main()
@@ -88,6 +89,7 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
     for setting in ('FORTUNE_PROVIDER=openai', 'FORTUNE_FALLBACK_PROVIDER=qwen',
                     'OPENAI_API_KEY=test-openai-secret', 'OPENAI_REASONING_EFFORT=low',
                     'WESTERN_REVIEW_ENABLED=true', 'KIMI_API_KEY=test-kimi-secret',
+                    'SUNLANDS_PAYMENT_REQUIRED=true', 'SUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html',
                     'SUNLANDS_ORDER_ONLY=true', 'SUNLANDS_APP_SECRET=test-payment-secret'):
         assert setting in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:

@@ -114,10 +114,12 @@ def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_as
     view = {"id": str(uuid4()), "event": "draw", "visible_ms": 2400}
     card = {"id": str(uuid4()), "event": "card_selected"}
 
-    def post(visitor, *observations, origin="https://testserver", agent="testclient"):
-        return http.post("/api/tarot/activity", headers={
+    def post(visitor, *observations, origin="https://testserver", agent="testclient", visit_total=None):
+        response = http.post("/api/tarot/activity", headers={
             "X-Tarot-Visitor": visitor * 32, "Origin": origin, "User-Agent": agent,
-        }, json={"observations": observations}).status_code
+        }, json={"observations": observations})
+        assert response.headers.get("X-Tarot-Visit-Total") == visit_total
+        return response.status_code
 
     assert post("a", view, card) == 204
     assert post("a", {**view, "visible_ms": 3600}, card) == 204
@@ -129,9 +131,10 @@ def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_as
 
     mobile = {"id": str(uuid4()), "event": "visit"}
     desktop = {"id": str(uuid4()), "event": "visit"}
-    assert post("a", mobile, agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Mobile Safari") == 204
-    assert post("a", mobile, agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)") == 204
-    assert post("b", desktop, agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)") == 204
+    assert post("a", mobile, agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Mobile Safari",
+                visit_total="198807") == 204
+    assert post("a", mobile, agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)", visit_total="198807") == 204
+    assert post("b", desktop, agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)", visit_total="198808") == 204
 
     stats = http.get("/api/admin/tarot-activity?page=999").json()
     assert stats["visits"]["total"] == 2 and stats["visits"]["page"] == stats["visits"]["last_page"] == 1
@@ -144,6 +147,7 @@ def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_as
     action = next(row for row in stats["actions"] if row["event"] == "card_selected")
     assert (action["people"], action["times"]) == (1, 2)
     assert http.get("/api/admin/visit-funnel").json() == astrology_before
+    assert post("a", {"id": str(uuid4()), "event": "visit"}, visit_total="198809") == 204
 
 
 def test_visit_funnels_only_count_tagged_form_and_historical_welcome_entries(admin, monkeypatch):
@@ -840,7 +844,7 @@ def test_sunlands_order_saves_its_owned_visit_at_creation(client, monkeypatch, s
     payment_path = f"/api/life-reports/{report_id}/payment"
     contact = {"mobile": "13000000000", "nationCode": "86"}
     order = http.post(payment_path, headers={**headers, "X-Visit-Id": later["id"]}, json=contact)
-    assert order.status_code == 200 and order.json()["amount"] == 1000
+    assert order.status_code == 200 and order.json()["amount"] == 3200
     repeat = http.post(payment_path, headers={**headers, "X-Visit-Id": first["id"]}, json=contact)
     assert repeat.json() == order.json()
     assert len(calls) == 1

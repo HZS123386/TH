@@ -9,12 +9,13 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from backend.app.accounts import password_hash
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_report_content import LifeWriter
 from backend.app.main import create_app
 from backend.app.life_card_payments import SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER
 from backend.app.tarot_readings import TarotReadings
-from backend.tests.test_life_reports import HEADERS, client, preview, story_for, thai_story_for, sunlands_phone_response
+from backend.tests.test_life_reports import HEADERS, client, finish, preview, story_for, thai_story_for, sunlands_phone_response
 
 
 def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, monkeypatch):
@@ -296,7 +297,7 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
     default_price = life_card_payments.SUNLANDS_AMOUNT // 100
     price, language = getattr(request, "param", (default_price, "zh"))
     amount = f"{price:.2f}"
-    return_page = "https://fate.example.test/thai-landing/report.html"
+    return_page = "https://ipplay.top/thai-landing/report.html"
     phone_response = json.loads(sunlands_phone_response)
     phone_response["data"]["totalAmount"] = price
     phone_response["data"]["orderDetails"][0]["itemPrice"] = price
@@ -331,6 +332,8 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
             form = parse_qs(request.content.decode())
             assert form["orderNumber"] == [number] and "payNumber" not in form
             assert form["termType"] == ["mobile"] and form["sign"] == ["fixture_signature"]
+            if "device_type" in state:
+                assert form["deviceType"] == [state["device_type"]]
             if request.url.path == SUNLANDS_LOAD_CHECKOUT:
                 banks = [
                     {"payMethodCode": "FM_PAYPAL", "payMaxLimitAmount": amount},
@@ -371,7 +374,7 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
     with monkeypatch.context() as previous_pricing:
         if price != default_price:
             previous_pricing.setattr(life_card_payments, "SUNLANDS_AMOUNT", price * 100)
-        created = http.post(path + "/payment", headers={**HEADERS, "Origin": "https://fate.example.test"},
+        created = http.post(path + "/payment", headers={**HEADERS, "Origin": "https://ipplay.top"},
                             json={})
     assert created.status_code == 200 and created.json()["amount"] == price * 100
     assert created.json()["checkout_url"] == phone_response["data"]["payDirectUrl"].replace("http://", "https://", 1)
@@ -390,6 +393,8 @@ def test_sunlands_method_selection_uses_the_saved_order_and_requires_verified_pa
     receipt = deepcopy(state["response"])
     state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
     wrong_owner = {"X-Report-Key": "z" * 48}
+    saved_price = http.get(path, headers=HEADERS).json()["price"]
+    assert saved_price["display"] == "฿" + notice["amount"].split(".", 1)[0]
     assert http.get(payment_path + "/methods", headers=wrong_owner).status_code == 404
     assert http.post(payment_path + "/start", headers=wrong_owner, json={"method": "FM_ANTOM_LINEPAY"}).status_code == 404
     methods = http.get(payment_path + "/methods", headers=HEADERS)
@@ -408,7 +413,73 @@ def test_sunlands_method_selection_uses_the_saved_order_and_requires_verified_pa
     assert payments.order_for(report["id"])["provider_order"] is None
     state["response"] = receipt
     assert http.post(payment_path + "/check", headers=HEADERS).json() == {"paid": True}
-    assert http.get(path, headers=HEADERS).json()["access"] == "full"
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
+
+
+@pytest.mark.parametrize("production_required", [False, True], ids=["local-checkout-flag", "production-required"])
+def test_paid_astrology_report_is_claimed_and_exported_through_line(sunlands_settlement, monkeypatch, production_required):
+    http, app, payments, report, path, state, calls, notice = sunlands_settlement
+    http.base_url = httpx.URL("https://testserver")
+    settings = app.state.life_reports.settings
+    monkeypatch.setattr(settings, "sunlands_payment_required", production_required)
+    monkeypatch.setattr(settings, "report_support_username", "support-test")
+    password = "synthetic-support-password"
+    monkeypatch.setattr(settings, "report_support_password_hash", password_hash(password))
+    signed_in = http.post("/api/admin/login", headers={"X-Admin-Request": "1"},
+                          json={"username": "support-test", "password": password})
+    assert signed_in.status_code == 200
+    csrf = {"X-CSRF-Token": signed_in.json()["csrf"]}
+    line = "/api/admin/line-contacts"
+    actions = f"{line}/{report['id']}/actions"
+    payment = path + "/payment"
+    settled = deepcopy(state["response"])
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(device_type="Android", start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"])
+    old_origin = {**HEADERS, "Origin": "https://129.226.126.212"}
+    for endpoint, payload in ((payment, {}), (payment + "/start", {"method": "FM_ANTOM_TRUEMONEY"})):
+        rejected = http.post(endpoint, headers=old_origin, json=payload)
+        assert rejected.status_code == 503 and rejected.json()["code"] == "life_checkout_return_unavailable"
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1 and SUNLANDS_PAY_SINGLE not in calls
+    wallet_headers = {**HEADERS, "Origin": "https://ipplay.top",
+                      "User-Agent": "Mozilla/5.0 (Linux; Android 14) Mobile Safari/537.36"}
+    methods = http.get(payment + "/methods", headers=wallet_headers).json()["methods"]
+    assert {"FM_ANTOM_TRUEMONEY", "FM_ANTOM_LINEPAY"}.issubset(methods)
+    if production_required:
+        assert len(methods) == 2
+        unsupported = http.post(payment + "/start", headers=wallet_headers, json={"method": "FM_PAYPAL"})
+        assert unsupported.status_code == 409 and unsupported.json()["code"] == "life_checkout_method_unavailable"
+    assert SUNLANDS_PAY_SINGLE not in calls
+    assert http.post(payment + "/start", headers=wallet_headers, json={"method": "FM_ANTOM_TRUEMONEY"}).json() == {
+        "redirect_url": state["pay_url"],
+    }
+
+    assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": False}
+    locked = http.get(path, headers=HEADERS).json()
+    assert locked["checkout_origin"] == "https://ipplay.top"
+    assert locked["price"]["display"] == "฿32" and notice["amount"] == "32.00"
+    assert locked["line_delivery"] == "payment_required" and "claim_code" not in locked
+    assert http.post(actions, headers=csrf, json={"action": "confirm"}).json()["code"] == "admin_delivery_payment_required"
+
+    state["response"] = settled
+    assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": True}
+    claimable = http.get(path, headers=HEADERS).json()
+    assert claimable["line_delivery"] == "paid" and claimable["access"] == "preview"
+    assert "claim_code" not in report
+    assert len(claimable["claim_code"]) == 5 and claimable["claim_code"].isdigit()
+    listed, = http.get("/api/life-reports", headers=HEADERS).json()["items"]
+    assert listed["id"] == report["id"] and listed["access"] == "preview"
+    found, = http.get(line, params={"report_id": claimable["claim_code"]}).json()["items"]
+    assert found["id"] == report["id"]
+    assert http.post(actions, headers=csrf, json={"action": "confirm"}).status_code == 200
+    finish(http, app)
+    delivered = http.post(f"{line}/{report['id']}/report", headers=csrf).json()
+    assert delivered["access"] == "full" and delivered["chapters"]
+    assert http.get(path, headers=HEADERS).json()["chapters"] == []
+    monkeypatch.setattr(settings, "h5_checkout_enabled", False)
+    monkeypatch.setattr(settings, "sunlands_payment_required", False)
+    rolled_back = http.get(path, headers=HEADERS).json()
+    assert rolled_back["line_delivery"] == "paid" and rolled_back["claim_code"] == claimable["claim_code"]
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
 
 
 def test_truemoney_uses_the_sunlands_quote_and_verified_callback(sunlands_settlement):
@@ -439,7 +510,7 @@ def test_truemoney_uses_the_sunlands_quote_and_verified_callback(sunlands_settle
 
     state["response"] = paid
     assert http.post(callback, data=notice).json()["code"] == 1
-    assert http.get(path, headers=HEADERS).json()["access"] == "full"
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
 
 
 @pytest.mark.parametrize("sunlands_settlement", [(10, "zh"), (10, "th")], indirect=True, ids=["zh", "th"])
@@ -474,7 +545,7 @@ def test_custom_checkout_returns_to_the_same_report(sunlands_settlement, monkeyp
     paid = deepcopy(state["response"])
     state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount="10.00")
     state.update(start_method=method, pay_url=pay_url, pix_limit=10)
-    headers = {**HEADERS, "Origin": "https://fate.example.test"}
+    headers = {**HEADERS, "Origin": "https://ipplay.top"}
     start = path + "/payment/start"
     payload = {"method": method}
 
@@ -493,7 +564,7 @@ def test_custom_checkout_returns_to_the_same_report(sunlands_settlement, monkeyp
     assert http.get(path, headers=headers).json()["access"] == "preview"
     state["response"] = paid
     assert http.post(path + "/payment/check", headers=headers).json() == {"paid": True}
-    assert http.get(path, headers=headers).json()["access"] == "full"
+    assert http.get(path, headers=headers).json()["line_delivery"] == "paid"
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 
@@ -559,19 +630,19 @@ def test_paid_h5_rejects_bad_startup_config_and_recovers_the_original_report(
         calls.append(path)
         form = parse_qs(request.content.decode())
         if path == SUNLANDS_CREATE_ORDER:
-            assert form["mobile"] == [settings.sunlands_order_mobile] and form["totalAmount"] == ["10.00"]
+            assert form["mobile"] == [settings.sunlands_order_mobile] and form["totalAmount"] == ["32.00"]
             assert form["returnUrl"] == [f"{settings.sunlands_h5_return_url}?id={report['id']}&lang={language}&payment_return=1"]
             return httpx.Response(200, content=sunlands_phone_response)
         assert path == SUNLANDS_QUERY_ORDER and json.loads(form["orderSerialNos"][0]) == [number]
         status = "PAID" if paid else "UNPAID"
-        received, remaining = ("10.00", "0.00") if paid else ("0.00", "10.00")
+        received, remaining = ("32.00", "0.00") if paid else ("0.00", "32.00")
         return httpx.Response(200, json={"retCode": "0", "data": [{
             "orderSerialNo": number, "stuId": order_data["stuId"], "channelCode": settings.sunlands_app_key,
             "currency": "THB", "orderType": "OVERSEAS_NORMAL", "orderStatus": status,
-            "totalAmount": "10.00", "paidAmount": received, "unpaidAmount": remaining,
+            "totalAmount": "32.00", "paidAmount": received, "unpaidAmount": remaining,
             "orderDetails": [{"subOrderSerialNo": number + "_1", "subOrderStatus": status,
-                              "itemNo": settings.sunlands_item_no, "totalAmount": "10.00",
-                              "payInfo": {"currency": "THB", "paidAmount": received, "totalAmount": "10.00"}}],
+                              "itemNo": settings.sunlands_item_no, "totalAmount": "32.00",
+                              "payInfo": {"currency": "THB", "paidAmount": received, "totalAmount": "32.00"}}],
         }]})
 
     original = create_app(settings)
@@ -606,12 +677,13 @@ def test_paid_h5_rejects_bad_startup_config_and_recovers_the_original_report(
         assert response.status_code == 200
         order = response.json()
         assert order["checkout_url"] == order_data["payDirectUrl"].replace("http://", "https://", 1)
-        assert order["amount"] == 1000
+        assert order["amount"] == 3200
         assert recovered.post(path + "/payment", headers=HEADERS, json={}).json() == order
-        assert recovered.post(path + "/payment", headers=wrong_origin, json={}).json() == order
+        assert recovered.post(path + "/payment", headers=wrong_origin, json={}).json()["code"] == "life_checkout_return_unavailable"
         assert recovered.post(path + "/payment/check", headers=HEADERS).json() == {"paid": False}
         assert recovered.get(path, headers=HEADERS).json()["access"] == "preview"
         paid = True
         assert recovered.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
-        assert recovered.get(path, headers=HEADERS).json()["access"] == "full"
+        claimed = recovered.get(path, headers=HEADERS).json()
+        assert claimed["access"] == "preview" and claimed["line_delivery"] == "paid" and claimed["claim_code"]
     assert calls == [SUNLANDS_CREATE_ORDER, SUNLANDS_QUERY_ORDER, SUNLANDS_QUERY_ORDER]
