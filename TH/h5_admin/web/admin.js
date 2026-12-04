@@ -45,6 +45,7 @@ const icons = {
   visits:
     '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6M18 15a5 5 0 0 1 3 5"/>',
   'visit-funnel': '<path d="M3 5h18M5 10h14M7 15h10M9 20h6"/>',
+  'report-buttons': '<path d="m5 3 14 9-7 1-3 7zM14 14l5 6"/>',
   'page-diagnostics': '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
   'ad-funnel': '<path d="M3 5h18l-7 8v5l-4 2v-7z"/>',
   reports: '<path d="M14 3H5v18h14V8zM14 3v6h5M8 13h8M8 17h5"/>',
@@ -62,6 +63,7 @@ const views = {
   visits: ['访问与来源', '查看每次访问的填写进度、前台停留和最后记录。'],
   'page-diagnostics': ['页面停留与错误', '比较 H5 各页的前台停留时间，查看出错的环节和已记录的原因。'],
   'visit-funnel': ['H5 访问漏斗', '查看投放访客从进入资料填写页到点击 LINE 的各步数据。'],
+  'report-buttons': ['报告按钮点击', '分别查看报告领取区与五个主题按钮的点击次数、去重人数。'],
   'tarot-activity': ['塔罗访问统计', '查看塔罗访问设备、页面进入人数、次数、停留时间和关键操作。'],
   'ad-funnel': ['广告转化', '查看带投放标签的访客，从进入 H5 到点击 LINE 的各步人数。'],
   reports: ['报告管理', '查看生成状态、解锁权限，追踪每一份报告。'],
@@ -76,6 +78,7 @@ const visitPages = {
   welcome: '欢迎页', birth_form: '资料填写页', consent: '数据使用确认', history: '历史报告列表',
   privacy: '隐私说明页', support: '帮助与联系页', generating_preview: '免费报告生成中',
   generating_full: '完整报告生成中', report_loading: '报告加载页', preview_report: '免费报告 / 解锁页',
+  report: '报告页（旧版未区分类型）',
   full_report: '完整报告页', payment: '支付弹窗', unobserved: '具体页面未采集',
 };
 const runtimeReasons = {
@@ -116,6 +119,7 @@ const visitActions = {
   leave_page: '离开当前页面', request_failed: '客户端请求失败',
   open_line_contact: '操作 LINE 领取入口', line_qr_shown: '显示 LINE 二维码',
   click_welcome_start: '点击欢迎页按钮', click_generate_report: '点击生成报告', click_line: '点击打开 LINE',
+  copy_claim_code: '点击复制领取编号',
 };
 const visitStates = { visible: '上报时在前台', hidden: '已切到后台，去向未知', pagehide: '已离开页面（关闭 / 刷新 / 跳转）' };
 const labels = {
@@ -255,6 +259,7 @@ const state = {
   lineDelivery: 'pending',
   lineRange: { preset: 'today' },
   visitRange: null,
+  buttonRange: null,
   funnelMeasure: 'people',
   funnelMetrics: null,
   overview: null,
@@ -346,6 +351,7 @@ function showLogin() {
   state.detailRequest = null;
   state.lineRange = { preset: 'today' };
   state.visitRange = null;
+  state.buttonRange = null;
   state.funnelMetrics = null;
   $('#content').replaceChildren();
   $('#detail-content').replaceChildren();
@@ -428,13 +434,18 @@ async function loadView({ refresh = false } = {}) {
   $('#breadcrumb-title').textContent = title;
   $('#page-description').textContent = description;
   const isVisitFunnel = view === 'visit-funnel';
-  $('#visit-funnel-controls').hidden = !isVisitFunnel;
-  $('#days').hidden = isVisitFunnel;
+  const isReportButtons = view === 'report-buttons';
+  const hasDateRange = isVisitFunnel || isReportButtons;
+  $('#visit-funnel-controls').hidden = !hasDateRange;
+  $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
+  $('.funnel-measures').hidden = !isVisitFunnel;
+  $('#days').hidden = hasDateRange;
   let visitRange;
-  if (isVisitFunnel) {
+  if (hasDateRange) {
     const today = beijingDay().toISOString().slice(0, 10);
-    const firstDay = today < visitFunnelStartDate ? today : visitFunnelStartDate;
-    visitRange = state.visitRange ?? {
+    const firstDay = isReportButtons ? new Date(beijingDay().getTime() - 29 * 86400000).toISOString().slice(0, 10)
+      : today < visitFunnelStartDate ? today : visitFunnelStartDate;
+    visitRange = (isReportButtons ? state.buttonRange : state.visitRange) ?? {
       start_date: firstDay,
       end_date: today,
     };
@@ -444,7 +455,7 @@ async function loadView({ refresh = false } = {}) {
     from.max = through.max = today;
     from.value = visitRange.start_date;
     through.value = visitRange.end_date;
-    const start = visitRange.start_date === visitFunnelStartDate ? visitFunnelStart : visitRange.start_date;
+    const start = isVisitFunnel && visitRange.start_date === visitFunnelStartDate ? visitFunnelStart : visitRange.start_date;
     $('#visit-applied-range').textContent = `${start} 至 ${visitRange.end_date}（北京时间）`;
     $('#visit-range-error').hidden = true;
     state.funnelMetrics = null;
@@ -479,7 +490,7 @@ async function loadView({ refresh = false } = {}) {
     if (view === 'overview') {
       const params = new URLSearchParams({ days, page_size: 5 });
       data = await api('/records/reports?' + params);
-    } else if (visitRange) data = await api('/visit-funnel?' + new URLSearchParams(visitRange));
+    } else if (visitRange) data = await api(`/${view}?` + new URLSearchParams(visitRange));
     else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({ days, page: state.page }));
     else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
     else if (view === 'sources') data = await api('/sources');
@@ -512,6 +523,7 @@ async function loadView({ refresh = false } = {}) {
       renderVisitFunnel(data);
     }
     else if (view === 'ad-funnel') renderAdFunnel(data);
+    else if (view === 'report-buttons') renderReportButtons(data);
     else if (view === 'page-diagnostics') renderPageDiagnostics(data);
     else if (view === 'tarot-activity') renderTarotActivity(data);
     else if (view === 'sources') renderSources(data.items);
@@ -948,6 +960,17 @@ function renderVisitFunnel(metrics) {
     </section>
     <p class="data-note">按实际打开资料填写页统计。缺少设备信息的访问计入「未识别」。</p>`;
 }
+function renderReportButtons(data) {
+  $('#content').innerHTML = `
+    <section class="panel table-panel" aria-labelledby="report-buttons-title">
+      <div class="panel-header"><h3 id="report-buttons-title">各按钮点击统计</h3></div>
+      ${table(['按钮位置', '按钮 ID', '点击次数（未去重）', '点击人数（去重）'], data.items.map(item => `
+        <tr><th scope="row">${esc(item.label)}</th><td><code>${esc(item.id)}</code></td>
+        <td>${number(item.clicks)} 次</td><td>${number(item.people)} 人</td></tr>`), true)}
+    </section>
+    <p class="data-note">按北京时间的实际点击日期筛选，包含起止当天及所有来源。点击次数累计每次点击；人数按「同一浏览器访客 + 按钮 ID」在所选范围内去重，刷新、重复点击或打开另一份报告不会重复计人。不同按钮分别计数，人数列不能相加当作总用户数。</p>
+    <p class="data-note">从新版按钮 ID 启用后开始统计，历史未标记点击不分配到任何按钮。明细随所属访问保留，自访问开始起 30 天到期。主题按第 1–5 个按钮区分，名称对应中文版，其他语言按同一位置统计。站内点击不代表已添加 LINE 好友。</p>`;
+}
 function renderAdFunnel(metrics) {
   const steps = [
     ['广告进入 H5', metrics.entry_people, `页面访问 ${number(metrics.entry_visits)} 次<small>广告链接点击数：未接入</small>`],
@@ -1270,7 +1293,7 @@ async function openVisit(id, page = 1) {
       </section>
       <section class="detail-section visit-data-section">
         <header class="visit-section-heading"><h3>操作轨迹 · ${number(data.total)} 条记录</h3><p>操作时间来自浏览器，接收时间是服务器收到上报的时间。</p></header>
-        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}<small>${esc(visitActions[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small></td><td>${esc(visitStates[row.state] || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
+        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}<small>${esc(visitActions[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small>${row.button_id ? `<code>${esc(row.button_id)}</code>` : ''}</td><td>${esc(visitStates[row.state] || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
         ${pages > 1 || page > 1 ? `<div class="pagination visit-detail-pagination"><button class="button" data-visit="${esc(id)}" data-visit-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button><span>${page} / ${pages}</span><button class="button" data-visit="${esc(id)}" data-visit-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button></div>` : ''}
       </section>
       <section class="detail-section"><h3>关联失败 · 最近 ${data.failures.length} 条</h3>${data.failures.length ? table(['出错环节', '原因', '记录时间'], data.failures.map(row => `<tr><td>${esc(issueLocation(row))}<small>${row.category === 'runtime' ? '前端程序错误' : row.http_status === 0 ? '客户端异常' : 'HTTP ' + row.http_status}</small></td><td>${esc(errorReason(row))}<small class="mono">${esc(row.code)}</small></td><td>${fullDate(row.created)}</td></tr>`), true) : '<p class="visit-detail-note muted">暂无已记录的关联失败，不代表从未发生错误。</p>'}</section>`;
@@ -1446,11 +1469,11 @@ $('#visit-funnel-range').addEventListener('submit', (event) => {
     error.hidden = false;
     return;
   }
-  state.visitRange = { start_date: start, end_date: end };
+  state[state.view === 'report-buttons' ? 'buttonRange' : 'visitRange'] = { start_date: start, end_date: end };
   loadView();
 });
 $('#visit-range-reset').addEventListener('click', () => {
-  state.visitRange = null;
+  state[state.view === 'report-buttons' ? 'buttonRange' : 'visitRange'] = null;
   loadView();
 });
 const funnelMeasureButtons = document.querySelectorAll('[data-funnel-measure]');

@@ -1,0 +1,11 @@
+{
+  "claimCopy": {"id": "report_claim_copy", "label": "复制领取编号"},
+  "lineMain": {"id": "report_line_main", "label": "点击添加好友，马上获取"},
+  "hooks": [
+    {"id": "report_hook_1", "label": "主题 1 · 个人爱情运势"},
+    {"id": "report_hook_2", "label": "主题 2 · 正缘及婚恋分析"},
+    {"id": "report_hook_3", "label": "主题 3 · 未来感情趋势"},
+    {"id": "report_hook_4", "label": "主题 4 · 复合可能性分析"},
+    {"id": "report_hook_5", "label": "主题 5 · 第三方关系及情感困扰"}
+  ]
+}

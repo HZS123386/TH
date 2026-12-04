@@ -1192,6 +1192,54 @@ for (const kind of ['natal-preview','marriage-preview','natal-full','natal-openi
   });
 }
 
+for (const language of ['zh','th']) {
+  test('report button IDs record each click without changing LINE navigation: ' + language, async () => {
+    const context = await browser.newContext({viewport:{width:390,height:844}});
+    const visits = visitCollector();
+    try {
+      await context.addInitScript(() => Object.defineProperty(navigator,'clipboard',{value:{writeText:async () => {}}}));
+      const report = JSON.parse(await readFile(new URL('../web-client/test/fixtures/' + language + '-preview.json',import.meta.url),'utf8'));
+      Object.assign(report,{id:'button-click-test',format:'thai-marriage',line_delivery:'available',claim_code:'90210',
+        preview_state:'ready',full_state:'not_started',access:'preview',
+        marriage:{preview:[{key:'relationship_style',title:'测试报告',paragraphs:['测试正文']}],full:null}});
+      report.input.report_kind = 'marriage';
+      const buttons = JSON.parse(await readFile(new URL('../../TH/backend/content/report-buttons.json',import.meta.url),'utf8'));
+      const ids = [buttons.lineMain.id, buttons.claimCopy.id, ...buttons.hooks.map(button => button.id)];
+      await context.route('**/*',route => {
+        const address = new URL(route.request().url());
+        if (address.origin !== new URL(url).origin) return route.abort();
+        if (address.pathname === '/api/landing/visits') return visits.accept(route);
+        if (address.pathname === '/api/life-reports/' + report.id) return route.fulfill({json:report});
+        if (address.pathname.startsWith('/api/')) return route.fulfill({json:{recorded:true}});
+        return route.continue();
+      });
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror',error => errors.push(error.message));
+      await page.goto(url + 'report.html?id=' + report.id + '&lang=' + language);
+      for (const id of ids) await expect(page.locator('#' + id)).toHaveCount(1);
+      await page.evaluate(() => {
+        document.querySelectorAll('.report-line-button, .relationship-guide-link').forEach(link => {
+          link.addEventListener('click',event => event.preventDefault());
+        });
+      });
+      for (const id of ids) await page.locator('#' + id).click();
+      await page.locator('#' + buttons.hooks[0].id).click();
+      const clicked = () => [...visits.events.values()].filter(event => event.button_id);
+      await expect.poll(() => clicked().length).toBe(8);
+      assert.deepEqual(new Set(clicked().map(event => event.button_id)),new Set(ids));
+      assert.equal(clicked().filter(event => event.button_id === buttons.hooks[0].id).length,2);
+      assert.ok(clicked().every(event => event.kind === 'action' && event.page === 'preview_report'));
+      assert.equal(clicked().find(event => event.button_id === buttons.claimCopy.id).action,'copy_claim_code');
+      await expect(page.locator('#' + buttons.lineMain.id)).toHaveAttribute('href','https://line.me/R/ti/p/TrGGcMWmuV');
+      await page.reload();
+      await page.locator('#' + buttons.claimCopy.id).click();
+      await expect.poll(() => clicked().length).toBe(9);
+      assert.deepEqual(errors,[]);
+    } finally { await context.close(); }
+  });
+}
+
 test('desktop handoff renders generation without any legacy or planet animation', async () => {
   const context = await browser.newContext({viewport:{width:1280,height:800}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/th-preview.json',import.meta.url),'utf8'));

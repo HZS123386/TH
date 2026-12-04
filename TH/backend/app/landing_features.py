@@ -1,5 +1,7 @@
 """JY's first-party funnel and data-use confirmation on the existing backend."""
 import hashlib
+import json
+from pathlib import Path
 import time
 from typing import Annotated, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -16,6 +18,10 @@ ASTRO_META_PIXEL_ID = "2150104392567893"
 ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
 ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+_report_buttons = json.loads((Path(__file__).resolve().parents[1] / "content/report-buttons.json").read_text(encoding="utf-8"))
+REPORT_BUTTONS = [_report_buttons["lineMain"], _report_buttons["claimCopy"], *_report_buttons["hooks"]]
+REPORT_BUTTON_ACTIONS = {item["id"]: "copy_claim_code" if item["id"] == _report_buttons["claimCopy"]["id"] else "click_line"
+                         for item in REPORT_BUTTONS}
 
 
 def owner_for(key):
@@ -41,8 +47,9 @@ def device_from_headers(headers, *, distinguish_tablets=False):
 
 
 class VisitActivity(Input):
+    # Accept the old generic report page so queued visits can still upload after an update.
     page: Literal["welcome", "birth_form", "consent", "history", "privacy", "support", "unobserved",
-                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "payment"]
+                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "report", "payment"]
     action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
@@ -50,7 +57,7 @@ class VisitActivity(Input):
                     "payment_result", "close_history", "leave_page", "request_failed", "select_birth_date",
                     "select_birth_time", "select_birthplace", "form_progress_empty", "form_progress_date",
                     "form_progress_time", "form_progress_place", "form_progress_complete",
-                    "open_line_contact", "line_qr_shown", "click_welcome_start", "click_generate_report", "click_line",
+                    "open_line_contact", "line_qr_shown", "click_welcome_start", "click_generate_report", "click_line", "copy_claim_code",
                     "runtime_boot_html", "runtime_boot_timeout", "runtime_boot_entry", "runtime_boot_engine",
                     "runtime_boot_app", "runtime_script_load", "runtime_js_type", "runtime_js_reference",
                     "runtime_js_syntax", "runtime_js_range", "runtime_js_error", "runtime_rejection",
@@ -74,6 +81,7 @@ class ActivityEvent(VisitActivity):
     kind: Literal["action", "state", "dwell"] = "action"
     occurred_at: float = Field(ge=0, le=4102444800, allow_inf_nan=False)
     visible_ms: int = Field(strict=True, ge=0, le=30 * 86400 * 1000)
+    button_id: str | None = Field(default=None, max_length=64)
     failure_code: Literal["network", "badResult"] | None = None
     failure_path: Literal["/api/life-reports", "/api/life-reports/{report_id}",
                           "/api/life-reports/submissions/{submission_id}",
@@ -88,6 +96,16 @@ class ActivityEvent(VisitActivity):
         fields = (self.failure_code, self.failure_path, self.failure_method)
         if (self.action == "request_failed" and self.kind == "action" and not all(fields)) or (any(fields) and (self.action != "request_failed" or not all(fields))):
             raise ValueError("Invalid client failure fields")
+        return self
+
+    @model_validator(mode="after")
+    def button_fields(self):
+        if self.button_id is not None and (
+                self.page != "preview_report" or self.kind != "action"
+                or REPORT_BUTTON_ACTIONS.get(self.button_id) != self.action):
+            raise ValueError("Invalid report button click")
+        if self.action == "copy_claim_code" and self.kind == "action" and self.button_id != _report_buttons["claimCopy"]["id"]:
+            raise ValueError("Copy click requires its button ID")
         return self
 
 
@@ -138,10 +156,10 @@ def record_visit(db, body, owner, *, device_type=None):
         # A retry is the same event, so its time and duration must not be counted twice.
         inserted = db.execute("""
             INSERT INTO landing_visit_activity(visit_id,sequence,page_view_id,page,action,state,kind,
-                occurred_at,received_at,visible_ms)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                occurred_at,received_at,visible_ms,button_id)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
         """, (str(body.id), activity.sequence, str(activity.page_view_id), activity.page, activity.action,
-              activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms))
+              activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms, activity.button_id))
         if inserted.rowcount:
             activities.append(activity)
             if activity.failure_code:

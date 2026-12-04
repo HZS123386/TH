@@ -35,6 +35,7 @@ type ReportProps = {
 
 export default function ReportRoute({report,onOpen,onRetryPreview,retryingPreview,previewError,onReport}:ReportProps) {
   const reportId = report.id;
+  const full = report.access === 'full';
   const lang = report.input.profile.language;
   const copy = lang === 'zh' || lang === 'th' ? words[lang] : words.en;
   const [busy,setBusy] = useState('');
@@ -43,9 +44,9 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
     const host = document.getElementById('fate-generation-status');
     host?.classList.add('fate-showing-report');
     onOpen?.();
-    window.fateH5?.reportReady?.();
+    window.fateH5?.reportReady?.(full ? 'full_report' : 'preview_report');
     return () => host?.classList.remove('fate-showing-report');
-  },[reportId,onOpen]);
+  },[reportId,onOpen,full]);
 
   const action = async (name:'pdf'|'html') => {
     if (!report || busy) return;
@@ -70,7 +71,6 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
   const language = report.input.profile.language;
   const labels = lifeLabels(report);
   const pageCopy = reportPageCopy(language);
-  const full = report.access === 'full';
   const home = new URL('.',document.baseURI);
   home.searchParams.set('lang',lang);
   const forgetPreview = () => { try { sessionStorage.removeItem('active-preview'); } catch {} };

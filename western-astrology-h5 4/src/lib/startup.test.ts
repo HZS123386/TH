@@ -274,6 +274,43 @@ it("retains the last page through hiding, leaving and restoring without losing o
   expect(JSON.parse(reloaded.fetch.mock.calls[0][1].body).events[0].sequence).toBeGreaterThan(events[3].sequence);
 });
 
+it("keeps button IDs on clicks and retries without counting visibility or dwell as clicks", async () => {
+  const page = openDocument();
+  const payload = JSON.stringify({id:'visit-test',activity:{page:'preview_report',action:'click_line',button_id:'report_hook_1'}});
+  page.fetch.mockRejectedValueOnce(Error('offline'));
+  page.h5.trackActivity(payload,'synthetic-owner','/api/landing/visits');
+  await vi.advanceTimersByTimeAsync(250);
+  const first = JSON.parse(page.fetch.mock.calls[0][1].body).events[0];
+  expect(first.button_id).toBe('report_hook_1');
+  await vi.advanceTimersByTimeAsync(32000);
+  const sent = page.fetch.mock.calls.flatMap(([,options]) => JSON.parse(options.body).events);
+  expect(sent.filter(event => event.button_id).every(event => event.kind === 'action' && event.sequence === first.sequence)).toBe(true);
+  expect(sent.some(event => event.kind === 'dwell' && !event.button_id)).toBe(true);
+  const hide = page.window.addEventListener.mock.calls.find(([name]: string[]) => name === 'pagehide')![1];
+  hide();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(page.fetch.mock.calls.at(-1)![1].body).events.at(-1).button_id).toBeUndefined();
+  page.h5.trackActivity(payload,'synthetic-owner','/api/landing/visits');
+  await vi.advanceTimersByTimeAsync(250);
+  const second = JSON.parse(page.fetch.mock.calls.at(-1)![1].body).events.at(-1);
+  expect(second.button_id).toBe('report_hook_1');
+  expect(second.sequence).toBeGreaterThan(first.sequence);
+});
+
+it.each(['preview_report','full_report'])("records %s readiness without an invalid generic page or stale button ID", async (reportPage) => {
+  const page = openDocument();
+  page.h5.trackActivity(JSON.stringify({id:'visit-test',activity:{page:'preview_report',action:'click_line',button_id:'report_hook_1'}}),
+    'synthetic-owner','/api/landing/visits');
+  page.h5.reportReady(reportPage);
+  await vi.advanceTimersByTimeAsync(250);
+  const events = page.fetch.mock.calls.flatMap(([,options]) => JSON.parse(options.body).events);
+  const ready = events.find(event => event.action === 'report_ready');
+  expect(ready.page).toBe(reportPage);
+  expect(ready.button_id).toBeUndefined();
+  expect(events.some(event => event.page === 'report')).toBe(false);
+  expect(events.filter(event => event.button_id)).toHaveLength(1);
+});
+
 it("honors privacy changes and tolerates a failed activity upload", async () => {
   const page = openDocument();
   const payload = JSON.stringify({ id: "visit-test", activity: { page: "birth_form", action: "view" } });

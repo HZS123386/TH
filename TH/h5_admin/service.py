@@ -20,7 +20,7 @@ from pydantic import Field
 
 from backend.app.accounts import DUMMY_PASSWORD_HASH, password_matches
 from backend.app.i18n import MESSAGES
-from backend.app.landing_features import VISIT_RETENTION_SECONDS, owner_for
+from backend.app.landing_features import REPORT_BUTTONS, VISIT_RETENTION_SECONDS, owner_for
 from backend.app.life_reports import LifeInput
 from backend.app.schemas import H5AppLoginInput, Input
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_PAGES
@@ -339,6 +339,22 @@ class H5Admin:
     @staticmethod
     def cutoff(days):
         return time.time() - days * 86400 if days else 0
+
+    def report_buttons(self, days, *, click_range=None):
+        start, end = click_range if click_range else (self.cutoff(days), None)
+        start = max(start, time.time() - VISIT_RETENTION_SECONDS)
+        rows = self.rows("""
+            SELECT a.button_id, COUNT(*) AS clicks, COUNT(DISTINCT v.owner) AS people
+            FROM landing_visit_activity a JOIN active_visits v ON v.id=a.visit_id
+            WHERE a.button_id IS NOT NULL AND a.page='preview_report' AND a.kind='action'
+              AND a.action IN ('click_line','copy_claim_code')
+              AND LEAST(a.occurred_at,a.received_at)>=%s
+              AND (%s::double precision IS NULL OR LEAST(a.occurred_at,a.received_at)<%s)
+            GROUP BY a.button_id
+        """, (start, end, end))
+        counts = {row["button_id"]: row for row in rows}
+        return {"items": [{**button, "clicks": counts.get(button["id"], {}).get("clicks", 0),
+                           "people": counts.get(button["id"], {}).get("people", 0)} for button in REPORT_BUTTONS]}
 
     def page_diagnostics(self, days):
         since = max(self.cutoff(days), time.time() - VISIT_RETENTION_SECONDS)
@@ -809,7 +825,7 @@ class H5Admin:
         if not visits:
             raise HTTPException(404, "landing_visit_not_found")
         with self.store.connect() as db:
-            events = db.execute("SELECT sequence,page,action,state,kind,occurred_at,received_at,visible_ms "
+            events = db.execute("SELECT sequence,page,action,state,kind,occurred_at,received_at,visible_ms,button_id "
                                 "FROM landing_visit_activity WHERE visit_id=%s AND kind<>'dwell' "
                                 "ORDER BY sequence LIMIT 50 OFFSET %s", (visit_id, (page - 1) * 50)).fetchall()
             total = db.execute("SELECT COUNT(*) count FROM landing_visit_activity WHERE visit_id=%s AND kind<>'dwell'", (visit_id,)).fetchone()["count"]
@@ -976,17 +992,25 @@ def admin_router(service):
     def overview(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
         return service.overview(days)
 
-    @router.get("/visit-funnel")
-    def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
-                     end_date: date | None = None, current=Depends(only_admin)):
+    def calendar_range(start_date, end_date):
         if start_date is None and end_date is None:
-            return service.visit_funnel(days)
+            return None
         if start_date is None or end_date is None or not start_date <= end_date <= datetime.now(BEIJING).date():
             raise HTTPException(422, "admin_visit_range_invalid")
         midnight = datetime.min.time()
         start = datetime.combine(start_date, midnight, BEIJING).timestamp()
         end = datetime.combine(end_date + timedelta(days=1), midnight, BEIJING).timestamp()
-        return service.visit_funnel(days, visit_range=(start, end))
+        return start, end
+
+    @router.get("/visit-funnel")
+    def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
+                     end_date: date | None = None, current=Depends(only_admin)):
+        return service.visit_funnel(days, visit_range=calendar_range(start_date, end_date))
+
+    @router.get("/report-buttons")
+    def report_buttons(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
+                       end_date: date | None = None, current=Depends(only_admin)):
+        return service.report_buttons(days, click_range=calendar_range(start_date, end_date))
 
     @router.get("/page-diagnostics")
     def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):

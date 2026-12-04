@@ -94,7 +94,7 @@ def admin(postgres_url):
 
 def test_admin_data_requires_separate_login_and_static_page_has_no_business_data(admin):
     http, _ = admin
-    for path in ("/overview", "/visit-funnel", "/ad-funnel", "/page-diagnostics", "/tarot-activity",
+    for path in ("/overview", "/visit-funnel", "/report-buttons", "/ad-funnel", "/page-diagnostics", "/tarot-activity",
                  "/sources", "/records/reports", "/reports/report-1", "/visits/first"):
         assert http.get("/api/admin" + path).status_code == 401
     html = http.get("/admin/")
@@ -105,6 +105,65 @@ def test_admin_data_requires_separate_login_and_static_page_has_no_business_data
     login(http, "support-test")
     assert http.get("/api/admin/page-diagnostics").status_code == 403
     assert http.get("/api/admin/tarot-activity").status_code == 403
+    assert http.get("/api/admin/report-buttons").status_code == 403
+
+
+def test_report_buttons_count_clicks_and_dedupe_each_browser_across_visits(admin):
+    http, app = admin
+    yesterday = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=1)
+    start = datetime.combine(yesterday, datetime.min.time(), ZoneInfo("Asia/Shanghai")).timestamp()
+    end = start + 86400
+
+    def record(owner, buttons, stamp, *, visit_id=None):
+        events = [{"sequence": i, "page_view_id": str(uuid4()), "page": "preview_report",
+                   "action": "copy_claim_code" if button == "report_claim_copy" else "click_line",
+                   "button_id": button, "kind": "action", "state": "visible", "occurred_at": stamp, "visible_ms": 0}
+                  for i, button in enumerate(buttons, 1)]
+        body = {"id": visit_id or str(uuid4()), "events": events}
+        headers = {"X-Report-Key": owner * 32}
+        for _ in range(2):
+            result = http.post("/api/landing/visits", headers=headers, json=body)
+            assert result.status_code == 200, result.text
+        return body, headers
+
+    body, headers = record("a", ["report_line_main", "report_line_main", "report_hook_1", "report_claim_copy"], start)
+    record("a", ["report_line_main", "report_hook_2"], end - 1)
+    record("b", ["report_line_main", "report_hook_1"], end)
+    record("c", ["report_hook_5"], start - 1)
+    # Old clients and visibility/dwell updates must not be assigned to a button.
+    legacy = {**body, "id": str(uuid4()), "events": [
+        {key: value for key, value in body["events"][0].items() if key != "button_id"},
+        {**{key: value for key, value in body["events"][0].items() if key != "button_id"}, "sequence": 2, "kind": "state"},
+        {**{key: value for key, value in body["events"][0].items() if key != "button_id"},
+         "sequence": 3, "page": "report", "action": "report_ready"},
+    ]}
+    assert http.post("/api/landing/visits", headers=headers, json=legacy).status_code == 200
+    for change in ({"button_id": "not-a-button"}, {"kind": "state"}, {"page": "birth_form"},
+                   {"action": "copy_claim_code"}, {"action": "view"}):
+        invalid = {**body, "events": [{**body["events"][0], **change}]}
+        assert http.post("/api/landing/visits", headers=headers, json=invalid).status_code == 422
+    assert http.post("/api/landing/visits", headers={"X-Report-Key": "z" * 32}, json=body).status_code == 404
+
+    login(http)
+    path = "/api/admin/report-buttons"
+    day = yesterday.isoformat()
+    result = http.get(path, params={"start_date": day, "end_date": day})
+    assert result.status_code == 200
+    items = {item["id"]: item for item in result.json()["items"]}
+    assert len(items) == 7
+    assert (items["report_line_main"]["clicks"], items["report_line_main"]["people"]) == (3, 1)
+    assert (items["report_hook_1"]["clicks"], items["report_hook_1"]["people"]) == (1, 1)
+    assert (items["report_hook_2"]["clicks"], items["report_hook_2"]["people"]) == (1, 1)
+    assert (items["report_claim_copy"]["clicks"], items["report_claim_copy"]["people"]) == (1, 1)
+    assert items["report_hook_5"]["clicks"] == items["report_hook_5"]["people"] == 0
+    both = {item["id"]: item for item in http.get(path, params={"start_date": day,
+            "end_date": (yesterday + timedelta(days=1)).isoformat()}).json()["items"]}
+    assert (both["report_line_main"]["clicks"], both["report_line_main"]["people"]) == (4, 2)
+    assert (both["report_hook_1"]["clicks"], both["report_hook_1"]["people"]) == (2, 2)
+    assert http.get(path, params={"start_date": day}).status_code == 422
+    assert http.get(path, params={"start_date": day, "end_date": (yesterday - timedelta(days=1)).isoformat()}).status_code == 422
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) AS n FROM landing_visit_activity WHERE button_id IS NOT NULL").fetchone()["n"] == 9
 
 
 def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_astrology(admin):

@@ -542,8 +542,11 @@ function recordFateActivity(kind = 'action', state = fateState(), action, failur
   try { previous = Number(sessionStorage.getItem('fate-activity-sequence')) || 0; } catch {}
   fateActivitySequence = Math.max(Date.now(), fateActivitySequence + 1, previous + 1);
   try { sessionStorage.setItem('fate-activity-sequence', String(fateActivitySequence)); } catch {}
-  const event = { ...fateActivity.activity, ...(action ? { action } : {}), ...failure, state, kind, sequence: fateActivitySequence,
+  const { button_id, ...activity } = fateActivity.activity;
+  const event = { ...activity, ...(action ? { action } : {}), ...failure, state, kind, sequence: fateActivitySequence,
     page_view_id: fateActivity.pageViewId, occurred_at: Date.now() / 1000, visible_ms: Math.min(2592000000, Math.round(fateActivity.visibleMs)) };
+  // A page-hide or dwell update is not another button click.
+  if (button_id && kind === 'action' && !action) event.button_id = button_id;
   persistFateActivity({ visit: fateActivity.visit, event });
   scheduleFateActivity();
 }
@@ -620,10 +623,11 @@ window.fateH5 = {
     recordFateActivity('action', fateState(), 'request_failed', { failure_path: path, failure_code: code, failure_method: method });
     if (fateActivity) fateActivity.activity = { ...fateActivity.activity, action: 'request_failed' };
   },
-  reportReady() {
+  reportReady(page = 'preview_report') {
     if (!fateActivity) return;
-    fateActivity.activity = { ...fateActivity.activity, page: 'report' };
-    recordFateActivity('action', fateState(), 'report_ready');
+    window.fateH5.trackActivity(JSON.stringify({ ...fateActivity.visit,
+      activity: { page: page === 'full_report' ? 'full_report' : 'preview_report', action: 'report_ready' },
+    }), fateActivity.key, fateActivity.endpoint);
   },
   trackActivity(payload, key, endpoint) {
     if (!fateTrackingAllowed()) { clearFateActivity(); return; }
