@@ -419,6 +419,8 @@ class LifeReports:
         version = (pyephem_natal.VERSION if use_pyephem else swiss_natal.VERSION if use_gemini else NATAL_REPORT_VERSION if is_natal else marriage_report.PREVIEW_VERSION if is_marriage
                    else f"{WESTERN_VERSION}:{writing}" if use_roxy
                    else CAREER_VERSION if body.career else FORTUNE_VERSION if body.report_kind == "fortune" else VERSION)
+        if use_pyephem and (body.focus == "relationship" or not body.focus and body.report_kind == "marriage"):
+            version = deepseek_natal.RELATIONSHIP_VERSION
         identity = [version, snapshot]
         if use_gemini or use_pyephem:
             reference_date = datetime.now(timezone.utc).date().isoformat()
@@ -450,6 +452,7 @@ class LifeReports:
                     local_chart = await asyncio.to_thread(engine.calculate, body.profile, date.fromisoformat(reference_date))
                 local_chart["model"] = model
                 if use_pyephem:
+                    local_chart["version"] = version
                     local_reading = deepseek_natal.local_preview(local_chart, body)
                 else:
                     focus = body.focus or ("relationship" if body.report_kind == "marriage" else "career")
@@ -725,7 +728,7 @@ class LifeReports:
                 use_roxy = chart.get("provider") == "roxy"
                 async with self.chart_slots if use_roxy else self.calculation_slots:
                     if chart.get("provider") in ("swiss", "pyephem"):
-                        model = chart["model"]
+                        model, writing_version = chart["model"], chart["version"]
                         engine = pyephem_natal if chart["provider"] == "pyephem" else swiss_natal
                         try:
                             chart = await asyncio.to_thread(engine.calculate, body.profile, date.fromisoformat(chart["reference_date"]))
@@ -734,6 +737,7 @@ class LifeReports:
                                 raise
                             raise HTTPException(422, str(error)) from None
                         chart["model"] = model
+                        chart["version"] = writing_version
                     elif is_natal:
                         chart = await self.adapters["astrology"].calculate(
                             body.profile, owner, network, native_report=True,
@@ -1084,6 +1088,11 @@ class LifeReports:
             elif chart["provider"] == "pyephem":
                 titles, chapter_keys = deepseek_natal.TITLES[language], deepseek_natal.KEYS
             questions = [[] for _ in chapter_keys]
+            if chart.get("version") == deepseek_natal.RELATIONSHIP_VERSION:
+                copy = deepseek_natal.RELATIONSHIP_GUIDE[language]
+                title, guide = copy["reportTitle"], copy["sections"]
+                titles = [titles[0], *(guide[key]["title"] for key in chapter_keys[1:])]
+                questions = [[], *(guide[key]["questions"] for key in chapter_keys[1:])]
             ready = full_state == "ready" and "natal" in records
             completed = len(chapter_keys) if ready else 0
             sections = [{"key": key, "percent": 100 if ready else 0} for key in chapter_keys]
@@ -1174,7 +1183,7 @@ class LifeReports:
             full_sections = records["natal"] if ready else None
             natal = {}
             if chart["provider"] == "pyephem":
-                if free_sections or full_sections:
+                if chart.get("version") != deepseek_natal.RELATIONSHIP_VERSION and (free_sections or full_sections):
                     fields = deepseek_natal.opening_fields(LifeProfile.model_validate(body["profile"]), chart)
                     free_sections = deepseek_natal.public_sections(free_sections, language, fields)
                     full_sections = deepseek_natal.public_sections(full_sections, language, fields)

@@ -1,0 +1,443 @@
+{
+  "zh": {
+    "previousEdition": "以下是新版完整报告的五个主题。已生成的历史报告按原有章节领取。",
+    "reportTitle": "西洋占星 · 亲密关系报告",
+    "heading": "你的星座能量已唤醒",
+    "intro": "查看完整报告，你将获得",
+    "cta": "加 LINE 查看完整报告",
+    "sections": {
+      "personality": {
+        "title": "星盘里的心动与安全感",
+        "questions": [
+          "直说喜欢你，或默默记住你的小习惯，哪一种更让你心动？",
+          "你说起在意的事时，怎样的回应会让你安心？",
+          "热恋过后，哪些日常小事还能让你感到被珍惜？"
+        ]
+      },
+      "tension": {
+        "title": "什么样的人和你合拍",
+        "questions": [
+          "约会计划临时有变，你喜欢对方先和你商量，还是主动拿个主意？",
+          "初次见面，对方的什么神态或举止最吸引你？",
+          "有年龄差时，怎么判断彼此的步调合不合？"
+        ]
+      },
+      "resources": {
+        "title": "另一半的职业与经济力",
+        "questions": [
+          "哪些工作方式更适合你们的生活？",
+          "想了解对方的年收入级距，怎么开口？",
+          "房产、投资和事业，该怎样聊彼此的安排？"
+        ]
+      },
+      "timing": {
+        "title": "你的婚姻和关键窗口期",
+        "questions": [
+          "谈到结婚的年份、月份，你准备好了吗？",
+          "前缘再来时，怎样看出关系有了转机？",
+          "哪些行运提示你可以开启一次关键对话？"
+        ]
+      },
+      "action": {
+        "title": "最后的叮咛",
+        "questions": [
+          "哪些环境容易让你们的分歧升级？",
+          "争执时，你的哪个习惯值得先缓一缓？",
+          "婚前婚后，有哪件事值得先谈清楚？"
+        ]
+      }
+    }
+  },
+  "th": {
+    "previousEdition": "ด้านล่างเป็นห้าหัวข้อของรายงานฉบับใหม่ ส่วนรายงานที่จัดทำแล้วจะมีหัวข้อตามฉบับเดิม",
+    "reportTitle": "โหราศาสตร์ตะวันตก · ความรักและความสัมพันธ์",
+    "heading": "พลังทางโหราศาสตร์ของคุณได้ถูกปลุกให้ตื่นขึ้นแล้ว",
+    "intro": "ในรายงานฉบับเต็ม คุณจะได้อ่านเรื่องเหล่านี้",
+    "cta": "เพิ่ม LINE เพื่อดูรายงานฉบับเต็ม",
+    "sections": {
+      "personality": {
+        "title": "ความรักและความอุ่นใจในดวงของคุณ",
+        "questions": [
+          "ระหว่างคนที่บอกชอบตรง ๆ กับคนที่จำได้ว่าคุณชอบอะไรเล็ก ๆ น้อย ๆ แบบไหนทำให้คุณหวั่นไหวมากกว่า?",
+          "เวลาคุณเล่าเรื่องสำคัญ อีกฝ่ายตอบอย่างไรแล้วคุณรู้สึกอุ่นใจ?",
+          "เมื่อผ่านช่วงรักแรกไป เรื่องเล็ก ๆ อะไรยังทำให้คุณรู้สึกว่าอีกฝ่ายใส่ใจ?"
+        ]
+      },
+      "tension": {
+        "title": "คนแบบไหนเข้ากับคุณ",
+        "questions": [
+          "ถ้านัดต้องเปลี่ยนกะทันหัน คุณชอบให้เขาถามคุณก่อนหรือเสนอแผนใหม่ให้เลย?",
+          "เมื่อแรกพบ สีหน้าหรือท่าทางแบบไหนดึงดูดคุณ?",
+          "ถ้าอายุต่างกัน คุณจะดูอย่างไรว่าจังหวะชีวิตไปด้วยกันได้?"
+        ]
+      },
+      "resources": {
+        "title": "อาชีพและความมั่นคงทางการเงินของอีกครึ่งหนึ่ง",
+        "questions": [
+          "รูปแบบงานไหนเข้ากับชีวิตที่คุณอยากมีร่วมกัน?",
+          "จะเริ่มคุยเรื่องช่วงรายได้ต่อปีของเขาอย่างไร?",
+          "จะคุยกันเรื่องบ้าน การลงทุน และธุรกิจอย่างไร?"
+        ]
+      },
+      "timing": {
+        "title": "ชีวิตสมรสของคุณและช่วงเวลาสำคัญ",
+        "questions": [
+          "คุณพร้อมคุยเรื่องปีและเดือนที่จะแต่งงานหรือยัง?",
+          "ถ้าคนเก่ากลับมา อะไรบอกว่าครั้งนี้ต่างไป?",
+          "จังหวะดาวจรช่วงนี้ชวนให้เปิดบทสนทนาเรื่องไหน?"
+        ]
+      },
+      "action": {
+        "title": "คำแนะนำสุดท้าย",
+        "questions": [
+          "สถานการณ์แบบไหนที่ทำให้ความเห็นต่างบานปลาย?",
+          "เวลาทะเลาะกัน คุณควรชะลอพฤติกรรมไหนก่อน?",
+          "เรื่องใดควรคุยให้ชัดก่อนและหลังแต่งงาน?"
+        ]
+      }
+    }
+  },
+  "en": {
+    "previousEdition": "These five topics are in the new edition. Previously generated reports keep their original chapters.",
+    "reportTitle": "Western astrology · Your relationship reading",
+    "heading": "Your birth chart is ready",
+    "intro": "Inside your full relationship reading",
+    "cta": "Add us on LINE for the full report",
+    "sections": {
+      "personality": {
+        "title": "Attraction and trust in your birth chart",
+        "questions": [
+          "What draws you in more, hearing someone say they like you or noticing they remembered how you take your coffee?",
+          "When you share something that matters, what kind of response puts you at ease?",
+          "Once the first rush settles, which small gestures still make you feel valued?"
+        ]
+      },
+      "tension": {
+        "title": "The kind of partner you click with",
+        "questions": [
+          "When a date falls through, do you click with someone who asks what you’d like or someone who offers a new plan?",
+          "At a first meeting, which expressions or gestures catch your eye?",
+          "When there’s an age gap, how can you tell if your day-to-day rhythms fit?"
+        ]
+      },
+      "resources": {
+        "title": "Your partner’s work and finances",
+        "questions": [
+          "Which work routines fit the life you want to share?",
+          "How could you ask about annual income?",
+          "How would you discuss property, investments and a business?"
+        ]
+      },
+      "timing": {
+        "title": "Marriage and turning points",
+        "questions": [
+          "When would you feel ready to discuss a wedding date?",
+          "What would need to change before reconnecting?",
+          "Which current transit brings a conversation into focus?"
+        ]
+      },
+      "action": {
+        "title": "One thing to take with you",
+        "questions": [
+          "Where do disagreements tend to escalate?",
+          "Which reaction is worth pausing?",
+          "What would you want to talk through before and after marriage?"
+        ]
+      }
+    }
+  },
+  "vi": {
+    "previousEdition": "Đây là năm chủ đề của bản mới. Báo cáo đã tạo giữ các chương của phiên bản gốc.",
+    "reportTitle": "Chiêm tinh phương Tây · Tình yêu và sự gắn bó",
+    "heading": "Năng lượng trong bản đồ sao của bạn đã thức tỉnh",
+    "intro": "Nội dung bản luận giải đầy đủ",
+    "cta": "Thêm LINE để xem bản đầy đủ",
+    "sections": {
+      "personality": {
+        "title": "Rung động và cảm giác an tâm qua bản đồ sao",
+        "questions": [
+          "Điều gì khiến bạn rung động hơn, một lời tỏ tình thẳng thắn hay việc người ấy nhớ cả thói quen nhỏ của bạn?",
+          "Khi bạn kể một chuyện quan trọng, cách đáp lại nào khiến bạn an tâm?",
+          "Khi cảm xúc ban đầu lắng xuống, điều nhỏ nhặt nào vẫn khiến bạn thấy được trân trọng?"
+        ]
+      },
+      "tension": {
+        "title": "Kiểu người ăn ý với bạn",
+        "questions": [
+          "Khi buổi hẹn phải đổi vào phút chót, bạn thích người ấy hỏi ý bạn trước hay chủ động đề xuất một kế hoạch mới?",
+          "Lần đầu gặp, nét mặt hay cử chỉ nào của đối phương thu hút bạn?",
+          "Khi chênh lệch tuổi tác, làm sao biết nhịp sống của hai người có hợp nhau?"
+        ]
+      },
+      "resources": {
+        "title": "Công việc và tài chính của nửa kia",
+        "questions": [
+          "Kiểu công việc nào hợp với cuộc sống chung?",
+          "Bạn có thể hỏi về khoảng thu nhập hằng năm thế nào?",
+          "Hai người sẽ trao đổi ra sao về nhà đất, đầu tư và kinh doanh?"
+        ]
+      },
+      "timing": {
+        "title": "Hôn nhân và các thời điểm quan trọng",
+        "questions": [
+          "Khi nào bạn sẵn sàng bàn về tháng, năm kết hôn?",
+          "Điều gì cần thay đổi nếu người cũ quay lại?",
+          "Chuyển động hiện tại của các hành tinh gợi mở cuộc trò chuyện nào?"
+        ]
+      },
+      "action": {
+        "title": "Lời nhắn cuối",
+        "questions": [
+          "Hoàn cảnh nào dễ khiến bất đồng đi xa?",
+          "Phản ứng nào bạn muốn chậm lại một nhịp?",
+          "Điều gì nên nói rõ trước và sau hôn nhân?"
+        ]
+      }
+    }
+  },
+  "id": {
+    "previousEdition": "Lima topik ini ada di edisi baru. Laporan yang sudah dibuat tetap memuat bab edisi asalnya.",
+    "reportTitle": "Astrologi Barat · Cinta dan kedekatan",
+    "heading": "Energi peta kelahiranmu telah terbangun",
+    "intro": "Di dalam laporan lengkapmu",
+    "cta": "Tambahkan LINE untuk melihat laporan lengkap",
+    "sections": {
+      "personality": {
+        "title": "Ketertarikan dan rasa aman dalam bagan kelahiranmu",
+        "questions": [
+          "Mana yang lebih membuatmu tertarik, seseorang yang terus terang bilang suka atau yang ingat kebiasaan kecilmu?",
+          "Saat kamu bercerita tentang hal penting, tanggapan seperti apa yang membuatmu tenang?",
+          "Setelah masa awal jatuh cinta berlalu, hal kecil apa yang tetap membuatmu merasa dihargai?"
+        ]
+      },
+      "tension": {
+        "title": "Sosok yang cocok denganmu",
+        "questions": [
+          "Kalau rencana kencan tiba-tiba berubah, kamu lebih suka dia bertanya dulu atau langsung mengusulkan rencana baru?",
+          "Saat pertama bertemu, ekspresi atau gerak-gerik apa yang menarik perhatianmu?",
+          "Jika usia kalian berbeda, bagaimana kamu tahu apakah ritme hidup kalian cocok?"
+        ]
+      },
+      "resources": {
+        "title": "Pekerjaan dan keuangan pasangan",
+        "questions": [
+          "Pola kerja apa yang cocok dengan hidup bersama?",
+          "Bagaimana membuka percakapan soal kisaran pendapatan tahunan?",
+          "Bagaimana membicarakan properti, investasi, dan usaha?"
+        ]
+      },
+      "timing": {
+        "title": "Pernikahan dan momen penting",
+        "questions": [
+          "Kapan kamu siap membahas bulan dan tahun pernikahan?",
+          "Apa yang perlu berubah sebelum kembali bersama?",
+          "Transit saat ini mengajakmu membicarakan hal apa?"
+        ]
+      },
+      "action": {
+        "title": "Pesan terakhir",
+        "questions": [
+          "Situasi apa yang membuat perbedaan pendapat membesar?",
+          "Reaksi mana yang ingin kamu tahan sejenak?",
+          "Apa yang perlu dibicarakan sebelum dan setelah menikah?"
+        ]
+      }
+    }
+  },
+  "ms": {
+    "previousEdition": "Lima topik ini terdapat dalam edisi baharu. Laporan yang telah dijana mengekalkan bab asalnya.",
+    "reportTitle": "Astrologi Barat · Cinta dan keintiman",
+    "heading": "Tenaga carta kelahiran anda kini terserlah",
+    "intro": "Dalam laporan penuh anda",
+    "cta": "Tambah LINE untuk melihat laporan penuh",
+    "sections": {
+      "personality": {
+        "title": "Tarikan dan rasa aman dalam carta kelahiran anda",
+        "questions": [
+          "Yang mana lebih menyentuh hati anda, seseorang yang terus terang meluahkan perasaan atau yang mengingati kebiasaan kecil anda?",
+          "Apabila anda berkongsi sesuatu yang penting, respons bagaimana yang menenangkan anda?",
+          "Apabila debaran awal cinta reda, perkara kecil apakah yang masih membuat anda berasa dihargai?"
+        ]
+      },
+      "tension": {
+        "title": "Pasangan yang serasi dengan anda",
+        "questions": [
+          "Apabila rancangan janji temu berubah pada saat akhir, anda lebih suka dia bertanya dahulu atau terus mencadangkan rancangan baharu?",
+          "Pada pertemuan pertama, riak wajah atau gerak-geri apakah yang menarik perhatian anda?",
+          "Jika usia anda berbeza, bagaimana anda tahu sama ada rentak hidup anda berdua serasi?"
+        ]
+      },
+      "resources": {
+        "title": "Kerjaya dan kewangan pasangan",
+        "questions": [
+          "Corak kerja apakah yang serasi dengan kehidupan bersama?",
+          "Bagaimana hendak bertanya tentang julat pendapatan tahunan?",
+          "Bagaimana anda membincangkan hartanah, pelaburan dan perniagaan?"
+        ]
+      },
+      "timing": {
+        "title": "Perkahwinan dan waktu penting",
+        "questions": [
+          "Bilakah anda bersedia membincangkan bulan dan tahun perkahwinan?",
+          "Apakah yang perlu berubah sebelum kembali bersama?",
+          "Transit semasa mengajak anda berbincang tentang apa?"
+        ]
+      },
+      "action": {
+        "title": "Pesanan akhir",
+        "questions": [
+          "Keadaan apakah yang meruncingkan perselisihan?",
+          "Reaksi manakah yang patut anda tangguhkan seketika?",
+          "Apakah yang wajar dibincangkan sebelum dan selepas berkahwin?"
+        ]
+      }
+    }
+  },
+  "my": {
+    "previousEdition": "ဤခေါင်းစဉ်ငါးခုမှာ မူသစ်အတွက်ဖြစ်သည်။ ယခင်ပြုစုထားသော အစီရင်ခံစာများတွင် မူလအခန်းများ ပါဝင်သည်။",
+    "reportTitle": "အနောက်တိုင်းဗေဒင် · အချစ်နှင့် ရင်းနှီးမှု",
+    "heading": "သင့်ဇာတာ၏ စွမ်းအင် နိုးထလာပြီ",
+    "intro": "အစီရင်ခံစာအပြည့်အစုံတွင် ဖတ်ရှုနိုင်မည့်အကြောင်းများ",
+    "cta": "အစီရင်ခံစာအပြည့်အစုံအတွက် LINE တွင် မိတ်ဆွေထည့်ပါ",
+    "sections": {
+      "personality": {
+        "title": "သင့်ဇာတာထဲက ရင်ခုန်မှုနဲ့ လုံခြုံမှု",
+        "questions": [
+          "သဘောကျတယ်လို့ ပွင့်ပွင့်လင်းလင်း ပြောတာနဲ့ သင့်ရဲ့ အလေ့အထလေးတွေကို မှတ်မိနေတာ ဘယ်အရာက သင့်ကို ပိုရင်ခုန်စေသလဲ။",
+          "သင့်အတွက် အရေးကြီးတဲ့အကြောင်း ပြောပြတဲ့အခါ ဘယ်လိုတုံ့ပြန်မှုက စိတ်အေးစေသလဲ။",
+          "အစပိုင်းရင်ခုန်မှုတွေ ငြိမ်သွားတဲ့အခါ ဘယ်လိုအပြုအမူလေးတွေက သင့်ကို တန်ဖိုးထားခံရတယ်လို့ ခံစားရစေသလဲ။"
+        ]
+      },
+      "tension": {
+        "title": "သင်နဲ့ လိုက်ဖက်မယ့်သူ",
+        "questions": [
+          "ချိန်းထားတဲ့ အစီအစဉ် ရုတ်တရက် ပြောင်းသွားရင် သင့်ကို အရင်မေးတာနဲ့ အစီအစဉ်သစ် တစ်ခု အကြံပြုတာ ဘယ်လိုပုံစံကို ပိုနှစ်သက်သလဲ။",
+          "ပထမဆုံးတွေ့တဲ့အခါ ဘယ်လိုမျက်နှာအမူအရာ ဒါမှမဟုတ် အပြုအမူက သင့်ကို ဆွဲဆောင်သလဲ။",
+          "အသက်ကွာတဲ့အခါ နှစ်ယောက်ရဲ့ နေထိုင်ပုံ လိုက်ဖက်မဖက် ဘယ်လိုသိနိုင်မလဲ။"
+        ]
+      },
+      "resources": {
+        "title": "လက်တွဲဖော်၏ အလုပ်နှင့် ငွေကြေး",
+        "questions": [
+          "ဘယ်လိုအလုပ်ပုံစံက နှစ်ဦးဘဝနဲ့ ကိုက်ညီသလဲ။",
+          "နှစ်စဉ်ဝင်ငွေအကြောင်း ဘယ်လို စမေးမလဲ။",
+          "အိမ်ခြံမြေ၊ ရင်းနှီးမြှုပ်နှံမှုနဲ့ လုပ်ငန်းအကြောင်း ဘယ်လိုပြောမလဲ။"
+        ]
+      },
+      "timing": {
+        "title": "အိမ်ထောင်ရေးနှင့် အရေးပါသောကာလများ",
+        "questions": [
+          "လက်ထပ်မယ့် နှစ်နဲ့လကို ဆွေးနွေးဖို့ အဆင်သင့်ဖြစ်ပြီလား။",
+          "ပြန်ဆုံမယ်ဆိုရင် ဘာတွေ ပြောင်းလဲဖို့လိုသလဲ။",
+          "လက်ရှိဂြိုဟ်အနေအထားက ဘယ်အကြောင်း ဆွေးနွေးဖို့ သတိပေးသလဲ။"
+        ]
+      },
+      "action": {
+        "title": "နောက်ဆုံး အကြံပြုချက်",
+        "questions": [
+          "ဘယ်အခြေအနေမှာ အငြင်းပွားမှု ပိုပြင်းထန်သလဲ။",
+          "ဘယ်လိုတုံ့ပြန်မှုကို ခဏဆိုင်းထားသင့်သလဲ။",
+          "လက်မထပ်မီနဲ့ လက်ထပ်ပြီးနောက် ဘာကို ပြောထားသင့်သလဲ။"
+        ]
+      }
+    }
+  },
+  "km": {
+    "previousEdition": "នេះជាប្រធានបទទាំងប្រាំនៃរបាយការណ៍ថ្មី។ របាយការណ៍ដែលបានបង្កើតរួចរក្សាជំពូកដើម។",
+    "reportTitle": "ហោរាសាស្ត្រលោកខាងលិច · ស្នេហានិងភាពស្និទ្ធស្នាល",
+    "heading": "ថាមពលក្នុងផែនទីកំណើតរបស់អ្នកបានភ្ញាក់ឡើង",
+    "intro": "អ្វីដែលអ្នកនឹងបានអានក្នុងរបាយការណ៍ពេញ",
+    "cta": "បន្ថែម LINE ដើម្បីមើលរបាយការណ៍ពេញ",
+    "sections": {
+      "personality": {
+        "title": "ការទាក់ទាញចិត្ត និងអារម្មណ៍កក់ក្ដៅក្នុងផែនទីកំណើតរបស់អ្នក",
+        "questions": [
+          "រវាងការប្រាប់ត្រង់ៗថាគេចូលចិត្តអ្នក និងការដែលគេចងចាំទម្លាប់តូចៗរបស់អ្នក តើមួយណាធ្វើឱ្យអ្នករំភើបចិត្តជាង?",
+          "ពេលអ្នកប្រាប់រឿងសំខាន់ តើការឆ្លើយតបបែបណាធ្វើឱ្យអ្នកស្ងប់ចិត្ត?",
+          "ពេលអារម្មណ៍រំភើបដំបូងស្ងប់ទៅ តើទង្វើតូចៗណាខ្លះនៅតែធ្វើឱ្យអ្នកមានអារម្មណ៍ថាគេឱ្យតម្លៃអ្នក?"
+        ]
+      },
+      "tension": {
+        "title": "មនុស្សបែបណាដែលស៊ីចង្វាក់ជាមួយអ្នក",
+        "questions": [
+          "បើត្រូវប្ដូរគម្រោងណាត់ជួបភ្លាមៗ តើអ្នកចូលចិត្តឱ្យគេសួរយោបល់អ្នកជាមុន ឬស្នើគម្រោងថ្មីតែម្ដង?",
+          "ពេលជួបគ្នាដំបូង តើទឹកមុខ ឬកាយវិការបែបណាដែលទាក់ទាញអ្នក?",
+          "បើអ្នកទាំងពីរមានអាយុខុសគ្នា តើធ្វើដូចម្ដេចទើបដឹងថាចង្វាក់ជីវិតស៊ីគ្នា?"
+        ]
+      },
+      "resources": {
+        "title": "ការងារនិងហិរញ្ញវត្ថុរបស់ដៃគូ",
+        "questions": [
+          "តើរបៀបធ្វើការណាសមនឹងជីវិតរួម?",
+          "តើគួរសួរអំពីកម្រិតចំណូលប្រចាំឆ្នាំដូចម្តេច?",
+          "តើត្រូវនិយាយអំពីអចលនទ្រព្យ ការវិនិយោគ និងអាជីវកម្មដូចម្តេច?"
+        ]
+      },
+      "timing": {
+        "title": "អាពាហ៍ពិពាហ៍និងពេលវេលាសំខាន់",
+        "questions": [
+          "តើពេលណាអ្នកត្រៀមពិភាក្សាអំពីខែនិងឆ្នាំរៀបការ?",
+          "បើទាក់ទងគ្នាវិញ តើអ្វីគួរផ្លាស់ប្តូរ?",
+          "តើចលនាភពបច្ចុប្បន្នជំរុញឱ្យអ្នកពិភាក្សាអំពីអ្វី?"
+        ]
+      },
+      "action": {
+        "title": "ពាក្យផ្តាំចុងក្រោយ",
+        "questions": [
+          "តើបរិយាកាសណាងាយធ្វើឱ្យជម្លោះធ្ងន់ឡើង?",
+          "តើប្រតិកម្មណាដែលគួរផ្អាកបន្តិច?",
+          "តើគួរនិយាយរឿងអ្វីមុននិងក្រោយរៀបការ?"
+        ]
+      }
+    }
+  },
+  "lo": {
+    "previousEdition": "ນີ້ແມ່ນຫ້າຫົວຂໍ້ຂອງສະບັບໃໝ່. ລາຍງານທີ່ສ້າງແລ້ວຍັງໃຊ້ບົດເດີມ.",
+    "reportTitle": "ໂຫລາສາດຕາເວັນຕົກ · ຄວາມຮັກແລະຄວາມໃກ້ຊິດ",
+    "heading": "ພະລັງຂອງດວງເກີດຂອງທ່ານໄດ້ຕື່ນຂຶ້ນແລ້ວ",
+    "intro": "ເນື້ອໃນທີ່ຈະໄດ້ອ່ານໃນລາຍງານສະບັບເຕັມ",
+    "cta": "ເພີ່ມ LINE ເພື່ອເບິ່ງລາຍງານສະບັບເຕັມ",
+    "sections": {
+      "personality": {
+        "title": "ຄວາມຫວັ່ນໄຫວ ແລະ ຄວາມອຸ່ນໃຈໃນດວງເກີດຂອງທ່ານ",
+        "questions": [
+          "ລະຫວ່າງການບອກກົງໆວ່າມັກທ່ານ ກັບການຈື່ນິໄສນ້ອຍໆຂອງທ່ານໄດ້ ແບບໃດເຮັດໃຫ້ທ່ານຫວັ່ນໄຫວກວ່າ?",
+          "ເວລາທ່ານເລົ່າເລື່ອງສຳຄັນ ຄຳຕອບແບບໃດເຮັດໃຫ້ທ່ານອຸ່ນໃຈ?",
+          "ເມື່ອຄວາມຕື່ນເຕັ້ນໃນຕອນແຮກຈາງລົງ ສິ່ງເລັກໆໃດແດ່ທີ່ຍັງເຮັດໃຫ້ທ່ານຮູ້ສຶກວ່າເຂົາເຫັນຄຸນຄ່າຂອງທ່ານ?"
+        ]
+      },
+      "tension": {
+        "title": "ຄົນແບບໃດທີ່ເຂົ້າກັບທ່ານ",
+        "questions": [
+          "ຖ້າແຜນນັດພົບປ່ຽນກະທັນຫັນ ທ່ານມັກໃຫ້ອີກຝ່າຍຖາມຄວາມເຫັນທ່ານກ່ອນ ຫຼືສະເໜີແຜນໃໝ່ເລີຍ?",
+          "ເວລາພົບກັນຄັ້ງທຳອິດ ສີໜ້າ ຫຼື ທ່າທາງແບບໃດທີ່ດຶງດູດທ່ານ?",
+          "ຖ້າອາຍຸຕ່າງກັນ ທ່ານຈະຮູ້ໄດ້ແນວໃດວ່າຈັງຫວະຊີວິດຂອງທັງສອງເຂົ້າກັນໄດ້?"
+        ]
+      },
+      "resources": {
+        "title": "ອາຊີບແລະການເງິນຂອງຄູ່",
+        "questions": [
+          "ຮູບແບບວຽກໃດເໝາະກັບຊີວິດຄູ່?",
+          "ຈະເລີ່ມຖາມຊ່ວງລາຍຮັບຕໍ່ປີແນວໃດ?",
+          "ຈະລົມກັນເລື່ອງເຮືອນ ການລົງທຶນ ແລະທຸລະກິດແນວໃດ?"
+        ]
+      },
+      "timing": {
+        "title": "ຊີວິດແຕ່ງງານແລະຈັງຫວະສຳຄັນ",
+        "questions": [
+          "ທ່ານພ້ອມລົມເລື່ອງເດືອນແລະປີແຕ່ງງານເມື່ອໃດ?",
+          "ຖ້າກັບມາຫາກັນ ມີຫຍັງຄວນປ່ຽນ?",
+          "ດາວຈອນໃນໄລຍະນີ້ຊວນໃຫ້ລົມເລື່ອງໃດ?"
+        ]
+      },
+      "action": {
+        "title": "ຄຳຝາກສຸດທ້າຍ",
+        "questions": [
+          "ສະພາບແບບໃດເຮັດໃຫ້ຂັດແຍ້ງຮຸນແຮງຂຶ້ນ?",
+          "ຄວນຢຸດຄິດກ່ອນຕອບໂຕ້ແບບໃດ?",
+          "ຄວນລົມເລື່ອງໃດກ່ອນແລະຫຼັງແຕ່ງງານ?"
+        ]
+      }
+    }
+  }
+}

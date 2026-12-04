@@ -68,7 +68,7 @@ repeat a sentence across layers. Use a distinct scene in each layer, such as wha
 Before returning, rewrite anything that would fit almost anyone if you swapped the chart. Return only the requested JSON."""
 
 
-def contract(chart, language, focus):
+def contract(chart, language, focus, *, by_orb=False):
     col = LANGUAGE_COLUMNS[language]
     view = RoxyAstrology.chart_view(chart, language)
     evidence = {}
@@ -88,11 +88,12 @@ def contract(chart, language, focus):
         if transit:
             sky_label, natal_label = TRANSIT_LABELS[language]
             first, second = f"{chart['reference_date']} · {sky_label} {first}", f"{natal_label} {second}"
-        label = f"{first} × {second} · {ASPECTS[kind][col]} {row['orb']:.1f}°"
+        orb = round(row["orb"], 2 if by_orb else 1)
+        label = f"{first} × {second} · {ASPECTS[kind][col]} {orb}°"
         evidence[key] = {**row, "kind": "transit_to_natal" if transit else "natal_aspect", "label": label}
         return key
 
-    ranked = sorted(chart["raw"]["aspects"], key=lambda a: (a["type"] not in ("SQUARE", "OPPOSITION"), a["orb"]))
+    ranked = sorted(chart["raw"]["aspects"], key=lambda a: (not by_orb and a["type"] not in ("SQUARE", "OPPOSITION"), a["orb"]))
     tension = [add_aspect(a) for a in ranked[:3]]
     current = [add_aspect(a, transit=True) for a in chart["transits"]["contacts"]]
     contacts = current.copy()
