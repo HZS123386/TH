@@ -16,6 +16,8 @@
   }
 
   const pending = new Map();
+  const visitTotalListeners = new Set();
+  let visitTotal = window.TarotCore.initialVisitTotal;
   let page, overlay, current, startedAt, checkpointTimer, sendTimer;
   let visitRecorded = false;
   let sending = false;
@@ -148,7 +150,9 @@
     if ((!leaving && sending) || !pending.size) return;
     clearTimeout(sendTimer);
     sendTimer = null;
-    const observations = [...pending.values()].slice(0, 40);
+    const queued = [...pending.values()];
+    const visit = queued.find(entry => entry.event === 'visit');
+    const observations = visit ? [visit] : queued.slice(0, 40);
     if (!leaving) sending = true;
     let retry = false;
     try {
@@ -162,6 +166,11 @@
       if (!retry) {
         for (const item of observations) {
           if (pending.get(item.id) === item) pending.delete(item.id);
+        }
+        const total = Number(response.headers.get('X-Tarot-Visit-Total'));
+        if (visit && response.ok && Number.isSafeInteger(total) && total > visitTotal) {
+          visitTotal = total;
+          for (const listener of visitTotalListeners) listener(total);
         }
       }
     } catch {
@@ -182,16 +191,19 @@
     if (stop) clearInterval(checkpointTimer);
   }
 
+  function recordVisit() {
+    if (visitRecorded) return;
+    visitRecorded = true;
+    queue({ id: id(), event: 'visit' });
+  }
+
   function syncView() {
     const next = overlay || page;
     const visible = !suspended && document.visibilityState === 'visible';
     if (next !== current || !visible) checkpoint(true);
     current = next;
     if (!current || !visible || startedAt != null) return;
-    if (!visitRecorded) {
-      visitRecorded = true;
-      queue({ id: id(), event: 'visit' });
-    }
+    recordVisit();
     if (!current.id) {
       current.id = id();
       queue({ id: current.id, event: current.name, visible_ms: 0 });
@@ -231,6 +243,12 @@
   });
 
   window.TarotAnalytics = {
+    recordVisit,
+    onVisitTotal(listener) {
+      visitTotalListeners.add(listener);
+      listener(visitTotal);
+      return () => { visitTotalListeners.delete(listener); };
+    },
     trackReveal() { retryReveal(true); },
     page(name, context) {
       if (page?.name === name && page.context === context) return;

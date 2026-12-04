@@ -51,6 +51,7 @@ declare global {
     TarotCore:{
       shuffle:()=>CardPick[];
       deckFanRows:()=>{index:number;angle:number;drop:number}[][];
+      initialVisitTotal:number;
       clarifyQuestion:(question:string)=>Clarification|null;
       makeReport:(topic:string,question:string,cards:CardPick[],spreadId?:string)=>Report;
       validReport:(report:unknown)=>boolean;
@@ -70,7 +71,11 @@ declare global {
       requestPayment():Promise<PaymentOptions>;
       requestPayment(path:string,body:PaymentKey & {method?:PaymentMethod},timeout?:number):Promise<Payment>;
     };
-    TarotAnalytics?:{action?:(event:string)=>void};
+    TarotAnalytics?:{
+      action?:(event:string)=>void;
+      recordVisit:()=>void;
+      onVisitTotal:(listener:(total:number)=>void)=>()=>void;
+    };
     TarotPixel?:{id:string; retryPageView?:()=>Promise<boolean>};
     fbq?:((...args:unknown[])=>void)&{callMethod?:(...args:unknown[])=>void;queue?:unknown[][];push?:unknown;loaded?:boolean;version?:string;disablePushState?:boolean};
     _fbq?:Window['fbq'];
@@ -78,6 +83,7 @@ declare global {
 }
 
 const STORAGE_KEY = 'fate-mira-react-v2';
+const PAYMENT_HANDOFF_KEY = 'fate-mira-payment-handoff';
 const MAX_RECENT_REPORTS = 12;
 const PIXEL_ID = '4517930138423951';
 const keepReports = (reports:Report[]) => reports.filter((report,index)=>index<MAX_RECENT_REPORTS||report.checkoutStarted);
@@ -242,7 +248,15 @@ function Header({language,consulting,setLanguage,onArchive}:{language:Language;c
   </header>;
 }
 
-function Home({language,onStart,onPrivacy}:{language:Language;onStart:(question:string,topic:string,original?:string)=>void;onPrivacy:()=>void}) {
+function DrawPresence({language,visitTotal}:{language:Language;visitTotal:number}) {
+  const [prefix,suffix]=language==='th'
+    ?['มี ',' คนเปิดไพ่แล้ว เพื่อมองสถานการณ์ตอนนี้ให้ชัดขึ้น']
+    :['已有 ',' 人完成抽卡，看清当下困局'];
+  return <p className="draw-presence">{prefix}<span data-tarot-visit-total="">{visitTotal}</span>{suffix}</p>;
+}
+
+function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTotal:number;
+  onStart:(question:string,topic:string,original?:string)=>void;onPrivacy:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const prompts=window.TAROT_CONTENT.studioPrompts;
   const [question,setQuestion]=useState('');
@@ -273,6 +287,7 @@ function Home({language,onStart,onPrivacy}:{language:Language;onStart:(question:
         </button>
         <div className="studio-intro"><h1>{t('HI～我是咨询师月光米拉','เรื่องรักในใจ')}<br/><em>{t('你的疑惑，在这里会有答案','ค่อย ๆ เล่าให้ฟัง')}</em></h1></div>
       </section>
+      <div className="studio-utility"><DrawPresence language={language} visitTotal={visitTotal}/></div>
       <div className="studio-card">
         <p>{t('今天想聊什么？无论你有什么迷茫、纠结或者焦虑都可以开问我，让塔罗给你力量和指引。','วันนี้อยากคุยเรื่องอะไร? ถามมิราได้เลย ให้ไพ่ช่วยเติมกำลังใจและชี้แนวทางให้คุณ')}</p>
         <div className="studio-guide-footer"><a className="small-info" href="#guide"><Icon name="help"/>{t('塔罗小知识','รู้จักไพ่')}<span aria-hidden="true">›</span></a></div>
@@ -427,7 +442,7 @@ function SpreadAnalysis({language,draft,onConfirm}:{language:Language;draft:Draw
   </main>;
 }
 
-function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
+function Draw({language,draft,visitTotal,reflecting,onComplete,onReveal,onReflect}:{language:Language;draft:DrawDraft;visitTotal:number;reflecting:boolean;
   onComplete:(cards:CardPick[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
   onReflect:(question:string,cards:CardPick[],original?:string)=>Promise<void>}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
@@ -529,6 +544,7 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
         <h1>{t(`选 ${spread.count} 张牌`,`เลือกไพ่ ${spread.count} ใบ`)}</h1>
         <button type="button" className="draw-details-button" aria-haspopup="dialog" onClick={()=>drawDetails.current?.showModal()}>{t('说明','รายละเอียด')}</button>
       </header>
+      <DrawPresence language={language} visitTotal={visitTotal}/>
       <div className="draw-stage">
         <div className="selected-slots" data-count={spread.count} data-labels="below" data-spread-layout={spread.layout||'row'}
           aria-label={t('牌位','ตำแหน่งไพ่')} aria-live="polite">
@@ -603,15 +619,18 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   const [options,setOptions]=useState<PaymentOptions|false|null>(null);
   const [method,setMethod]=useState<PaymentMethod>(line.defaultPaymentMethod);
   const [payment,setPayment]=useState<Payment|null>(null);
-  const [activity,setActivity]=useState<'opening'|'working'|null>(null);
+  const [activity,setActivity]=useState<'opening'|'checking'|'working'|null>(null);
   const busy=activity!==null;
   const opening=activity==='opening';
+  const checking=activity==='checking';
   const [error,setError]=useState(false);
-  const [confirming,setConfirming]=useState(false);
-  const [checkoutOpen,setCheckoutOpen]=useState(false);
+  const [checkoutStep,setCheckoutStep]=useState<'methods'|'confirm'|null>(null);
   const checkoutDialog=useRef<HTMLDialogElement>(null);
+  const confirmationHeading=useRef<HTMLHeadingElement>(null);
   const purchaseButton=useRef<HTMLButtonElement>(null);
   const operation=useRef(false);
+  const paymentAction=useRef(0);
+  const launchedWallet=useRef(false);
   const mounted=useRef(true);
   const key=report.checkoutStarted?report.checkoutReceipt?.key:undefined;
   const paid=payment?.state==='paid'?payment.reading:undefined;
@@ -642,27 +661,67 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   },[report.cards,report.id,report.question,report.spreadId,report.topic,report.background,report.drawReference,language,previewRetry,paid]);
 
   useEffect(()=>{
-    if(!key||operation.current)return;
+    if(!key)return;
+    const receipt={request_key:key,report_id:report.id};
     let current=true;
-    const returned=new URLSearchParams(location.search).get('payment_return')==='1';
-    void line.requestPayment('/status',{request_key:key,report_id:report.id})
-      .then(value=>{
-        if(current){
-          setPayment(previous=>previous?.state==='paid'?previous:value);
-          if(returned&&value.state==='pending'){
-            setCheckoutOpen(true);
-            setConfirming(true);
+    let restoring=false;
+    async function restoreStatus(initial=false) {
+      if(restoring||operation.current)return;
+      const url=new URL(location.href);
+      const returnedByUrl=url.searchParams.get('payment_return')==='1'&&url.searchParams.get('id')===report.id;
+      let returnedByHandoff=launchedWallet.current;
+      try { returnedByHandoff ||= sessionStorage.getItem(PAYMENT_HANDOFF_KEY)===report.id } catch {}
+      const returned=returnedByUrl||returnedByHandoff;
+      if(!initial&&!returned)return;
+      restoring=true;
+      const action=paymentAction.current;
+      try {
+        const value=await line.requestPayment('/status',receipt);
+        if(!current||action!==paymentAction.current)return;
+        setPayment(previous=>previous?.state==='paid'?previous:value);
+        if(returned&&value.state==='pending')setCheckoutStep('confirm');
+      } catch {
+        if(!current||action!==paymentAction.current)return;
+        setError(true);
+        if(returned)setCheckoutStep('confirm');
+      } finally {
+        restoring=false;
+        if(current&&returned&&action===paymentAction.current){
+          launchedWallet.current=false;
+          try {
+            if(sessionStorage.getItem(PAYMENT_HANDOFF_KEY)===report.id)sessionStorage.removeItem(PAYMENT_HANDOFF_KEY);
+          } catch {}
+          if(returnedByUrl){
+            const currentUrl=new URL(location.href);
+            const reportHash=`#report/${encodeURIComponent(report.id)}`;
+            if(!currentUrl.hash||currentUrl.hash===reportHash){
+              currentUrl.searchParams.delete('payment_return');
+              currentUrl.searchParams.delete('id');
+              currentUrl.hash=reportHash;
+              history.replaceState(null,'',currentUrl);
+            }
           }
         }
-      })
-      .catch(()=>{if(current)setError(true)});
-    return()=>{current=false};
+      }
+    }
+    // Wallet apps and browser Back can both restore the report without mounting it again.
+    const onPageShow=(event:PageTransitionEvent)=>{if(event.persisted)void restoreStatus()};
+    const onVisible=()=>{if(!document.hidden)void restoreStatus()};
+    void restoreStatus(true);
+    window.addEventListener('pageshow',onPageShow);
+    document.addEventListener('visibilitychange',onVisible);
+    return()=>{
+      current=false;
+      window.removeEventListener('pageshow',onPageShow);
+      document.removeEventListener('visibilitychange',onVisible);
+    };
   },[key,line,report.id]);
 
   useEffect(()=>{
     const dialog=checkoutDialog.current;
-    if(checkoutOpen&&dialog&&!dialog.open)dialog.showModal();
-  },[checkoutOpen]);
+    if(checkoutStep&&dialog&&!dialog.open)dialog.showModal();
+    if(checkoutStep==='confirm'&&!checking)confirmationHeading.current?.focus();
+  },[checkoutStep,checking]);
 
   useEffect(()=>{
     if(!key||payment?.state!=='paid_generating')return;
@@ -688,7 +747,8 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
   async function checkout(action:'create'|'verify'|'retry'|'status') {
     if(operation.current)return;
     operation.current=true;
-    setActivity(action==='create'?'opening':'working');
+    paymentAction.current++;
+    setActivity(action==='create'?'opening':action==='verify'?'checking':'working');
     setError(false);
     try{
       if(action==='create'){
@@ -706,13 +766,17 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
         if(result.redirect_url){
           const redirect=new URL(result.redirect_url);
           if(redirect.protocol!=='https:')throw new Error('Invalid checkout URL');
+          launchedWallet.current=true;
+          try { sessionStorage.setItem(PAYMENT_HANDOFF_KEY,report.id) } catch {}
           location.assign(redirect.href);
-        }
+        }else if(result.state==='pending')setCheckoutStep('confirm');
       }else{
-        setConfirming(false);
         const path=action==='retry'?'/status?retry_report=true':action==='verify'?'/status?check=true':'/status';
         const result=await line.requestPayment(path,line.paymentReportKey(report));
-        if(mounted.current)setPayment(result);
+        if(mounted.current){
+          setPayment(result);
+          if(action==='verify')setCheckoutStep('methods');
+        }
       }
     }catch{
       if(mounted.current)setError(true);
@@ -772,17 +836,10 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
     {key&&!paid&&payment?.state!=='none'&&<button type="button" className="text-button" disabled={busy} onClick={()=>{
       if(payment?.state==='paid_report_failed')void checkout('retry');
       else if(payment?.state==='paid_generating')void checkout('status');
-      else setConfirming(true);
+      else setCheckoutStep('confirm');
     }}>
       {payment?.state==='paid_report_failed'?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('查询付款结果','ตรวจสอบการชำระเงิน')}
     </button>}
-    {confirming&&showCheckout&&<div className="react-payment-confirm" role="group" aria-label={t('确认付款','ยืนยันการชำระเงิน')}>
-      <p>{t('你已完成付款了吗？','คุณชำระเงินเรียบร้อยแล้วหรือยัง?')}</p>
-      <button type="button" className="primary" disabled={busy} onClick={()=>void checkout('verify')}>
-        {t('我已付款，查询结果','ชำระเงินแล้ว ตรวจสอบสถานะ')}
-      </button>
-      <button type="button" className="text-button" onClick={()=>checkoutDialog.current?.close()}>{t('暂未付款','ยังไม่ได้ชำระเงิน')}</button>
-    </div>}
     {showCheckout&&options&&!options.enabled&&!options.reason&&!key&&<button type="button" className="primary full" disabled={busy} onClick={openLine}>
       {t('生成领取码并打开 LINE','สร้างรหัสรับคำอ่านและเปิด LINE')}
     </button>}
@@ -790,7 +847,7 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
     {showCheckout&&options&&!options.enabled&&<p role="status">{t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน')}</p>}
     {(options===false||error)&&!paid&&<p role="status">{t('暂时无法获取最新状态，请重试或联系 LINE 客服。','ตรวจสอบสถานะไม่ได้ในขณะนี้ ลองใหม่หรือติดต่อทีมงานทาง LINE')}</p>}
     {busy&&showCheckout&&<p role="status">{t('正在处理，请稍候…','กำลังดำเนินการ โปรดรอสักครู่…')}</p>}
-    {payment?.state==='pending'&&<p role="status">{t('正在等待服务端确认到账。','กำลังรอการยืนยันการชำระเงินจากระบบ')}</p>}
+    {payment?.state==='pending'&&<p role="status">{t('还未确认到账。已付款的话，可以查询付款结果。','ยังไม่พบยอดชำระ หากชำระแล้ว ให้ตรวจสอบสถานะอีกครั้ง')}</p>}
     {payment?.state==='paid_report_failed'&&<p role="status">{t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่')}</p>}
     {claimCode&&<p><strong>{claimCode}</strong></p>}
     {payment?.order_reference&&<p>{t('订单号','เลขที่คำสั่งซื้อ')} <strong>{payment.order_reference}</strong></p>}
@@ -873,23 +930,31 @@ function ReportView({language,report,onSave}:{language:Language;report:Report;on
     {showCheckout?createPortal(<>
       <div className="report-purchase-bar">
         <button ref={purchaseButton} type="button" className="primary full" aria-haspopup="dialog" aria-controls="tarot-payment-dialog"
-          onClick={()=>setCheckoutOpen(true)}>{t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</button>
+          onClick={()=>setCheckoutStep('methods')}>{t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</button>
       </div>
       <dialog ref={checkoutDialog} id="tarot-payment-dialog" className="tarot-payment-dialog" aria-labelledby="tarot-delivery-title"
         onClose={()=>{
-          setCheckoutOpen(false);
-          setConfirming(false);
+          setCheckoutStep(null);
           purchaseButton.current?.focus();
         }}
-        onCancel={event=>{if(opening)event.preventDefault()}}
-        onClick={event=>{if(!opening&&event.target===event.currentTarget)event.currentTarget.close()}}>
-        {opening?<div className="line-receipt-panel" role="status">
-          <h2 id="tarot-delivery-title">{t('正在打开付款页面…','กำลังเปิดหน้าชำระเงิน…')}</h2>
+        onCancel={event=>{if(opening||checking)event.preventDefault()}}
+        onClick={event=>{if(!opening&&!checking&&event.target===event.currentTarget)event.currentTarget.close()}}>
+        {opening||checking?<div className="line-receipt-panel" role="status">
+          <h2 id="tarot-delivery-title">{opening?t('正在打开付款页面…','กำลังเปิดหน้าชำระเงิน…')
+            :t('正在确认到账…','กำลังตรวจสอบการชำระเงิน…')}</h2>
           <div className="tarot-payment-wait"><span className="tarot-payment-spinner" aria-hidden="true"/></div>
         </div>:<>
           <button type="button" className="tarot-payment-close" aria-label={t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}
             onClick={()=>checkoutDialog.current?.close()}>×</button>
-          {delivery}
+          {checkoutStep==='confirm'?<section className="line-receipt-panel" aria-labelledby="tarot-delivery-title">
+            <h2 id="tarot-delivery-title" ref={confirmationHeading} tabIndex={-1}>{t('你已完成付款了吗？','คุณชำระเงินเรียบร้อยแล้วหรือยัง?')}</h2>
+            <p>{t('如果你已在钱包中完成付款，可以查询到账结果。','หากชำระเงินในแอปเรียบร้อยแล้ว คุณสามารถตรวจสอบสถานะได้')}</p>
+            {error&&<p role="status">{t('暂时无法查询付款结果，请重试。','ตรวจสอบการชำระเงินไม่ได้ในขณะนี้ โปรดลองอีกครั้ง')}</p>}
+            <button type="button" className="primary full" disabled={busy} onClick={()=>void checkout('verify')}>
+              {t('我已付款，查询结果','ชำระเงินแล้ว ตรวจสอบสถานะ')}
+            </button>
+            <button type="button" className="text-button" onClick={()=>checkoutDialog.current?.close()}>{t('暂未付款','ยังไม่ได้ชำระเงิน')}</button>
+          </section>:delivery}
         </>}
       </dialog>
     </>,document.body):delivery}
@@ -1045,6 +1110,14 @@ function ReadyApp() {
   const [language,setLanguageState]=useState<Language>(requested==='th'||requested==='zh'?requested:stored.language==='th'?'th':'zh');
   const [reports,setReports]=useState<Report[]>(stored.reports);
   const [draft,setDraft]=useState<DrawDraft|null>(stored.draft&&window.TarotCore.spreads[stored.draft.spreadId]?stored.draft:null);
+  const [visitTotal,setVisitTotal]=useState(window.TarotCore.initialVisitTotal);
+  useEffect(()=>{
+    const analytics=window.TarotAnalytics;
+    if(!analytics)return;
+    const stop=analytics.onVisitTotal(setVisitTotal);
+    analytics.recordVisit();
+    return stop;
+  },[]);
   const drawSave=useRef<{signature:string;reference:DrawReference;plan:QuestionPlan}|null>(null);
   const archive=useRef<HTMLDialogElement>(null);
   const privacy=useRef<HTMLDialogElement>(null);
@@ -1160,14 +1233,15 @@ function ReadyApp() {
   const needsAnalysis=draft&&(
     route.view==='spread'||(route.view==='draw'&&Boolean(draft.question)&&!draft.reference)
   );
+  const showHome=route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread'));
+  const showDraw=route.view==='draw'&&Boolean(draft)&&!needsAnalysis;
   return <div className="relative min-h-screen">
     <a className="sr-only skip-link" href="#app">Skip</a>
     <Header language={language} consulting={Boolean(needsAnalysis)} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
-    {(route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread')))&&<Home
-      language={language} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
+    {showHome&&<Home language={language} visitTotal={visitTotal} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
     {needsAnalysis&&<SpreadAnalysis language={language} draft={draft} onConfirm={confirmSpread}/>}
-    {draft&&((route.view==='draw'&&!needsAnalysis)||(route.view==='reflection'&&canReflect))&&<Draw
-      language={language} draft={draft} reflecting={route.view==='reflection'} onComplete={cards=>complete(draft,cards)}
+    {draft&&(showDraw||(route.view==='reflection'&&canReflect))&&<Draw
+      language={language} draft={draft} visitTotal={visitTotal} reflecting={route.view==='reflection'} onComplete={cards=>complete(draft,cards)}
       onReveal={reveal} onReflect={reflect}/>}
     {route.view==='report'&&report&&<ReportView key={report.id} language={language} report={report} onSave={save}/>}
     {route.view==='chat'&&report&&<Chat key={report.id} language={language} report={report} onSave={save}/>}

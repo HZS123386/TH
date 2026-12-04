@@ -235,25 +235,18 @@ function focusConsultation(text) {
 function clarificationMarkup(){if(!pendingClarification)return '';return `<section class="clarification-card" role="group" aria-labelledby="clarification-title" tabindex="-1"><p><span>${t('米拉','มิรา')}</span><strong id="clarification-title">${esc(L(pendingClarification.prompt))}</strong></p><div class="clarification-options">${pendingClarification.options.map((o,i)=>`<button type="button" data-action="clarify-choice" data-value="${i}"><strong>${esc(L(o.label))}</strong>${icon('arrow')}</button>`).join('')}</div><small>${t('选一个方向继续，也可以在输入框补充自己的问题。','เลือกหนึ่งเรื่องเพื่อไปต่อ หรือเขียนคำถามเพิ่มในช่องข้อความ')}</small></section>`}
 function clearClarification(){pendingClarification=null;const root=$('#clarification-root');if(root)root.innerHTML=''}
 function questionPage(){return home()}
-const DRAW_QUEUE_MIN = 5;
-const DRAW_QUEUE_MAX = 40;
-let drawQueueCount = DRAW_QUEUE_MIN + Math.floor(Math.random() * (DRAW_QUEUE_MAX - DRAW_QUEUE_MIN + 1));
+let visitTotal = Core.initialVisitTotal;
 
 function drawPresenceStatus() {
-  const count = `<span data-draw-queue-count>${drawQueueCount}</span>`;
-  return `<p class="draw-presence">${t(`已有${count}人正在排队抽塔罗`, `มี ${count} คนกำลังรอเลือกไพ่ทาโรต์`)}</p>`;
+  const count = `<span data-tarot-visit-total>${visitTotal}</span>`;
+  return `<p class="draw-presence">${t(`已有 ${count} 人完成抽卡，看清当下困局`, `มี ${count} คนเปิดไพ่แล้ว เพื่อมองสถานการณ์ตอนนี้ให้ชัดขึ้น`)}</p>`;
 }
 
-function updateDrawQueueCount() {
-  const counter = $('[data-draw-queue-count]');
-  if (!counter || document.hidden) return;
-
-  // Sample only the other values so the displayed number changes on every update.
-  const nextCount = DRAW_QUEUE_MIN + Math.floor(Math.random() * (DRAW_QUEUE_MAX - DRAW_QUEUE_MIN));
-  const previousCount = drawQueueCount;
-  drawQueueCount = nextCount < previousCount ? nextCount : nextCount + 1;
-  counter.innerHTML = `<span class="draw-queue-roll"><span class="draw-queue-previous" aria-hidden="true">${previousCount}</span>${drawQueueCount}</span>`;
-}
+analytics?.onVisitTotal?.(total=>{
+  visitTotal=total;
+  const counter=$('[data-tarot-visit-total]');
+  if(counter)counter.textContent=String(total);
+});
 
 function drawSlotContent(index, filled) {
   const label = position(index, draft);
@@ -1357,5 +1350,4 @@ if(fullReportTestRequested){
  render();
  void loadCheckoutOptions();
 }
-window.setInterval(updateDrawQueueCount, 5000);
 })();

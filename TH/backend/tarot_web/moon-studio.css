@@ -71,17 +71,9 @@ body[data-view="home"] .studio-utility .draw-presence::before {
   box-shadow: 0 0 6px #c3a2d64a;
   vertical-align: .16em;
 }
-.draw-presence [data-draw-queue-count] {
-  display: inline-block;
-  width: 2.1ch;
-  overflow: hidden;
-  vertical-align: bottom;
-  text-align: center;
+.draw-presence [data-tarot-visit-total] {
   font-variant-numeric: tabular-nums;
 }
-.draw-queue-roll { position: relative; display: block; animation: draw-queue-roll 260ms ease-out; }
-.draw-queue-previous { position: absolute; inset: auto 0 100%; }
-@keyframes draw-queue-roll { from { transform: translateY(100%); } }
 body[data-view="draw"] .compact-draw > .draw-presence { text-align: center; margin-bottom: 4px; }
 body[data-view="home"] .studio-suggestions { margin: 0; }
 body[data-view="home"] .suggestion-list { gap: 10px; }
@@ -274,5 +266,4 @@ body[data-view="chat"] .chat-heading > img { object-fit: cover; object-position:
 @media (prefers-reduced-motion: reduce) {
   body[data-view="home"] .suggestion-row,
   body[data-view="home"] .composer-box { transition: none; }
-  .draw-queue-roll { animation: none; }
 }

@@ -15,6 +15,7 @@ from .storage import Storage
 ACTIVITY_PATH = "/api/tarot/activity"
 META_REVEAL_PATH = "/api/tarot/pixel/reveal"
 VISITOR_HEADER = "X-Tarot-Visitor"
+VISIT_TOTAL_HEADER = "X-Tarot-Visit-Total"
 VISITOR_PATTERN = r"^[a-f0-9]{32}$"
 META_MAX_EVENT_AGE = 7 * 24 * 60 * 60
 
@@ -71,28 +72,43 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
     def record_activity(
         body: TarotActivity,
         request: Request,
+        response: Response,
         visitor: str = Header(alias=VISITOR_HEADER, pattern=VISITOR_PATTERN),
     ):
         tarot_origin(request, require_https=require_https)
 
         visitor_hash = store.hash(visitor)
         device_type = device_from_headers(request.headers, distinguish_tablets=True) or "unknown"
+        entries = sorted(body.observations, key=lambda entry: entry.id)
+        visit_ids = [entry.id for entry in entries if entry.event == "visit"]
         rows = [
             (entry.id, visitor_hash, entry.event,
-             entry.visible_ms if isinstance(entry, PageObservation) else None,
-             device_type if entry.event == "visit" else None)
-            for entry in sorted(body.observations, key=lambda entry: entry.id)
+             entry.visible_ms if isinstance(entry, PageObservation) else None)
+            for entry in entries if entry.event != "visit"
         ]
         with store.connect() as db, db.cursor() as cursor:
             # Keep one row per observation even when the browser retries or sends older checkpoints late.
             cursor.executemany("""
-                INSERT INTO tarot_activity (id, visitor_hash, event, visible_ms, device_type)
-                VALUES (%s, %s, %s, %s, %s)
+                INSERT INTO tarot_activity (id, visitor_hash, event, visible_ms)
+                VALUES (%s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE SET visible_ms=EXCLUDED.visible_ms
                 WHERE tarot_activity.visitor_hash=EXCLUDED.visitor_hash
                   AND tarot_activity.event=EXCLUDED.event
                   AND EXCLUDED.visible_ms>tarot_activity.visible_ms
             """, rows)
+            if visit_ids:
+                # Only a newly stored visit can increment the total, even on concurrent retries.
+                result = db.execute("""
+                    WITH new_visits AS (
+                        INSERT INTO tarot_activity (id, visitor_hash, event, device_type)
+                        SELECT id, %s, 'visit', %s FROM unnest(%s::uuid[]) AS visits(id) ORDER BY id
+                        ON CONFLICT (id) DO NOTHING RETURNING id
+                    )
+                    UPDATE tarot_visit_total
+                    SET total = total + (SELECT COUNT(*) FROM new_visits)
+                    WHERE singleton RETURNING total
+                """, (visitor_hash, device_type, visit_ids)).fetchone()
+                response.headers[VISIT_TOTAL_HEADER] = str(result["total"])
 
     @router.post(META_REVEAL_PATH, status_code=204, response_class=Response)
     def record_meta_reveal(body: TarotMetaReveal, request: Request):

@@ -40,5 +40,3 @@ body.report-v12 .tarot-archive:not([open]) { display: none; }
 body.report-v12 .tarot-archive { width: min(calc(100% - 1.5rem), 30rem); color: #f6e7f2; }
 .tarot-archive::backdrop { background: #0d0913b8; }
 body:has(.tarot-archive[open]) { overflow: hidden; }
-.react-payment-confirm { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1rem; padding: .75rem 0; border-top: 1px solid #e7c99855; }
-.react-payment-confirm p { flex-basis: 100%; margin: 0; }
