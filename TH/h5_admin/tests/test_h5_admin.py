@@ -293,16 +293,18 @@ def test_visible_h5_preview_updates_overview_for_its_linked_visit_once(admin):
     batch(visit_id, 1, "birth_form", "view", form_view)
     assert http.post(f"{path}/{visit_id}/events", headers=headers,
                      json={"event": "submitted", "report_id": report_id}).json()["recorded"] is True
-    batch(visit_id, 2, "preview_report", "report_ready", preview_view, state="hidden", report=report_id)
+    # A queued React event from before the release still uploads without claiming a free preview.
+    batch(visit_id, 2, "report", "report_ready", preview_view)
+    batch(visit_id, 3, "preview_report", "report_ready", preview_view, state="hidden", report=report_id)
     batch(unlinked, 1, "preview_report", "report_ready", str(uuid4()), report=report_id)
     assert http.get("/api/admin/overview?days=7").json()["metrics"]["seen"] == baseline
 
-    batch(visit_id, 3, "preview_report", "report_ready", preview_view, report=report_id)
+    batch(visit_id, 4, "preview_report", "report_ready", preview_view, report=report_id)
     with app.state.store.connect() as db:
         first = db.execute("SELECT seen_at FROM landing_visits WHERE id=%s", (visit_id,)).fetchone()["seen_at"]
     assert first is not None
-    batch(visit_id, 3, "preview_report", "report_ready", preview_view, report=report_id)
     batch(visit_id, 4, "preview_report", "report_ready", preview_view, report=report_id)
+    batch(visit_id, 5, "preview_report", "report_ready", preview_view, report=report_id)
     with app.state.store.connect() as db:
         seen = db.execute("SELECT seen_at FROM landing_visits WHERE id=%s", (visit_id,)).fetchone()["seen_at"]
     assert seen == first

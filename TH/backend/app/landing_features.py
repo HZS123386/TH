@@ -43,7 +43,7 @@ def device_from_headers(headers, *, distinguish_tablets=False):
 
 class VisitActivity(Input):
     page: Literal["welcome", "birth_form", "consent", "history", "privacy", "support", "unobserved",
-                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "payment"]
+                  "generating_preview", "generating_full", "report_loading", "report", "preview_report", "full_report", "payment"]
     action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
