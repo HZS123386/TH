@@ -1,4 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
+import type {ReactNode} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
@@ -27,7 +28,7 @@ function LineLink({reportId, buttonId, label, className}:{reportId:string; butto
     onClick={() => trackContact(reportId,'click_line',buttonId)}>{label}</a>;
 }
 
-function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean}) {
+function RelationshipGuide({report,canClaim,unlockButton}:{report:LifeReport;canClaim:boolean;unlockButton?:ReactNode}) {
   const copy = relationshipGuide[report.input.profile.language];
   // Fixed preview copy is independent of the saved full-report chapter catalog.
   const fixedChapters = 'previewHooks' in copy ? copy.previewHooks : null;
@@ -44,8 +45,8 @@ function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean
       <article key={chapter.title} className="relationship-guide-chapter">
         <h3 className="flex items-center justify-center gap-2">{chapter.title}</h3>
         <ul className="list-disc text-start">{chapter.questions.map(question => <li key={question}>{question}</li>)}</ul>
-        {canClaim && <LineLink reportId={report.id} buttonId={reportButtons.hooks[index].id} label={copy.cta}
-          className="relationship-guide-link inline-flex items-center justify-center"/>}
+        {unlockButton ?? (canClaim && <LineLink reportId={report.id} buttonId={reportButtons.hooks[index].id} label={copy.cta}
+          className="relationship-guide-link inline-flex items-center justify-center"/>)}
       </article>
     )}
   </section>;
@@ -113,15 +114,18 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
   const relationship = !!report.personal?.relationship && !report.input.relationship;
   const canClaim = report.line_delivery !== 'payment_required';
   const showPayment = !report.line_delivery || !canClaim;
-  return <>
+  const renderContent = (paymentEntry?:ReactNode, unlockButton?:ReactNode) => <>
     <section className="report-card report-contact-card">
-      {showPayment && <ReportPayment key={report.id} report={report} onReport={onReport}/>}
+      {paymentEntry}
       {canClaim && <LineContact marriage={marriage} report={report}/>}
     </section>
-    {marriage && <RelationshipGuide report={report} canClaim={canClaim}/>}
+    {marriage && <RelationshipGuide report={report} canClaim={canClaim} unlockButton={unlockButton}/>}
     {!marriage && <section className="report-card report-about">
       <h2>{(relationship ? copy.checkout.relationshipAboutTitle : copy.checkout.aboutTitle).join('\n')}</h2>
       <p>{relationship ? copy.checkout.relationshipAbout : copy.checkout.about}</p>
     </section>}
   </>;
+  return showPayment
+    ? <ReportPayment key={report.id} report={report} onReport={onReport}>{renderContent}</ReportPayment>
+    : renderContent();
 }

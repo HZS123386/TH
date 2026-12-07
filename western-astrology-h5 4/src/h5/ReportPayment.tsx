@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
+import type {ReactNode} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {lifeLabels} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
@@ -112,7 +113,13 @@ function clearPending() {
   try { sessionStorage.removeItem(pendingKey); } catch { /* Embedded browsers may disable Web Storage. */ }
 }
 
-export function ReportPayment({report,onReport}:{report:LifeReport;onReport:(report:LifeReport)=>void}) {
+type ReportPaymentProps = {
+  report:LifeReport;
+  onReport:(report:LifeReport)=>void;
+  children:(paymentEntry:ReactNode, unlockButton?:ReactNode)=>ReactNode;
+};
+
+export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const checkoutOrigin=report.checkout_origin;
   const unsupportedOrigin=checkoutOrigin&&location.origin!==checkoutOrigin;
   const enabled=canPay(report)&&!unsupportedOrigin;
@@ -132,6 +139,8 @@ export function ReportPayment({report,onReport}:{report:LifeReport;onReport:(rep
   const requestController=useRef(new AbortController());
   const checking=useRef(false);
   const returning=useRef(false);
+  const dialog=useRef<HTMLElement>(null);
+  const trigger=useRef<HTMLButtonElement>(null);
   const base=`/api/life-reports/${encodeURIComponent(report.id)}`;
   const track=(action:string)=>{try{const visit=JSON.parse(window.fateH5?.visitContext?.()||'{}');const owner=window.fateH5?.ownerKey?.();if(visit?.id&&owner)window.fateH5?.trackActivity?.(JSON.stringify({...visit,activity:{page:'payment',action}}),owner,'/api/landing/visits')}catch{}};
   const message=(reason:unknown)=>{const code=(reason as PaymentError)?.code||'network';const aliases:Record<string,string>={life_order_configuration_required:'configurationRequired',life_order_access_denied:'accessDenied',life_order_rejected:'orderRejected',life_order_channel_invalid:'channelInvalid',life_order_needs_review:'orderNeedsReview'};return copy[aliases[code]||code]||copy.network;};
@@ -211,21 +220,29 @@ export function ReportPayment({report,onReport}:{report:LifeReport;onReport:(rep
   }
 
   useEffect(()=>()=>requestController.current.abort(),[]);
+  useEffect(()=>{
+    if(!open)return;
+    dialog.current?.focus({preventScroll:true});
+    const opener=trigger.current;
+    return ()=>{if(opener?.isConnected)opener.focus({preventScroll:true});};
+  },[open]);
   useEffect(()=>{if(!enabled)return;const query=new URLSearchParams(location.search);if(query.get('payment_return')==='1'||readPending()===report.id)void prepare(true)},[enabled,report.id]);
   useEffect(()=>{if(!open||phase!=='waiting')return;const timer=window.setInterval(()=>{if(document.visibilityState==='visible')void checkPayment()},5000);return()=>clearInterval(timer)},[open,phase,report.id]);
   useEffect(()=>{if(!open)return;const close=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!['preparing','opening'].includes(phase))setOpen(false)};document.addEventListener('keydown',close);return()=>document.removeEventListener('keydown',close)},[open,phase]);
 
   if(unsupportedOrigin&&(canPay(report)||payForLine)){
     const notice=checkoutOriginNotice[language==='zh'||language==='th'?language:'en'];
-    return <p className="report-payment-entry" role="status">{notice(new URL(checkoutOrigin).host)}</p>;
+    return children(<p className="report-payment-entry" role="status">{notice(new URL(checkoutOrigin).host)}</p>);
   }
-  if(!enabled)return payForLine?<p className="report-payment-error" role="status">{copy.life_payment_unavailable}</p>:null;
-  return <div className="report-payment-entry">
+  if(!enabled)return children(payForLine?<p className="report-payment-error" role="status">{copy.life_payment_unavailable}</p>:null);
+  const unlockButton = <button type="button" className="report-payment-button" aria-haspopup="dialog"
+    onClick={event=>{trigger.current=event.currentTarget;void openCheckout();}}>{copy.pay||labels.unlock}</button>;
+  return children(<div className="report-payment-entry">
     <p>{payForLine?lineCopy.hint:copy.entryHint||labels.once}</p>
     <strong>{report.price.display}</strong>
-    <button type="button" className="report-payment-button" onClick={openCheckout}>{copy.pay||labels.unlock}</button>
+    {unlockButton}
     {open&&<div className="report-payment-backdrop" onPointerDown={event=>{if(event.target===event.currentTarget&&!['preparing','opening'].includes(phase))setOpen(false)}}>
-      <section className="report-payment-dialog" role="dialog" aria-modal="true" aria-labelledby="report-payment-title">
+      <section ref={dialog} className="report-payment-dialog" role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="report-payment-title">
         <h2 id="report-payment-title">{phase==='paid'?copy.success:copy.title}</h2>
         <div className="report-payment-total"><span>{copy.reportProduct}</span><strong>{report.price.display}</strong></div>
         {order?.gatewayOrder&&<p>{copy.gatewayOrder||'Order'} · <b>{order.gatewayOrder}</b></p>}
@@ -260,5 +277,5 @@ export function ReportPayment({report,onReport}:{report:LifeReport;onReport:(rep
         </div>
       </section>
     </div>}
-  </div>;
+  </div>, unlockButton);
 }

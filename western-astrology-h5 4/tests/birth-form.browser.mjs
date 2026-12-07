@@ -789,16 +789,32 @@ test('the React marriage report replaces checkout with its LINE claim only after
     await expect(delivery.locator('.report-payment-entry')).toBeVisible();
     await expect(delivery).toContainText('฿50');
     await expect(page.locator('a[href*="line.me"], .report-claim-number')).toHaveCount(0);
-    await delivery.locator('.report-payment-button').click();
+    const unlock = {name:'支付解锁完整报告',exact:true};
+    const mainButton = delivery.getByRole('button',unlock);
+    const chapters = page.locator('.relationship-guide-chapter');
+    await expect(chapters).toHaveCount(5);
+    await expect(page.getByRole('button',unlock)).toHaveCount(6);
+    await mainButton.click();
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
     await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
     await expect(dialog.getByRole('radio')).toHaveCount(2);
-    assert.equal(calls.some(call=>call.signature.endsWith('/payment')),false);
     await dialog.getByRole('radio',{name:'LINE Pay'}).check();
+    let opener = mainButton;
+    for (const chapter of await chapters.all()) {
+      await dialog.getByRole('button',{name:'返回报告'}).click();
+      await expect(opener).toBeFocused();
+      opener = chapter.getByRole('button',unlock);
+      await opener.click();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+      await expect(dialog.getByRole('radio',{name:'LINE Pay'})).toBeChecked();
+    }
+    assert.equal(calls.some(call=>call.signature==='POST /api/life-reports/'+fixture.id+'/payment'),false);
     await dialog.locator('.report-payment-methods .report-payment-button').click();
     await expect(delivery.locator('.report-payment-entry')).toHaveCount(0);
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
+    await expect(page.getByRole('button',unlock)).toHaveCount(0);
+    await expect(chapters.getByRole('link')).toHaveCount(5);
     assert.equal(paid,true);
     assert.deepEqual(calls.find(call => call.signature.endsWith('/payment/start'))?.body,{method:'FM_ANTOM_LINEPAY'});
     assert.ok(calls.some(call => call.signature.endsWith('/payment/check')));
@@ -834,6 +850,7 @@ test('the old IP shows a payment notice without contacting checkout', async () =
     await page.goto(origin+'/thai-landing/report.html?id='+fixture.id+'&lang=zh&payment_return=1',{waitUntil:'domcontentloaded'});
     const delivery = page.locator('.report-contact-card');
     await expect(delivery.getByRole('status')).toHaveText('当前网址无法付款。请在 ipplay.top 重新生成报告后付款。');
+    await expect(page.getByRole('button',{name:'支付解锁完整报告',exact:true})).toHaveCount(0);
     await expect(delivery.getByRole('button')).toHaveCount(0);
     await expect(page.getByRole('dialog')).toHaveCount(0);
     assert.deepEqual(payments,[]);
