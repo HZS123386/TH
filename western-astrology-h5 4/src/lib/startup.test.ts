@@ -38,7 +38,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   window.localStorage = makeStorage(local);
   window.sessionStorage = makeStorage(storage);
   const rootStyle = { setProperty: vi.fn() };
-  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn(), createElement: vi.fn(() => ({})), head: { append: vi.fn() } };
+  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn(), createElement: vi.fn(() => ({})), head: { append: vi.fn() }, body: { append: vi.fn() } };
   const fetch = options.fetch ?? vi.fn().mockImplementation(async (_url, options) => ({
     ok: true, json: async () => ({ ok: true, accepted_sequences: JSON.parse(options.body).events.map((event: any) => event.sequence) }),
   }));
@@ -89,7 +89,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("deduplicates the reading-button conversion across tabs and posts only the landing path", async () => {
+it("deduplicates the reading-button conversion across tabs and uses the browser Pixel", async () => {
   vi.useRealTimers();
   const owner = "a".repeat(48);
   const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
@@ -143,27 +143,44 @@ it("deduplicates the reading-button conversion across tabs and posts only the la
   const b = openDocument(new Map(), false, options);
   expect(fetch).not.toHaveBeenCalled();
   await Promise.all([a.h5.trackViewReadingClick(), b.h5.trackViewReadingClick()]);
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(fetch).not.toHaveBeenCalled();
   expect(markers).toContain(readingMarker);
-  const [destination, request] = fetch.mock.calls[0];
-  expect(new URL(destination,options.url).pathname).toBe("/api/landing/pixel/add-to-cart");
-  expect(request).toMatchObject({ method:"POST", keepalive:true });
-  expect(request.headers).toMatchObject({"Content-Type":"application/json","X-Report-Key":owner});
-  expect(JSON.parse(request.body)).toMatchObject({source_path:"/thai-landing/"});
+  const queue = [a, b].flatMap(page => Array.from(page.window.fbq?.queue ?? [], (args: IArguments) => Array.from(args)));
+  expect(queue.filter(args => args[0] === "trackSingle")).toEqual([["trackSingle","2150104392567893","AddToCart"]]);
   const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
   await privatePage.h5.trackViewReadingClick();
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(privatePage.window.fbq).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
-it("finishes reading-button tracking when click deduplication stalls", async () => {
-  const page = openDocument(new Map(), false, { indexedDB: { open: () => ({}) } });
-  const complete = vi.fn();
-  const result = page.h5.trackViewReadingClick().then(complete);
-  await vi.advanceTimersByTimeAsync(299);
-  expect(complete).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  await result;
+it("tracks a purchase once with its verified value and a report URL without private parameters", async () => {
+  const url = "https://pay.ipplay.top/thai-landing/report.html?id=private-report-id&lang=zh&payment_return=1";
+  const local = new Map<string, string>();
+  const cookie = { value: "_fbp=fb.1.1700000000000.2345; _fbc=fb.1.1700000000000.adClick; other=private-data" };
+  const page = openDocument(new Map(), false, { url, local, cookie });
+  const purchase = { event_id: "a".repeat(64), amount: 3250, currency: "THB" };
+
+  await page.h5.trackPurchase(purchase);
+  await page.h5.trackPurchase(purchase);
+  const reload = openDocument(new Map(), false, { url, local });
+  await reload.h5.trackPurchase(purchase);
+  expect(reload.document.body.append).not.toHaveBeenCalled();
+  expect(page.document.body.append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ referrerPolicy:"no-referrer" }));
+  const [image] = page.document.body.append.mock.calls[0];
+  const request = new URL(image.src);
+  expect(request.origin + request.pathname).toBe("https://www.facebook.com/tr/");
+  expect(Object.fromEntries(request.searchParams)).toMatchObject({
+    id:"2150104392567893", ev:"Purchase", eid:purchase.event_id,
+    "cd[value]":"32.50", "cd[currency]":"THB", dl:"https://pay.ipplay.top/thai-landing/report.html",
+    fbp:"fb.1.1700000000000.2345", fbc:"fb.1.1700000000000.adClick",
+  });
+  expect(image.src).not.toMatch(/private-report-id|payment_return|private-data/);
+  expect(page.window.fbq).toBeUndefined();
   expect(page.fetch).not.toHaveBeenCalled();
+
+  const privatePage = openDocument(new Map(), false, { url, privateBrowsing: true });
+  await privatePage.h5.trackPurchase(purchase);
+  expect(privatePage.document.body.append).not.toHaveBeenCalled();
 });
 
 it("does not record a visit when tracking is disabled", () => {

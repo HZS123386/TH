@@ -1,4 +1,4 @@
-import {useLayoutEffect,useState} from 'react';
+import {useEffect,useLayoutEffect,useState} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {lifeLabels} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
@@ -46,6 +46,16 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
     window.fateH5?.reportReady?.();
     return () => host?.classList.remove('fate-showing-report');
   },[reportId,onOpen]);
+
+  const purchase = report.pixel_purchase;
+  const checkoutOrigin = report.checkout_origin;
+  useEffect(() => {
+    if (!purchase || report.line_delivery !== 'paid' || checkoutOrigin !== location.origin) return;
+    const trackPurchase = () => { void window.fateH5?.trackPurchase?.(purchase); };
+    trackPurchase();
+    window.addEventListener('online',trackPurchase);
+    return () => window.removeEventListener('online',trackPurchase);
+  },[purchase,report.line_delivery,checkoutOrigin]);
 
   const action = async (name:'pdf'|'html') => {
     if (!report || busy) return;

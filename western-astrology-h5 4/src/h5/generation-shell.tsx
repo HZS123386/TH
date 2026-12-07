@@ -34,6 +34,7 @@ declare global {
       visitContext?:()=>string;
       warmReportExperience?:()=>Promise<unknown>;
       trackViewReadingClick?:()=>Promise<void>;
+      trackPurchase?:(purchase:NonNullable<LifeReport['pixel_purchase']>)=>Promise<void>;
     };
     fateBoot?:{fail?:(reason?:string)=>void;ready?:()=>void};
     fateWarmReactReport?:()=>Promise<unknown>;

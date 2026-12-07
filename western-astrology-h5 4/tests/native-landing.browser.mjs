@@ -57,7 +57,7 @@ after(async () => {
 test('the native landing form creates a report without loading or waiting for Flutter', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
   const pixelId = '2150104392567893';
-  const requests = [], posts = [], conversions = [];
+  const requests = [], posts = [];
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
   try {
@@ -66,16 +66,16 @@ test('the native landing form creates a report without loading or waiting for Fl
     page.on('pageerror',error => errors.push(error.message));
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
+      if (address.href === 'https://connect.facebook.net/en_US/fbevents.js') {
+        return route.fulfill({contentType:'text/javascript',body:`
+          window.pixelCalls = Array.from(window.fbq.queue, args => Array.from(args));
+          window.fbq.callMethod = (...args) => window.pixelCalls.push(args);
+        `});
+      }
       if (address.origin !== new URL(url).origin) return route.abort();
       requests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
-      if (address.pathname === '/api/landing/pixel/add-to-cart') {
-        conversions.push({owner:request.headers()['x-report-key'],event:request.postDataJSON()});
-        if (conversions.length === 1) return route.abort('failed');
-        if (conversions.length === 2) return route.fulfill({status:502,json:{code:'astro_meta_retry'}});
-        return route.fulfill({status:204});
-      }
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});
@@ -103,6 +103,9 @@ test('the native landing form creates a report without loading or waiting for Fl
     assert.equal(requests.some(path => /main\.dart|skwasm|canvaskit/.test(path)),false);
     await page.locator('#birth-submit').click();
     await expect(page.locator('#birth-date-trigger')).toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.pixelCalls?.filter(args => args[0] === 'trackSingle'))).toEqual([
+      ['trackSingle',pixelId,'AddToCart'],
+    ]);
     await page.reload({waitUntil:'domcontentloaded'});
     assert.equal(posts.length,0);
 
@@ -153,6 +156,8 @@ test('the native landing form creates a report without loading or waiting for Fl
     assert.equal(posts[0].body.profile.birth_date,'1990-07-15');
     assert.equal(posts[0].body.profile.birth_time,'07:15');
     assert.equal(posts[0].body.profile.location_id,'geonames:1816670');
+    assert.equal(requests.includes('/api/landing/pixel/add-to-cart'),false);
+    assert.equal(await page.evaluate(() => window.pixelCalls?.some(args => args.includes('AddToCart'))),false);
     await page.goto(url + 'report.html?id=retained-report&lang=zh',{waitUntil:'domcontentloaded'});
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.deepEqual(errors,[]);

@@ -89,6 +89,7 @@ export interface LifeReport {
   checkout_enabled?: boolean;
   checkout_origin?: string;
   line_delivery?: "payment_required" | "paid" | "available";
+  pixel_purchase?: { event_id: string; amount: number; currency: "THB" };
   payment_simulation?: boolean;
   preview_state: LifeState;
   preview_failure_code?: string;

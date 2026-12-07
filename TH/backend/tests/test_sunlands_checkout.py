@@ -528,12 +528,19 @@ def test_paid_astrology_report_is_claimed_and_exported_through_line(sunlands_set
     assert locked["checkout_origin"] == "https://ipplay.top"
     assert locked["price"]["display"] == "฿32" and notice["amount"] == "32.00"
     assert locked["line_delivery"] == "payment_required" and "claim_code" not in locked
+    assert "pixel_purchase" not in locked
     assert http.post(actions, headers=csrf, json={"action": "confirm"}).json()["code"] == "admin_delivery_payment_required"
 
     state["response"] = settled
     assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": True}
     claimable = http.get(path, headers=HEADERS).json()
     assert claimable["line_delivery"] == "paid" and claimable["access"] == "preview"
+    pixel_purchase = claimable["pixel_purchase"]
+    assert set(pixel_purchase) == {"event_id", "amount", "currency"}
+    assert len(pixel_purchase["event_id"]) == 64
+    assert pixel_purchase["amount"] == 3200 and pixel_purchase["currency"] == "THB"
+    assert http.get(path, headers=HEADERS).json()["pixel_purchase"] == pixel_purchase
+    assert http.get(path, headers={"X-Report-Key": "z" * 48}).status_code == 404
     assert "claim_code" not in report
     assert len(claimable["claim_code"]) == 5 and claimable["claim_code"].isdigit()
     listed, = http.get("/api/life-reports", headers=HEADERS).json()["items"]
@@ -549,6 +556,7 @@ def test_paid_astrology_report_is_claimed_and_exported_through_line(sunlands_set
     monkeypatch.setattr(settings, "sunlands_payment_required", False)
     rolled_back = http.get(path, headers=HEADERS).json()
     assert rolled_back["line_delivery"] == "paid" and rolled_back["claim_code"] == claimable["claim_code"]
+    assert "pixel_purchase" not in rolled_back
     assert calls.count(SUNLANDS_CREATE_ORDER) == 1
 
 

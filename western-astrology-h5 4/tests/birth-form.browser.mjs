@@ -763,14 +763,20 @@ test('the React marriage report replaces checkout with its LINE claim only after
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const preview = {...fixture,format:'thai-marriage',checkout_enabled:true,payment_simulation:false,line_delivery:'payment_required',
+    checkout_origin:new URL(url).origin,
     price:{amount:5000,currency:'THB',display:'฿50',mode:'sunlands_order_only'}};
-  const claimable = {...preview,line_delivery:'paid',claim_code:'65689'};
+  const purchase = {event_id:'a'.repeat(64),amount:5000,currency:'THB'};
+  const claimable = {...preview,line_delivery:'paid',claim_code:'65689',pixel_purchase:purchase};
   const order = {reference:'000000000001',amount:5000,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1'};
-  const calls = [];
+  const calls = [], conversions = [];
   let created = false, started = false, settled = false, paid = false;
   try {
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
+      if (address.hostname === 'www.facebook.com' && address.pathname === '/tr/') {
+        conversions.push({params:Object.fromEntries(address.searchParams),headers:await request.allHeaders()});
+        return route.abort();
+      }
       if (address.origin !== new URL(url).origin && /^https?:$/.test(address.protocol)) return route.abort();
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const signature = request.method() + ' ' + address.pathname;
@@ -804,11 +810,21 @@ test('the React marriage report replaces checkout with its LINE claim only after
     await expect(dialog.getByRole('status')).toContainText('这笔订单已有付款尝试');
     await expect(dialog.getByRole('button',{name:'前往付款'})).toHaveCount(0);
     await expect(delivery.locator('.report-claim-number')).toHaveCount(0);
+    assert.deepEqual(conversions,[]);
     settled = true;
     await dialog.locator('.report-payment-actions button').first().click();
     await expect(delivery.locator('.report-payment-entry')).toHaveCount(0);
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
+    await expect.poll(() => conversions.length).toBe(1);
+    const [{params,headers}] = conversions;
+    assert.equal(params.id,'2150104392567893');
+    assert.equal(params.ev,'Purchase');
+    assert.equal(params.eid,purchase.event_id);
+    assert.equal(params['cd[value]'],'50.00');
+    assert.equal(params['cd[currency]'],'THB');
+    assert.equal(params.dl,new URL('report.html',url).href);
+    assert.equal(headers.referer,undefined);
     assert.equal(paid,true);
     assert.deepEqual(calls.find(call => call.signature === 'POST /api/life-reports/' + fixture.id + '/payment')?.body,
       {nationCode:'66',mobile:'0800000000'});
@@ -818,6 +834,7 @@ test('the React marriage report replaces checkout with its LINE claim only after
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     assert.equal(calls.filter(call => call.signature === 'POST /api/life-reports/' + fixture.id + '/payment').length,1);
+    assert.equal(conversions.length,1);
   } finally { await page.close(); }
 });
 

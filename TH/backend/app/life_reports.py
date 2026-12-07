@@ -1089,7 +1089,8 @@ class LifeReports:
         requires_payment = self.h5_line_checkout
         order = self.card_payments.order_for(row["id"]) if row["preview"] and (requires_payment or row["unlocked"]) else None
         verified_payment = self.card_payments.verified_sunlands_order(order)
-        paid_for_line = verified_payment and json.loads(order["sunlands_order"]).get("delivery") == "line"
+        paid_details = json.loads(order["sunlands_order"]) if verified_payment else {}
+        paid_for_line = paid_details.get("delivery") == "line"
         legacy_claim = row["line_confirmed_at"] is not None
         full_access = (bool(row["unlocked"]) and (line_delivery or not paid_for_line)) or (
             line_delivery and row["line_confirmed_at"] is not None and row["full_state"] == "ready"
@@ -1250,6 +1251,14 @@ class LifeReports:
                 result["preview_failure_code"] = code
         if paid_for_line:
             result["line_delivery"] = "paid"
+            paid_at = paid_details.get("paidAt")
+            # Report visits shortly after verified checkout can dispatch the browser conversion.
+            if (requires_payment and isinstance(paid_at, (int, float))
+                    and 0 <= time.time() - paid_at < 24 * 3600):
+                result["pixel_purchase"] = {
+                    "event_id": self.store.hash(f"fate:astro:purchase:{row['id']}:{order['provider_order']}"),
+                    "amount": order["amount"], "currency": "THB",
+                }
         elif requires_payment:
             result["line_delivery"] = "available" if legacy_claim or verified_payment else "payment_required"
         if not requires_payment or verified_payment or legacy_claim or line_delivery:
