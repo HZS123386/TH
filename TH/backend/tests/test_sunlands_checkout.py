@@ -274,8 +274,8 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             with payments.store.connect() as db:
                 db.execute("UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,"
                            "'{createdAt}', to_jsonb(%s::double precision))::text WHERE reference=%s", (time()-60, reference))
-            asyncio.run(payments.reconcile_tarot_orders())
-            asyncio.run(payments.reconcile_tarot_orders())
+            asyncio.run(payments.reconcile_sunlands_orders())
+            asyncio.run(payments.reconcile_sunlands_orders())
             checked = json.loads(payments.from_sunlands_number(number)["sunlands_order"])["paymentChecks"][-1]
             assert checked["status"] == "PAID" and checked["source"] == "reconciliation"
         else:
@@ -449,6 +449,8 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
                 assert content["successRedirectUrl"] == state["order_return_url"]
             else:
                 assert "payBizContent" not in form
+            if state.get("lost_wallet_response"):
+                raise httpx.ReadTimeout("Synthetic lost wallet response", request=request)
             return httpx.Response(200, json={"code": "1", "data": {
                 "actionType": "REDIRECT", "redirectMethod": "get", "payUrl": state["pay_url"],
                 "cashierUrl": state["cashier_url"], "payMethodCode": state["start_method"],
@@ -472,11 +474,73 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
         created = http.post(path + "/payment", headers={**HEADERS, "Origin": "https://ipplay.top"},
                             json={})
     assert created.status_code == 200 and created.json()["amount"] == price * 100
-    assert created.json()["checkout_url"] == phone_response["data"]["payDirectUrl"].replace("http://", "https://", 1)
+    assert "checkout_url" not in created.json() and created.json()["resume_url"] is None
     notice = {"callBackType": "pay", "subOrderStatusCode": "PAID", "subOrderNumber": number + "_1",
               "orderNumber": number, "userId": "12345", "itemNo": "193261112000101", "amount": amount,
               "orderType": "OVERSEAS_NORMAL", "currency": "THB", "eventTime": "2026-11-13 12:00:00"}
     return http, app, payments, report, path, state, calls, notice
+
+
+@pytest.mark.parametrize("sunlands_settlement", [(32, "zh")], indirect=True)
+@pytest.mark.parametrize("method,lost_response", [("FM_ANTOM_LINEPAY", False), ("FM_ANTOM_TRUEMONEY", True)])
+def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verification(
+        sunlands_settlement, monkeypatch, method, lost_response):
+    http, app, payments, report, path, state, calls, notice = sunlands_settlement
+    settled = deepcopy(state["response"])
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method=method, true_money_limit=notice["amount"], lost_wallet_response=lost_response)
+    assert report["line_delivery"] == "payment_required" and "claim_code" not in report
+    assert http.post(path + "/unlock", headers=HEADERS).status_code == 402
+    start = path + "/payment/start"
+    first = http.post(start, headers=HEADERS, json={"method": method})
+    assert first.status_code == (503 if lost_response else 200)
+    expected_link = None if lost_response else state["pay_url"]
+    if not lost_response:
+        assert first.json() == {"redirect_url": expected_link}
+    # A new worker must use the same saved wallet attempt, even after a lost response.
+    restarted = LifeCardPayments(payments.store, payments.settings)
+    monkeypatch.setattr(app.state.life_reports, "card_payments", restarted)
+    assert http.post(start, headers=HEADERS, json={"method": method}).json() == {"redirect_url": expected_link}
+    other_method = "FM_ANTOM_LINEPAY" if method == "FM_ANTOM_TRUEMONEY" else "FM_ANTOM_TRUEMONEY"
+    assert http.post(start, headers=HEADERS, json={"method": other_method}).json() == {"redirect_url": None}
+    saved = http.get(path + "/payment", headers=HEADERS).json()
+    assert saved["wallet_state"] == ("check_only" if lost_response else "resume")
+    assert saved["wallet_method"] == method
+    assert "checkout_url" not in saved and saved["resume_url"] == expected_link
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": False}
+    assert http.post("/api/life-reports/payment/sunlands/notify", data=notice).status_code == 409
+    assert http.get(path, headers=HEADERS).json()["access"] == "preview"
+    wrong_amount = deepcopy(settled)
+    wrong_amount["data"][0]["paidAmount"] = "1.00"
+    state["response"] = wrong_amount
+    assert http.post(path + "/payment/check", headers=HEADERS).status_code == 409
+    assert http.get(path, headers=HEADERS).json()["access"] == "preview"
+    state["response"] = settled
+    if lost_response:
+        # Reconcile an abandoned wallet flow without needing a successful browser return.
+        with payments.store.connect() as db:
+            db.execute("UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb, "
+                       "'{createdAt}',to_jsonb(%s::double precision))::text WHERE report_id=%s", (time() - 60, report["id"]))
+        asyncio.run(restarted.reconcile_sunlands_orders())
+    else:
+        assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
+    confirmed = http.get(path, headers=HEADERS).json()
+    assert confirmed["access"] == "preview" and confirmed["full_state"] == "not_started"
+    assert confirmed["line_delivery"] == "paid" and len(confirmed["claim_code"]) == 5
+    finish(http, app)
+    complete = http.get(path, headers=HEADERS).json()
+    assert complete["access"] == "preview" and not complete["chapters"]
+    with payments.store.connect() as db:
+        stored = db.execute("SELECT * FROM life_reports WHERE id=%s", (report["id"],)).fetchone()
+    assert stored["unlocked"] == 1 and stored["full_state"] == "ready"
+    delivered = app.state.life_reports.public(stored, line_delivery=True)
+    assert delivered["access"] == "full" and delivered["chapters"]
+    assert http.get(path, headers={"X-Report-Key": "z" * 48}).status_code == 404
+    assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
+    history, = http.get("/api/life-reports", headers=HEADERS).json()["items"]
+    assert history["access"] == "preview"
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 
 @pytest.mark.parametrize("sunlands_settlement", [(10, "zh"), (10, "th"), (30, "th")], indirect=True,
@@ -509,6 +573,48 @@ def test_sunlands_method_selection_uses_the_saved_order_and_requires_verified_pa
     state["response"] = receipt
     assert http.post(payment_path + "/check", headers=HEADERS).json() == {"paid": True}
     assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
+
+
+@pytest.mark.parametrize("sunlands_settlement", [(32, "zh")], indirect=True)
+def test_legacy_astrology_order_checks_payment_without_relaunching_and_preserves_line_delivery(sunlands_settlement):
+    http, app, payments, report, path, state, calls, notice = sunlands_settlement
+    settled = deepcopy(state["response"])
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    # A newly created order that has not launched a wallet must not be polled.
+    with payments.store.connect() as db:
+        db.execute("UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb, "
+                   "'{createdAt}',to_jsonb(%s::double precision))::text WHERE report_id=%s", (time() - 60, report["id"]))
+    assert payments._claim_sunlands_reconciliation() == []
+    # Saturday orders have no durable wallet state or LINE delivery marker.
+    with payments.store.connect() as db:
+        db.execute("UPDATE life_card_payments SET sunlands_order=(sunlands_order::jsonb "
+                   "- 'tarotWallet' - 'delivery')::text WHERE report_id=%s", (report["id"],))
+    saved = http.get(path + "/payment", headers=HEADERS).json()
+    assert saved["wallet_state"] == "check_only"
+    assert saved["paid"] is False
+    assert "checkout_url" not in saved and saved["resume_url"] is None
+    for method in ("FM_ANTOM_LINEPAY", "FM_ANTOM_TRUEMONEY"):
+        response = http.post(path + "/payment/start", headers=HEADERS, json={"method": method})
+        assert response.status_code == 200 and response.json() == {"redirect_url": None}
+    assert SUNLANDS_PAY_SINGLE not in calls
+    assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": False}
+    assert "claim_code" not in http.get(path, headers=HEADERS).json()
+    wrong_amount = deepcopy(settled)
+    wrong_amount["data"][0]["paidAmount"] = "1.00"
+    state["response"] = wrong_amount
+    assert http.post(path + "/payment/check", headers=HEADERS).status_code == 409
+    state["response"] = settled
+    asyncio.run(payments.reconcile_sunlands_orders())
+    confirmed = http.get(path, headers=HEADERS).json()
+    assert confirmed["line_delivery"] == "paid" and len(confirmed["claim_code"]) == 5
+    finish(http, app)
+    result = http.get(path, headers=HEADERS).json()
+    assert result["access"] == "preview" and not result["chapters"]
+    assert result["line_delivery"] == "paid"
+    paid_order = http.get(path + "/payment", headers=HEADERS).json()
+    assert paid_order["paid"] is True and "checkout_url" not in paid_order and paid_order["resume_url"] is None
+    assert json.loads(payments.order_for(report["id"])["sunlands_order"])["delivery"] == "line"
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1 and SUNLANDS_PAY_SINGLE not in calls
 
 
 @pytest.mark.parametrize("production_required", [False, True], ids=["local-checkout-flag", "production-required"])
@@ -663,7 +769,7 @@ def test_custom_checkout_returns_to_the_same_report(sunlands_settlement, monkeyp
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 
-def test_sunlands_preserves_the_epay_entry_for_the_original_order(client, monkeypatch, sunlands_phone_response):
+def test_sunlands_keeps_the_epay_entry_private_for_the_original_order(client, monkeypatch, sunlands_phone_response):
     http, app, _, _ = client
     response = json.loads(sunlands_phone_response)
     number = response["data"]["orderNumber"]
@@ -673,10 +779,14 @@ def test_sunlands_preserves_the_epay_entry_for_the_original_order(client, monkey
     def upstream(request):
         calls.append(request.url.path)
         return httpx.Response(200, json=response)
-    sunlands_order_only(app, monkeypatch, upstream)
-    path = f"/api/life-reports/{preview(http)['id']}/payment"
-    assert http.post(path, headers=HEADERS).json()["checkout_url"] == entry
-    assert http.get(path, headers=HEADERS).json()["checkout_url"] == entry
+    payments = sunlands_order_only(app, monkeypatch, upstream)
+    report_id = preview(http)["id"]
+    path = f"/api/life-reports/{report_id}/payment"
+    created = http.post(path, headers=HEADERS)
+    assert created.status_code == 200
+    assert "checkout_url" not in created.json() and created.json()["resume_url"] is None
+    assert http.get(path, headers=HEADERS).json() == created.json()
+    assert payments.existing_sunlands(report_id, for_checkout=True)["checkout_url"] == entry
     assert calls == ["/tradeApi/trade/externalCreateOrder"]
 
 
@@ -771,7 +881,7 @@ def test_paid_h5_rejects_bad_startup_config_and_recovers_the_original_report(
         response = recovered.post(path + "/payment", headers={**HEADERS, "Origin": "https://ipplay.top"}, json={})
         assert response.status_code == 200
         order = response.json()
-        assert order["checkout_url"] == order_data["payDirectUrl"].replace("http://", "https://", 1)
+        assert "checkout_url" not in order and order["resume_url"] is None
         assert order["amount"] == 3200
         assert recovered.post(path + "/payment", headers=HEADERS, json={}).json() == order
         assert recovered.post(path + "/payment", headers=wrong_origin, json={}).json()["code"] == "life_checkout_return_unavailable"

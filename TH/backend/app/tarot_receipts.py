@@ -150,7 +150,7 @@ def tarot_receipt_router(readings, payments):
         order = payments.order_for(None, tarot_receipt_hash=request_hash)
         if order and order["provider_order"] is not None:
             return paid_result(receipt, order, request_hash, retry=method is not None)
-        wallet = payments.tarot_wallet_status(order)
+        wallet = payments.sunlands_wallet_status(order)
         if method is None and wallet:
             return {"state": "pending", "amount": order["amount"], "order_reference": order["reference"], **wallet}
         if receipt["paid_reading"] is None and not readings.enabled:
@@ -179,7 +179,7 @@ def tarot_receipt_router(readings, payments):
         current = payments.order_for(None, tarot_receipt_hash=request_hash)
         if current["provider_order"] is not None:
             return paid_result(receipt, current, request_hash)
-        return {**result, "state": "pending", **payments.tarot_wallet_status(current), "redirect_url": launch["redirect_url"]}
+        return {**result, "state": "pending", **payments.sunlands_wallet_status(current), "redirect_url": launch["redirect_url"]}
 
     @router.post(f"{PAYMENT_PATH}/prepare")
     async def prepare_payment(body: TarotReceiptInput, request: Request):
@@ -228,6 +228,6 @@ def tarot_receipt_router(readings, payments):
         details = json.loads(order["sunlands_order"])
         state = "prepared" if details.get("state") == "CREATED" and details.get("tarotPreparationOnly") else "pending"
         return {"state": state, "amount": order["amount"], "order_reference": order["reference"],
-                **payments.tarot_wallet_status(order)}
+                **payments.sunlands_wallet_status(order)}
 
     return router

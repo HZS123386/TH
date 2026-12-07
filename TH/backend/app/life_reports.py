@@ -1230,6 +1230,7 @@ class LifeReports:
                       "payso_test" if self.card_payments.enabled and not career else "direct"},
             "payment_simulation": simulation,
             "checkout_enabled": self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required,
+            "payment_contact_required": self.card_payments.order_only and not self.card_payments._shared_contact_ready(),
             "preview_state": preview_state, "access": "full" if full_access else "preview",
             "can_retry_preview": self.can_retry_preview(row, chart),
             "full_state": "queued" if full_state == "pending" else full_state,

@@ -342,7 +342,7 @@ def test_sunlands_data_envelope_persists_order_without_pay_number(client, monkey
     assert order["order_number"] == expected["orderNumber"] and order["stu_id"] == str(expected["stuId"])
     assert order["pay_number"] is None and order["amount"] == 3200 and order["currency"] == "THB"
     assert "payDirectUrl" not in order
-    assert order["checkout_url"] == expected["payDirectUrl"].replace("http://", "https://", 1)
+    assert "checkout_url" not in order and order["resume_url"] is None
     restarted = LifeCardPayments(payments.store, payments.settings)
     monkeypatch.setattr(app.state.life_reports, "card_payments", restarted)
     assert http.get(path + "/payment", headers=HEADERS).json() == order
@@ -391,7 +391,9 @@ def test_sunlands_existing_order_hides_invalid_cashier_without_creating_again(cl
     report = preview(http)
     path = f"/api/life-reports/{report['id']}"
     created = http.post(path + "/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"})
-    assert created.status_code == 200 and created.json()["checkout_url"] is None
+    assert created.status_code == 200 and "checkout_url" not in created.json()
+    assert created.json()["resume_url"] is None
+    assert payments.existing_sunlands(report["id"], for_checkout=True)["checkout_url"] is None
     receipt = payments.order_for(report["id"])["sunlands_order"]
     assert http.get(path + "/payment", headers=HEADERS).json() == created.json()
     assert payments.order_for(report["id"])["sunlands_order"] == receipt
