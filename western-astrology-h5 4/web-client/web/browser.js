@@ -556,8 +556,10 @@ function recordFateActivity(kind = 'action', state = fateState(), action, failur
   try { previous = Number(sessionStorage.getItem('fate-activity-sequence')) || 0; } catch {}
   fateActivitySequence = Math.max(Date.now(), fateActivitySequence + 1, previous + 1);
   try { sessionStorage.setItem('fate-activity-sequence', String(fateActivitySequence)); } catch {}
-  const event = { ...fateActivity.activity, ...(action ? { action } : {}), ...failure, state, kind, sequence: fateActivitySequence,
+  const { report_id, ...activity } = fateActivity.activity;
+  const event = { ...activity, ...(action ? { action } : {}), ...failure, state, kind, sequence: fateActivitySequence,
     page_view_id: fateActivity.pageViewId, occurred_at: Date.now() / 1000, visible_ms: Math.min(2592000000, Math.round(fateActivity.visibleMs)) };
+  if (report_id && kind === 'action' && event.action === 'report_ready') event.report_id = report_id;
   persistFateActivity({ visit: fateActivity.visit, event });
   scheduleFateActivity();
 }
@@ -587,6 +589,21 @@ function fateVisibility(state) {
   clearTimeout(fateSendTimer);
   void flushFateActivity(state !== 'visible');
   scheduleFateDwell();
+}
+function trackFatePageWhenVisible(page, action, reportId) {
+  const record = () => {
+    if (fateState() !== 'visible') return;
+    document.removeEventListener('visibilitychange', record);
+    try {
+      const visit = fateVisitContext();
+      if (!visit) return;
+      const activity = { page, action, ...(reportId ? { report_id:reportId } : {}) };
+      window.fateH5.trackActivity(JSON.stringify({ ...visit, activity }), fateOwnerKey(), '/api/landing/visits');
+    } catch { /* First-party counts must never block rendering. */ }
+  };
+  document.addEventListener('visibilitychange', record);
+  record();
+  return () => document.removeEventListener('visibilitychange', record);
 }
 document.addEventListener('visibilitychange', () => fateVisibility(fateState()));
 window.addEventListener('pagehide', () => {
@@ -630,10 +647,11 @@ window.fateH5 = {
     recordFateActivity('action', fateState(), 'request_failed', { failure_path: path, failure_code: code, failure_method: method });
     if (fateActivity) fateActivity.activity = { ...fateActivity.activity, action: 'request_failed' };
   },
-  reportReady() {
-    if (!fateActivity) return;
-    fateActivity.activity = { ...fateActivity.activity, page: 'report' };
-    recordFateActivity('action', fateState(), 'report_ready');
+  birthFormReady() {
+    return trackFatePageWhenVisible('birth_form', 'view');
+  },
+  reportReady(reportId, full) {
+    return trackFatePageWhenVisible(full ? 'full_report' : 'preview_report', 'report_ready', full ? undefined : reportId);
   },
   trackActivity(payload, key, endpoint) {
     if (!fateTrackingAllowed()) { clearFateActivity(); return; }

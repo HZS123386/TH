@@ -57,7 +57,10 @@ after(async () => {
 test('the native landing form creates a report without loading or waiting for Flutter', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
   const pixelId = '2150104392567893';
-  const requests = [], posts = [];
+  const preview = {...JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8')),
+    id:'native-accepted-report'};
+  const requests = [], posts = [], activityBatches = [];
+  let previewAvailable = false;
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
   try {
@@ -78,7 +81,11 @@ test('the native landing form creates a report without loading or waiting for Fl
       const reply = json => route.fulfill({json});
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
+        activityBatches.push(body);
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});
+      }
+      if (address.pathname === '/api/life-reports/' + preview.id) {
+        return reply(previewAvailable ? preview : {...preview,preview_state:'queued'});
       }
       if (address.pathname === '/api/thai-locations') return reply({items:Array.from({length:10},(_,index) => ({
         id:'geonames:' + (1816670 + index),nameChinese:index ? `测试城市${index}` : '北京市',
@@ -95,8 +102,13 @@ test('the native landing form creates a report without loading or waiting for Fl
       return reply({ok:true});
     });
 
-    await page.goto(url + '?lang=zh',{waitUntil:'domcontentloaded'});
+    await page.goto(url + '?lang=zh&utm_source=facebook&utm_campaign=visit-check',{waitUntil:'domcontentloaded'});
     await expect(page.locator('#birth-form')).toBeVisible();
+    await expect.poll(() => activityBatches.filter(batch =>
+      batch.events.some(event => event.page === 'birth_form' && event.action === 'view' && event.state === 'visible'))).toHaveLength(1);
+    const firstVisit = activityBatches[0];
+    assert.equal(firstVisit.source,'facebook');
+    assert.equal(firstVisit.campaign,'visit-check');
     await expect(page.locator('#fate-flutter')).toBeHidden();
     await expect(page.locator('#birth-submit')).toHaveText('查看解析');
     assert.equal(await page.locator('#birth-submit').evaluate(button => getComputedStyle(button,'::before').animationName),'none');
@@ -156,8 +168,15 @@ test('the native landing form creates a report without loading or waiting for Fl
     assert.equal(posts[0].body.profile.birth_date,'1990-07-15');
     assert.equal(posts[0].body.profile.birth_time,'07:15');
     assert.equal(posts[0].body.profile.location_id,'geonames:1816670');
+    assert.equal(posts[0].body.landing_visit.id,firstVisit.id);
     assert.equal(requests.includes('/api/landing/pixel/add-to-cart'),false);
     assert.equal(await page.evaluate(() => window.pixelCalls?.some(args => args.includes('AddToCart'))),false);
+    assert.ok(!activityBatches.flatMap(batch => batch.events).some(event => event.action === 'report_ready'));
+    previewAvailable = true;
+    await expect(page.locator('article.report-reading')).toBeVisible({timeout:10000});
+    await expect.poll(() => activityBatches.flatMap(batch => batch.events.filter(event =>
+      event.page === 'preview_report' && event.action === 'report_ready' && event.state === 'visible')
+      .map(event => [batch.id,event.report_id]))).toEqual([[firstVisit.id,preview.id]]);
     await page.goto(url + 'report.html?id=retained-report&lang=zh',{waitUntil:'domcontentloaded'});
     await expect(page.locator('#fate-startup')).toBeHidden();
     assert.deepEqual(errors,[]);

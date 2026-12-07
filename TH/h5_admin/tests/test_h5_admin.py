@@ -269,6 +269,48 @@ def test_visit_funnel_filters_inclusive_beijing_dates_and_start_time(admin, monk
     assert invalid.status_code == 422 and invalid.json()["code"] == "admin_visit_range_invalid"
 
 
+def test_visible_h5_preview_updates_overview_for_its_linked_visit_once(admin):
+    http, app = admin
+    login(http)
+    headers = {"X-Report-Key": "synthetic-preview-view-owner-123456789"}
+    owner = owner_for(headers["X-Report-Key"])
+    report_id = "report-2"
+    with app.state.store.connect() as db:
+        db.execute("UPDATE life_reports SET owner=%s WHERE id=%s", (owner, report_id))
+    visit_id, unlinked, form_view, preview_view = (str(uuid4()) for _ in range(4))
+    path = "/api/landing/visits"
+    baseline = http.get("/api/admin/overview?days=7").json()["metrics"]["seen"]
+
+    def batch(visit, seq, page, action, page_view, *, state="visible", report=None):
+        event = {"sequence": seq, "page_view_id": page_view, "page": page, "action": action,
+                 "kind": "action", "state": state, "occurred_at": time.time(), "visible_ms": 0}
+        if report:
+            event["report_id"] = report
+        response = http.post(path, headers=headers, json={"id": visit, "source": "facebook",
+                             "campaign": "preview-view-test", "events": [event]})
+        assert response.json() == {"ok": True, "accepted_sequences": [seq]}
+
+    batch(visit_id, 1, "birth_form", "view", form_view)
+    assert http.post(f"{path}/{visit_id}/events", headers=headers,
+                     json={"event": "submitted", "report_id": report_id}).json()["recorded"] is True
+    batch(visit_id, 2, "preview_report", "report_ready", preview_view, state="hidden", report=report_id)
+    batch(unlinked, 1, "preview_report", "report_ready", str(uuid4()), report=report_id)
+    assert http.get("/api/admin/overview?days=7").json()["metrics"]["seen"] == baseline
+
+    batch(visit_id, 3, "preview_report", "report_ready", preview_view, report=report_id)
+    with app.state.store.connect() as db:
+        first = db.execute("SELECT seen_at FROM landing_visits WHERE id=%s", (visit_id,)).fetchone()["seen_at"]
+    assert first is not None
+    batch(visit_id, 3, "preview_report", "report_ready", preview_view, report=report_id)
+    batch(visit_id, 4, "preview_report", "report_ready", preview_view, report=report_id)
+    with app.state.store.connect() as db:
+        seen = db.execute("SELECT seen_at FROM landing_visits WHERE id=%s", (visit_id,)).fetchone()["seen_at"]
+    assert seen == first
+    assert http.get("/api/admin/overview?days=7").json()["metrics"]["seen"] == baseline + 1
+    funnel = http.get("/api/admin/visit-funnel?days=7").json()
+    assert funnel["report_flow"]["free_report"] == {"people": 1, "visits": 1, "events": 1}
+
+
 def test_line_metrics_count_each_popup_and_dedupe_clicks_across_visits(admin):
     http, app = admin
     owner_key = "synthetic-line-contact-owner-key-1234"

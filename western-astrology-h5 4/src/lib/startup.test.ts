@@ -185,9 +185,29 @@ it("tracks a purchase once with its verified value and a report URL without priv
 
 it("does not record a visit when tracking is disabled", () => {
   const page = openDocument(new Map(), false, { privateBrowsing: true });
+  page.h5.birthFormReady();
+  page.h5.reportReady("private-report", false);
   expect(page.fetch).not.toHaveBeenCalled();
   expect(page.h5.visitContext()).toBe("{}");
   expect(page.local.has("astro-life-report-key")).toBe(false);
+});
+
+it("waits for a visible preview before sending its report identifier", async () => {
+  const page = openDocument(new Map(), false, { url: "https://pay.ipplay.top/thai-landing/report.html" });
+  page.document.visibilityState = "hidden";
+  page.h5.reportReady("preview-report", false);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(page.fetch).not.toHaveBeenCalled();
+
+  const [, show] = page.document.addEventListener.mock.calls.filter(([type]) => type === "visibilitychange").at(-1)!;
+  page.document.visibilityState = "visible";
+  show();
+  await vi.advanceTimersByTimeAsync(300);
+  expect(page.document.removeEventListener).toHaveBeenCalledWith("visibilitychange", show);
+  expect(page.fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(page.fetch.mock.calls[0][1].body).events).toMatchObject([
+    { page:"preview_report", action:"report_ready", kind:"action", state:"visible", report_id:"preview-report" },
+  ]);
 });
 
 it("uses fresh tags on re-entry and keeps the corresponding visit through reload and history", () => {

@@ -16,6 +16,7 @@ ASTRO_META_PIXEL_ID = "2150104392567893"
 ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
 ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+ReportId = Annotated[str, Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 
 
 def owner_for(key):
@@ -74,6 +75,7 @@ class ActivityEvent(VisitActivity):
     kind: Literal["action", "state", "dwell"] = "action"
     occurred_at: float = Field(ge=0, le=4102444800, allow_inf_nan=False)
     visible_ms: int = Field(strict=True, ge=0, le=30 * 86400 * 1000)
+    report_id: ReportId | None = None
     failure_code: Literal["network", "badResult"] | None = None
     failure_path: Literal["/api/life-reports", "/api/life-reports/{report_id}",
                           "/api/life-reports/submissions/{submission_id}",
@@ -92,7 +94,7 @@ class ActivityEvent(VisitActivity):
 
 
 class VisitEvent(Input):
-    report_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    report_id: ReportId
     event: Literal["submitted", "seen", "line_contact"]
 
 
@@ -134,6 +136,7 @@ def record_visit(db, body, owner, *, device_type=None):
         WHERE landing_visitors.last_visited_at < EXCLUDED.last_visited_at
     """, (owner, row["region_code"], visited_at, visited_at, row["source"], row["campaign"]))
     activities = [body.activity] if body.activity else []
+    seen_reports = set()
     for activity in body.events:
         # A retry is the same event, so its time and duration must not be counted twice.
         inserted = db.execute("""
@@ -144,10 +147,15 @@ def record_visit(db, body, owner, *, device_type=None):
               activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms))
         if inserted.rowcount:
             activities.append(activity)
+            if (activity.report_id and activity.page == "preview_report" and activity.action == "report_ready"
+                    and activity.kind == "action" and activity.state == "visible"):
+                seen_reports.add(activity.report_id)
             if activity.failure_code:
                 db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,report_id,owner,visit_id)
                     VALUES(%s,%s,%s,0,%s,0,'',%s,%s)""",
                     (now, activity.failure_method, activity.failure_path, "client_" + activity.failure_code, owner, str(body.id)))
+    if seen_reports:
+        record_seen(db, str(body.id), owner, list(seen_reports))
     if any(item.failure_code for item in body.events):
         db.execute("DELETE FROM h5_request_failures WHERE created<%s", (cutoff,))
         db.execute("DELETE FROM h5_request_failures WHERE id IN (SELECT id FROM h5_request_failures ORDER BY created DESC OFFSET 20000)")
@@ -160,6 +168,17 @@ def record_visit(db, body, owner, *, device_type=None):
             WHERE id=%s AND owner=%s AND (last_activity_sequence IS NULL OR last_activity_sequence<%s)
         """, (activity.page, activity.action, now, activity.state, activity.sequence,
               str(body.id), owner, activity.sequence))
+
+
+def record_seen(db, visit_id, owner, report_ids):
+    # Reopening a saved report from an unrelated visit does not add a conversion.
+    return db.execute("""
+        UPDATE landing_visits v SET seen_at=COALESCE(v.seen_at,%s)
+        WHERE v.id=%s AND v.owner=%s AND EXISTS (
+            SELECT 1 FROM landing_visit_reports l JOIN life_reports r ON r.id=l.report_id
+            WHERE l.visit_id=v.id AND r.owner=v.owner AND r.id=ANY(%s) AND r.preview IS NOT NULL
+        )
+    """, (time.time(), visit_id, owner, report_ids)).rowcount > 0
 
 
 def record_submission(db, visit_id, report_id, owner):
@@ -195,13 +214,7 @@ class LandingFeatures:
                            "WHERE id=%s AND owner=%s AND line_contact_at IS NULL",
                            (time.time(), body.report_id, owner))
                 return True
-            if not db.execute("SELECT 1 FROM landing_visit_reports WHERE visit_id=%s AND report_id=%s",
-                              (visit_id, body.report_id)).fetchone():
-                # Reopening an older saved report is not a new conversion.
-                return False
-            db.execute("UPDATE landing_visits SET seen_at=COALESCE(seen_at,%s) WHERE id=%s AND owner=%s",
-                       (time.time(), visit_id, owner))
-        return True
+            return record_seen(db, visit_id, owner, [body.report_id])
 
     def consent(self, body, owner):
         if not body.granted:

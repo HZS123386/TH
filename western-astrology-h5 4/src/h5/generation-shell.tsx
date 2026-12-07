@@ -29,7 +29,8 @@ declare global {
       exportDocument?:(payload:string,format:string)=>Promise<string>;
       trackFailure?:(path:string,code:string,method:string)=>void;
       trackActivity?:(payload:string,key:string,endpoint:string)=>void;
-      reportReady?:()=>void;
+      birthFormReady?:()=>()=>void;
+      reportReady?:(reportId:string,full:boolean)=>()=>void;
       today?:(zone:string)=>string;
       visitContext?:()=>string;
       warmReportExperience?:()=>Promise<unknown>;
