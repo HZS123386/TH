@@ -447,7 +447,10 @@ class H5Admin:
                 FROM funnel_visits WHERE birth_form_views > 0 AND NOT %s
                 GROUP BY COALESCE(device_type,'unknown')
             )
-            SELECT COUNT(*) AS entry_visits, COUNT(DISTINCT owner) AS entry_people,
+            -- Missing arrival telemetry must not discard independently observed later events.
+            -- Arrival counts still require an actual welcome/form view; clicks do not backfill them.
+            SELECT COUNT(*) FILTER (WHERE welcome OR birth_form_views > 0) AS entry_visits,
+                COUNT(DISTINCT owner) FILTER (WHERE welcome OR birth_form_views > 0) AS entry_people,
                 COUNT(*) FILTER (WHERE welcome) AS welcome_visits,
                 COUNT(DISTINCT owner) FILTER (WHERE welcome) AS welcome_people,
                 COUNT(DISTINCT owner) FILTER (WHERE welcome AND welcome_click) AS welcome_click_people,
@@ -475,7 +478,7 @@ class H5Admin:
                 ) AS report_flow,
                 (SELECT COALESCE(jsonb_object_agg(device, to_jsonb(device_counts) - 'device'), '{}'::jsonb)
                  FROM device_counts) AS devices
-            FROM funnel_visits WHERE welcome OR birth_form_views > 0
+            FROM funnel_visits
         """, (start, end, end, ad_summary))[0]
         if ad_summary:
             del metrics["birth_form_views"], metrics["generate_clicks"], metrics["line_clicks"]

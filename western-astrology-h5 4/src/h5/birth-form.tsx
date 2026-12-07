@@ -77,6 +77,23 @@ export default function BirthForm(){
   useEffect(()=>{const menu=document.getElementById('birth-options');if(!menu)return;let gesture:{pointer:number;y:number;scroll:number;moved:boolean;index:number}|undefined;const down=(event:PointerEvent)=>{if(event.pointerType==='mouse')return;const button=(event.target as Element).closest<HTMLButtonElement>('button[role="option"]');if(!button)return;gesture={pointer:event.pointerId,y:event.clientY,scroll:menu.scrollTop,moved:false,index:[...menu.querySelectorAll('button[role="option"]')].indexOf(button)};try{menu.setPointerCapture(event.pointerId)}catch{}};const move=(event:PointerEvent)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const delta=gesture.y-event.clientY;if(Math.abs(delta)>6)gesture.moved=true;if(!gesture.moved)return;menu.scrollTop=gesture.scroll+delta;event.preventDefault();event.stopPropagation()};const finish=(event:PointerEvent,cancelled=false)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const {moved,index}=gesture;gesture=undefined;try{menu.releasePointerCapture(event.pointerId)}catch{}event.preventDefault();event.stopPropagation();if(cancelled||moved)return;if(index>=0&&options[index])choose(options[index],{x:event.clientX,y:event.clientY})};const up=(event:PointerEvent)=>finish(event);const cancel=(event:PointerEvent)=>finish(event,true);menu.addEventListener('pointerdown',down);menu.addEventListener('pointermove',move,{passive:false});menu.addEventListener('pointerup',up);menu.addEventListener('pointercancel',cancel);return()=>{menu.removeEventListener('pointerdown',down);menu.removeEventListener('pointermove',move);menu.removeEventListener('pointerup',up);menu.removeEventListener('pointercancel',cancel)}},[options,language]);
   const visit=()=>{try{return JSON.parse(window.fateH5?.visitContext?.()||'{}')}catch{return {}}};
   const track=(action:string)=>{try{const context=visit();const owner=context.id&&window.fateH5?.ownerKey?.();if(owner)window.fateH5?.trackActivity?.(JSON.stringify({...context,activity:{page:'birth_form',action}}),owner,'/api/landing/visits')}catch{}};
+  const arrivalRecorded = useRef(false);
+  useEffect(() => {
+    const recordArrival = () => {
+      if (arrivalRecorded.current || busy || document.visibilityState !== 'visible' ||
+          document.getElementById('fate-birth')?.hidden ||
+          document.getElementById('fate-generation-status')?.hidden === false) return;
+      // Count the displayed homepage even when the visitor never submits the form.
+      track('view');
+      arrivalRecorded.current = true;
+    };
+    const frame = requestAnimationFrame(recordArrival);
+    document.addEventListener('visibilitychange',recordArrival);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('visibilitychange',recordArrival);
+    };
+  },[busy]);
   const request = async (path:string, body?:unknown, id?:string, deadline = performance.now() + submissionBudgetMs) => {
     const owner = window.fateH5?.ownerKey?.() || '';
     const context = visit();

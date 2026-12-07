@@ -294,6 +294,66 @@ def test_visit_funnels_only_count_tagged_form_and_historical_welcome_entries(adm
     assert http.get(path).status_code == 403
 
 
+def test_visit_funnel_keeps_tagged_downstream_events_when_arrival_is_missing(admin, monkeypatch):
+    http, app = admin
+    now = time.time()
+    monkeypatch.setattr(admin_service, "VISIT_FUNNEL_START", datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai")) - timedelta(days=10))
+    generate = ("birth_form", "click_generate_report", "action")
+    generation_page = ("generating_preview", "view", "action")
+    free_report = ("preview_report", "report_ready", "action")
+    line = ("preview_report", "click_line", "action")
+
+    def record(browser, events, *, source="facebook", campaign="missing-arrival-test"):
+        activity = []
+        for sequence, (page, action, kind) in enumerate(events, 1):
+            if not activity or activity[-1]["page"] != page:
+                page_view_id = str(uuid4())
+            activity.append({"sequence": sequence, "page_view_id": page_view_id, "page": page,
+                             "action": action, "kind": kind, "state": "visible", "occurred_at": now,
+                             "visible_ms": 0})
+        body = {"id": str(uuid4()), "source": source, "campaign": campaign, "events": activity}
+        # A retried telemetry batch must not inflate either people or click totals.
+        for _ in range(2):
+            result = http.post("/api/landing/visits", headers={"X-Report-Key": browser * 32}, json=body)
+            assert result.status_code == 200, result.text
+        return body["id"]
+
+    record("a", [generate, generate, generation_page, free_report, line, line])
+    record("a", [generate, line])
+    record("b", [free_report, line, ("preview_report", "click_line", "state"),
+                 ("preview_report", "click_line", "dwell")])
+    record("c", [generation_page])
+    record("d", [generate, generation_page, free_report, line], campaign="")
+    record("e", [generate, generation_page, free_report, line], source="")
+    older = record("f", [generate, generation_page, free_report, line])
+    expired = record("g", [generate, generation_page, free_report, line])
+    with app.state.store.connect() as db:
+        db.cursor().executemany("UPDATE landing_visits SET visited_at=%s WHERE id=%s",
+                                [(now - 8 * 86400, older), (now - 31 * 86400, expired)])
+
+    login(http)
+    result = http.get("/api/admin/visit-funnel", params={"days": 7})
+    assert result.status_code == 200
+    assert result.json() == {
+        "entry_people": 0, "entry_visits": 0, "welcome_people": 0, "welcome_visits": 0,
+        "birth_form_people": 0, "birth_form_visits": 0, "birth_form_views": 0,
+        "generate_click_people": 1, "generate_click_visits": 2, "generate_clicks": 3,
+        "line_click_people": 2, "line_click_visits": 3, "line_clicks": 4,
+        "report_flow": {"generation_page": {"people": 2, "visits": 2, "events": 2},
+                        "free_report": {"people": 2, "visits": 2, "events": 2},
+                        "line_after_generate_visits": 2},
+        "devices": {},
+    }
+    assert http.get("/api/admin/ad-funnel", params={"days": 7}).json() == {
+        "entry_people": 0, "entry_visits": 0, "welcome_people": 0, "welcome_visits": 0,
+        "welcome_click_people": 0, "birth_form_people": 0, "generate_click_people": 1,
+        "line_click_people": 2,
+    }
+    all_retained = http.get("/api/admin/visit-funnel", params={"days": 0}).json()
+    assert (all_retained["entry_people"], all_retained["generate_click_people"],
+            all_retained["generate_clicks"], all_retained["line_clicks"]) == (0, 2, 4, 5)
+
+
 def test_visit_funnel_filters_inclusive_beijing_dates_and_start_time(admin, monkeypatch):
     http, app = admin
     zone = ZoneInfo("Asia/Shanghai")
