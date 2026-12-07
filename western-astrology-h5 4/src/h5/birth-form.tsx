@@ -126,6 +126,7 @@ export default function BirthForm(){
     event.preventDefault();
     if (busy) return;
     track('click_generate_report');
+    void window.fateH5?.trackViewReadingClick?.();
     if (!date || date < '1901-01-01' || date > maxDate) {
       setMessage(copy.ui.invalidDate);
       document.getElementById('birth-date-trigger')?.focus();

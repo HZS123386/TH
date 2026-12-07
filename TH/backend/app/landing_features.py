@@ -4,19 +4,16 @@ import json
 from pathlib import Path
 import time
 from typing import Annotated, Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field, StrictBool, model_validator
 
-from .meta_conversions import meta_user_data, send_meta_event
 from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
 ASTRO_META_PIXEL_ID = "2150104392567893"
-ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
-ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 _report_buttons = json.loads((Path(__file__).resolve().parents[1] / "content/report-buttons.json").read_text(encoding="utf-8"))
 REPORT_BUTTONS = [_report_buttons["lineMain"], _report_buttons["claimCopy"], *_report_buttons["hooks"]]
@@ -26,6 +23,10 @@ REPORT_BUTTON_ACTIONS = {item["id"]: "copy_claim_code" if item["id"] == _report_
 
 def owner_for(key):
     return "life:" + hashlib.sha256(key.encode()).hexdigest()
+
+
+def meta_tracking_opted_out(request: Request) -> bool:
+    return request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1"
 
 
 def device_from_headers(headers, *, distinguish_tablets=False):
@@ -117,11 +118,6 @@ class VisitEvent(Input):
 class ConsentInput(Input):
     notice_version: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     granted: StrictBool
-
-
-class AstroMetaClick(Input):
-    event_time: int = Field(strict=True, gt=0)
-    source_path: Literal["/", "/index.html", "/thai-landing/", "/thai-landing/index.html"]
 
 
 def record_visit(db, body, owner, *, device_type=None):
@@ -230,55 +226,6 @@ class LandingFeatures:
             db.execute("INSERT INTO landing_consents(owner,notice_version,agreed_at) VALUES(%s,%s,%s) "
                        "ON CONFLICT(owner,notice_version) DO NOTHING", (owner, body.notice_version, time.time()))
 
-    def meta_add_to_cart(self, body: AstroMetaClick, owner: str, request: Request):
-        origin = f"{request.url.scheme}://{request.url.netloc}"
-        if ((self.settings.app_env == "production" and request.url.scheme != "https")
-                or request.headers.get("origin") != origin
-                or request.headers.get("sec-fetch-site") not in (None, "same-origin")):
-            raise HTTPException(403, "astro_meta_origin_rejected")
-        if request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1":
-            raise HTTPException(403, "astro_meta_opted_out")
-        token = self.settings.astro_meta_capi_access_token
-        if not token:
-            raise HTTPException(503, "astro_meta_unavailable")
-        user_data = meta_user_data(request)
-        if not user_data["client_user_agent"]:
-            raise HTTPException(422, "astro_meta_user_agent_required")
-
-        pixel_id = ASTRO_META_PIXEL_ID
-        event_id = uuid5(NAMESPACE_URL, f"fate:{pixel_id}:AddToCart:{owner}")
-        key = (pixel_id, event_id)
-        now = int(time.time())
-        with self.store.connect() as db:
-            db.execute("""
-                INSERT INTO astro_meta_clicks (pixel_id,event_id,event_time,source_path)
-                VALUES (%s,%s,%s,%s) ON CONFLICT (pixel_id,event_id) DO NOTHING
-            """, (*key, min(body.event_time, now), body.source_path))
-            db.commit()
-            # Keep the first click and allow only one in-flight send for this visitor.
-            row = db.execute("""
-                SELECT event_time,source_path,confirmed_at FROM astro_meta_clicks
-                WHERE pixel_id=%s AND event_id=%s FOR UPDATE SKIP LOCKED
-            """, key).fetchone()
-            if row is None:
-                raise HTTPException(503, "astro_meta_pending")
-            if row["confirmed_at"] is not None:
-                return
-            if row["event_time"] <= now - ASTRO_META_RETRY_SECONDS:
-                raise HTTPException(410, "astro_meta_expired")
-            if not send_meta_event(pixel_id, token, {
-                "event_name": "AddToCart",
-                "event_id": event_id.hex,
-                "event_time": row["event_time"],
-                "event_source_url": origin + row["source_path"],
-                "action_source": "website",
-                "user_data": user_data,
-            }):
-                raise HTTPException(502, "astro_meta_retry")
-            db.execute("""
-                UPDATE astro_meta_clicks SET confirmed_at=CURRENT_TIMESTAMP WHERE pixel_id=%s AND event_id=%s
-            """, key)
-
 
 def landing_router(service):
     router = APIRouter(prefix="/api/landing")
@@ -302,8 +249,19 @@ def landing_router(service):
     async def event(visit_id: UUID, body: VisitEvent, key: Key):
         return {"ok": True, "recorded": service.event(visit_id, body, owner_for(key))}
 
-    @router.post(ASTRO_META_CLICK_PATH, status_code=204, response_class=Response)
-    def add_to_cart(body: AstroMetaClick, key: Key, request: Request):
-        service.meta_add_to_cart(body, owner_for(key), request)
+    @router.get("/pixel/page-view", response_class=Response, include_in_schema=False)
+    def no_script_page_view(request: Request):
+        headers = {"Cache-Control": "no-store"}
+        if (request.url.scheme != "https" or request.url.netloc != "ipplay.top"
+                or request.headers.get("sec-fetch-site") not in (None, "same-origin")
+                or meta_tracking_opted_out(request)):
+            return Response(status_code=204, headers=headers)
+        headers["Location"] = f"https://www.facebook.com/tr?id={ASTRO_META_PIXEL_ID}&ev=PageView&noscript=1"
+        return Response(status_code=302, headers=headers)
+
+    @router.post("/pixel/add-to-cart", status_code=410, response_class=Response, include_in_schema=False)
+    def retired_add_to_cart():
+        # Cached landing pages recognize 410 as terminal and discard their CAPI retry.
+        return Response(status_code=410)
 
     return router

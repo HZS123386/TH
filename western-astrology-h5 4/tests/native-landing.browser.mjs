@@ -54,10 +54,62 @@ after(async () => {
   await browserProcess?.kill();
 });
 
+test('the React landing sends one Meta PageView per load and one reading click per visitor', async () => {
+  const origin = 'https://ipplay.top';
+  const context = await browser.newContext({serviceWorkers:'block'});
+  const serverConversions = [];
+  const pixelId = '2150104392567893';
+  const browserClick = ['trackSingle',pixelId,'AddToCart'];
+  let sdkLoads = 0;
+  try {
+    await context.route('**/*', async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.href === 'https://connect.facebook.net/en_US/fbevents.js') {
+        sdkLoads++;
+        return route.fulfill({contentType:'text/javascript',body:''});
+      }
+      if (address.origin !== origin) return route.abort();
+      if (address.pathname === '/api/landing/pixel/add-to-cart') {
+        serverConversions.push(address.pathname);
+        return route.fulfill({status:410});
+      }
+      if (address.pathname.startsWith('/api/')) return route.fulfill({json:{ok:true}});
+      const localPath = address.pathname === '/' ? '/thai-landing/' : address.pathname;
+      const asset = await context.request.get(new URL(localPath,url).href);
+      return route.fulfill({response:asset});
+    });
+    const page = await context.newPage();
+    for (const path of ['/', '/thai-landing/']) {
+      await page.goto(origin + path + '?lang=zh');
+      await expect(page.locator('#birth-submit')).toBeVisible();
+      const events = await page.evaluate(() => Array.from(window.fbq?.queue || [], args => Array.from(args)));
+      assert.deepEqual(events, [
+        ['set','autoConfig',false,pixelId], ['init',pixelId], ['track','PageView'],
+      ]);
+      await page.locator('#birth-submit').click();
+      const conversions = () => page.evaluate(() => window.fbq.queue.map(args => Array.from(args)).filter(args => args.includes('AddToCart')));
+      if (path === '/') await expect.poll(conversions).toEqual([browserClick]);
+      await page.locator('#birth-submit').click();
+      await page.evaluate(() => fateMetaClickWork);
+      assert.deepEqual(await conversions(),path === '/' ? [browserClick] : []);
+    }
+    assert.equal(sdkLoads,2);
+    await page.goto(origin + '/thai-landing/report.html?lang=zh');
+    assert.equal(await page.evaluate(() => typeof window.fbq), 'undefined');
+    await page.addInitScript(() => Object.defineProperty(navigator,'globalPrivacyControl',{value:true}));
+    await page.goto(origin + '/?lang=zh');
+    await page.locator('#birth-submit').click();
+    assert.equal(await page.evaluate(() => typeof window.fbq), 'undefined');
+    assert.equal(sdkLoads,2);
+    assert.deepEqual(serverConversions,[]);
+  } finally {
+    await context.close();
+  }
+});
+
 test('the native landing form creates a report without loading or waiting for Flutter', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
-  const pixelId = '2150104392567893';
-  const requests = [], posts = [], conversions = [];
+  const requests = [], posts = [];
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
   try {
@@ -70,12 +122,6 @@ test('the native landing form creates a report without loading or waiting for Fl
       requests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
-      if (address.pathname === '/api/landing/pixel/add-to-cart') {
-        conversions.push({owner:request.headers()['x-report-key'],event:request.postDataJSON()});
-        if (conversions.length === 1) return route.abort('failed');
-        if (conversions.length === 2) return route.fulfill({status:502,json:{code:'astro_meta_retry'}});
-        return route.fulfill({status:204});
-      }
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});

@@ -260,37 +260,58 @@ let fateUnstored = new Map(), fateRemoved = new Set(), fateStoredKeys = new Set(
 let fateSending = 0, fateRetryAt = 0, fateRetryCount = 0, fateSendTimer, fateDwellTimer;
 const fateTrackingAllowed = () => window.navigator?.globalPrivacyControl !== true && window.navigator?.doNotTrack !== '1';
 const fateMetaPixelId = '2150104392567893';
+const fateMetaSite = location.protocol === 'https:' && location.host === 'ipplay.top';
+function isFateMetaLanding() {
+  return fateMetaSite && ['/', '/index.html', '/thai-landing/', '/thai-landing/index.html'].includes(location.pathname);
+}
 let fateMetaPixelStarted = false;
 function trackFatePageView() {
-  if (!fateTrackingAllowed()) return;
+  if (fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed()) return;
   try {
-    const landing = new URL('.', document.baseURI).pathname;
-    if (location.pathname !== landing && location.pathname !== landing + 'index.html') return;
-    if (!fateMetaPixelStarted) {
-      if (!window.fbq) {
-        const fbq = function () {
-          if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);
-          else fbq.queue.push(arguments);
-        };
-        Object.assign(fbq, { push: fbq, loaded: true, version: '2.0', queue: [] });
-        window.fbq = window._fbq = fbq;
-        const script = document.createElement('script');
-        script.async = true;
-        script.src = 'https://connect.facebook.net/en_US/fbevents.js';
-        document.head.append(script);
-      }
-      // Send explicit landing events without automatic form or history tracking.
-      window.fbq.disablePushState = true;
-      window.fbq('set', 'autoConfig', false, fateMetaPixelId);
-      window.fbq('init', fateMetaPixelId);
-      window.fbq('track', 'PageView');
-      fateMetaPixelStarted = true;
+    if (!window.fbq) {
+      const fbq = function () {
+        if (fbq.callMethod) fbq.callMethod.apply(fbq, arguments);
+        else fbq.queue.push(arguments);
+      };
+      Object.assign(fbq, { push: fbq, loaded: true, version: '2.0', queue: [] });
+      window.fbq = fbq;
+      if (!window._fbq) window._fbq = fbq;
+      const script = document.createElement('script');
+      script.async = true;
+      script.src = 'https://connect.facebook.net/en_US/fbevents.js';
+      document.head.append(script);
     }
+    // Send explicit landing events without automatic form or history tracking.
+    window.fbq.disablePushState = true;
+    window.fbq('set', 'autoConfig', false, fateMetaPixelId);
+    window.fbq('init', fateMetaPixelId);
+    window.fbq('track', 'PageView');
+    fateMetaPixelStarted = true;
   } catch {
     // A tracking failure must never block report generation.
   }
 }
-let fateMetaClickWork = Promise.resolve(), fateMetaRetryTimer, fateMetaRetries = 0;
+trackFatePageView();
+const fateReadingClickKey = 'fate-meta-' + fateMetaPixelId + '-reading-click';
+let fateReadingClickQueued = false, fateMetaClickWork;
+
+function rememberFateReadingClick() {
+  fateReadingClickQueued = true;
+  try { window.localStorage.setItem(fateReadingClickKey, '1'); } catch {}
+}
+
+function queueFateReadingClick() {
+  if (!fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed()) return false;
+  try {
+    if (window.localStorage.getItem(fateReadingClickKey) === '1') fateReadingClickQueued = true;
+  } catch {}
+  if (fateReadingClickQueued) return true;
+  try {
+    window.fbq('trackSingle', fateMetaPixelId, 'AddToCart');
+  } catch { return false; }
+  rememberFateReadingClick();
+  return true;
+}
 
 function openFateClickStore() {
   return new Promise((resolve, reject) => {
@@ -301,84 +322,42 @@ function openFateClickStore() {
   });
 }
 
-function rememberFateClick(db, marker, initial) {
-  return new Promise((resolve, reject) => {
-    const transaction = db.transaction('add-to-cart', 'readwrite');
-    const store = transaction.objectStore('add-to-cart');
-    const read = store.get(marker);
-    let pending;
-    read.onsuccess = () => {
-      const previous = read.result;
-      // Preserve legacy markers so visitors previously counted are not sent again.
-      if (previous === true || previous === false) return;
-      // A fresh click must not resend an event already claimed by another tab.
-      // Background/page-resume retries have no `initial` value and may resume it.
-      pending = previous === undefined ? initial : initial ? undefined : previous;
-      if (previous === undefined && initial) store.add(initial, marker);
-    };
-    transaction.oncomplete = () => resolve(pending);
-    transaction.onabort = () => reject(transaction.error);
-  });
-}
-
-async function flushFateReadingClick(initial, recorded) {
-  if (!fateTrackingAllowed()) return false;
+async function queueFirstFateReadingClick() {
   const owner = fateOwnerKey();
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
   const marker = fateHex(new Uint8Array(digest));
   const db = await openFateClickStore();
   try {
-    const event = await rememberFateClick(db, marker, initial);
-    recorded();
-    if (!event || !fateTrackingAllowed() || window.navigator?.onLine === false) return false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 12000);
-    let response;
-    try {
-      response = await fetch('/api/landing/pixel/add-to-cart', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Report-Key': owner },
-        body: JSON.stringify(event), keepalive: true, signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (response.status !== 204 && response.status !== 410) return response.status === 429 || response.status >= 500;
     await new Promise((resolve, reject) => {
       const transaction = db.transaction('add-to-cart', 'readwrite');
-      transaction.objectStore('add-to-cart').put(response.status === 204, marker);
+      const store = transaction.objectStore('add-to-cart');
+      const read = store.get(marker);
+      read.onsuccess = () => {
+        if (!fateTrackingAllowed()) return;
+        // A confirmed legacy click counts. Pending or expired clicks count only on a fresh press.
+        if (read.result === true) rememberFateReadingClick();
+        else if (queueFateReadingClick()) store.put(true, marker);
+      };
       transaction.oncomplete = resolve;
       transaction.onabort = () => reject(transaction.error);
     });
-    return false;
   } finally {
     db.close();
   }
 }
 
-function retryFateReadingClick(initial, recorded = () => {}) {
-  clearTimeout(fateMetaRetryTimer);
-  fateMetaRetryTimer = undefined;
-  fateMetaClickWork = fateMetaClickWork.then(() => flushFateReadingClick(initial, recorded)).catch(() => true).then(retry => {
-    recorded();
-    if (!retry) fateMetaRetries = 0;
-    if (retry && fateTrackingAllowed() && window.navigator?.onLine !== false && document.visibilityState === 'visible' &&
-        fateMetaRetryTimer === undefined && fateMetaRetries < 3) {
-      fateMetaRetryTimer = setTimeout(() => retryFateReadingClick(), 3000 * 2 ** fateMetaRetries++);
-    }
-  });
-}
-
 function trackFateViewReadingClick() {
-  if (!fateTrackingAllowed()) return Promise.resolve();
-  const event = { event_time: Math.floor(Date.now() / 1000), source_path: location.pathname };
-  return new Promise(resolve => {
-    // Give the local record time to survive navigation without waiting for Meta.
-    const timer = setTimeout(resolve, 300);
-    retryFateReadingClick(event, () => {
-      clearTimeout(timer);
-      resolve();
-    });
-  });
+  if (!fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed() || fateReadingClickQueued) return Promise.resolve();
+  if (!fateMetaClickWork) {
+    // Release the caller after 300 ms. A pending lookup may still find a confirmed legacy click.
+    let timer;
+    const deadline = new Promise(resolve => { timer = setTimeout(resolve, 300); });
+    const recording = queueFirstFateReadingClick()
+      .catch(() => { queueFateReadingClick(); })
+      .finally(() => { clearTimeout(timer); fateMetaClickWork = undefined; });
+    fateMetaClickWork = Promise.race([recording, deadline]);
+  }
+  return fateMetaClickWork;
 }
 const fateState = () => document.visibilityState === 'hidden' ? 'hidden' : 'visible';
 const fateEventKey = item => `${item.visit.id}:${item.event.sequence}`;
@@ -587,13 +566,8 @@ window.addEventListener('pageshow', event => {
     rememberFateVisit();
     fateVisibility(fateState());
   }
-  if (fateTrackingAllowed()) retryFateReadingClick();
 });
-window.addEventListener('online', () => {
-  scheduleFateActivity(0);
-  fateMetaRetries = 0;
-  if (fateTrackingAllowed()) retryFateReadingClick();
-});
+window.addEventListener('online', () => scheduleFateActivity(0));
 // Capture the entry's state before Flutter manages browser history.
 try { fateVisitContext(); } catch {}
 let fateReportWarm, fateReportAppStarting = false;
@@ -679,7 +653,6 @@ window.fateH5 = {
         completed=true;
         rememberFateVisit();
         window.fateBoot.ready();
-        trackFatePageView();
       };
       // Meta WebViews can suspend animation frames while their browser chrome is
       // settling. Never make the native-to-Flutter handoff depend on rAF alone.

@@ -38,7 +38,8 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   window.localStorage = makeStorage(local);
   window.sessionStorage = makeStorage(storage);
   const rootStyle = { setProperty: vi.fn() };
-  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
+  const document = { createElement: (_tag: string) => ({}), head: { append: vi.fn() },
+    baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
   const fetch = options.fetch ?? vi.fn().mockImplementation(async (_url, options) => ({
     ok: true, json: async () => ({ ok: true, accepted_sequences: JSON.parse(options.body).events.map((event: any) => event.sequence) }),
   }));
@@ -89,37 +90,41 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("deduplicates the reading-button conversion across tabs and posts only the landing path", async () => {
+const browserReadingEvent = ["trackSingle", "2150104392567893", "AddToCart"];
+const readingEvents = (page: ReturnType<typeof openDocument>) =>
+  Array.from(page.window.fbq?.queue ?? [], (args: ArrayLike<unknown>) => Array.from(args)).filter(args => args.includes("AddToCart"));
+
+it.each([
+  ["new", undefined, 1, false], ["pending", { event_time: 1, source_path: "/" }, 1, false],
+  ["expired", false, 1, false], ["confirmed", true, 0, false],
+  ["slow new", undefined, 1, true], ["slow confirmed", true, 0, true],
+] as const)("handles a %s reading click across tabs via the browser Pixel", async (_state, previous, expected, slow) => {
   vi.useRealTimers();
   const owner = "a".repeat(48);
   const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
   const local = new Map([["astro-life-report-key", owner]]);
-  const markers = new Set(["line-claim:" + readingMarker]);
-  const values = new Map<string,unknown>([...markers].map(marker => [marker,true]));
+  const values = new Map<string,unknown>([["line-claim:" + readingMarker, true]]);
+  if (previous !== undefined) values.set(readingMarker, previous);
+  let releaseReads!: () => void;
+  const readsReady = new Promise<void>(resolve => { releaseReads = resolve; });
+  if (!slow) releaseReads();
   const db = {
-    close() {},
+    close: vi.fn(),
     transaction() {
       const tx = {
         oncomplete: () => {}, onabort: () => {},
         objectStore: () => ({
           get(marker: string) {
             const request = { result: undefined as unknown, onsuccess: () => {} };
-            queueMicrotask(() => {
+            void readsReady.then(() => {
               request.result = values.get(marker);
               request.onsuccess();
               queueMicrotask(() => tx.oncomplete());
             });
             return request;
           },
-          add(value: unknown, marker: string) {
-            if (values.has(marker)) return queueMicrotask(() => tx.onabort());
-            markers.add(marker);
-            values.set(marker,value);
-          },
           put(value: unknown, marker: string) {
-            markers.add(marker);
             values.set(marker,value);
-            queueMicrotask(() => tx.oncomplete());
           },
         }),
       };
@@ -135,35 +140,60 @@ it("deduplicates the reading-button conversion across tabs and posts only the la
   };
   const fetch = vi.fn().mockResolvedValue({});
   const options = {
-    url: "https://fate.example/thai-landing/?lang=zh&utm_source=test-ad",
+    url: "https://ipplay.top/thai-landing/?lang=zh&utm_source=test-ad",
     local, indexedDB, fetch,
     cookie: { value: "_fbp=fb.1.123456789.2345; _fbc=fb.1.123456789.adClick; another=private-data" },
   };
   const a = openDocument(new Map(), false, options);
   const b = openDocument(new Map(), false, options);
-  expect(fetch).not.toHaveBeenCalled();
-  await Promise.all([a.h5.trackViewReadingClick(), b.h5.trackViewReadingClick()]);
-  expect(fetch).toHaveBeenCalledOnce();
-  expect(markers).toContain(readingMarker);
-  const [destination, request] = fetch.mock.calls[0];
-  expect(new URL(destination,options.url).pathname).toBe("/api/landing/pixel/add-to-cart");
-  expect(request).toMatchObject({ method:"POST", keepalive:true });
-  expect(request.headers).toMatchObject({"Content-Type":"application/json","X-Report-Key":owner});
-  expect(JSON.parse(request.body)).toMatchObject({source_path:"/thai-landing/"});
+  a.emit("online");
+  a.emit("pageshow", {persisted:true});
+  expect(readingEvents(a)).toEqual([]);
+  const firstClick = a.h5.trackViewReadingClick();
+  await Promise.all([firstClick, b.h5.trackViewReadingClick()]);
+  if (slow) {
+    expect([...readingEvents(a), ...readingEvents(b)]).toEqual([]);
+    expect(a.h5.trackViewReadingClick()).toBe(firstClick);
+    releaseReads();
+    await vi.waitFor(() => expect(db.close).toHaveBeenCalledTimes(2));
+  }
+  expect([...readingEvents(a), ...readingEvents(b)]).toEqual(expected ? [browserReadingEvent] : []);
+  expect(values.get(readingMarker)).toBe(true);
   const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
   await privatePage.h5.trackViewReadingClick();
-  expect(fetch).toHaveBeenCalledOnce();
+  expect(privatePage.window.fbq).toBeUndefined();
+  expect(fetch).not.toHaveBeenCalled();
 });
 
-it("finishes reading-button tracking when click deduplication stalls", async () => {
-  const page = openDocument(new Map(), false, { indexedDB: { open: () => ({}) } });
+it("releases repeated presses without counting an unverified click when embedded-browser storage stalls", async () => {
+  const page = openDocument(new Map(), true, { url: "https://ipplay.top/", indexedDB: { open: () => ({}) } });
   const complete = vi.fn();
-  const result = page.h5.trackViewReadingClick().then(complete);
+  const result = page.h5.trackViewReadingClick();
+  void result.then(complete);
   await vi.advanceTimersByTimeAsync(299);
   expect(complete).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   await result;
+  expect(page.h5.trackViewReadingClick()).toBe(result);
+  expect(complete).toHaveBeenCalledOnce();
+  expect(readingEvents(page)).toEqual([]);
   expect(page.fetch).not.toHaveBeenCalled();
+});
+
+it("remembers clicks across reloads without IndexedDB and ignores the report and other hosts", async () => {
+  const local = new Map<string, string>();
+  const landing = () => openDocument(new Map(), false, { url: "https://ipplay.top/", local });
+  const first = landing(), reload = landing();
+  await first.h5.trackViewReadingClick();
+  await reload.h5.trackViewReadingClick();
+  expect(readingEvents(first)).toEqual([browserReadingEvent]);
+  expect(readingEvents(reload)).toEqual([]);
+  for (const url of ["https://ipplay.top/thai-landing/report.html", "https://fatehoro.top/", "http://127.0.0.1/"]) {
+    const page = openDocument(new Map(), false, { url });
+    await page.h5.trackViewReadingClick();
+    expect(page.window.fbq).toBeUndefined();
+    expect(page.fetch).not.toHaveBeenCalled();
+  }
 });
 
 it("does not record a visit when tracking is disabled", () => {
@@ -550,7 +580,7 @@ it("keeps the landing form independent from Flutter startup", () => {
 });
 
 it("publishes every H5 route from the React-only entry", () => {
-  expect(buildSource).toContain("writeFile(indexPath,index)");
+  expect(buildSource).toContain("writeFile(indexPath,index.replace('<!-- FATE_LANDING_PIXEL -->',noScriptPixel))");
   expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index)");
   expect(buildSource).toContain("writeFile(path.join(generated,page),index)");
   expect(buildSource).not.toContain("flutter(['build','web'");
