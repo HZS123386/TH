@@ -1,6 +1,7 @@
 """Package the existing applications without local users or build-time secrets."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -18,9 +19,9 @@ PRIVATE = ROOT.parent / 'output' / 'deploy'
 SKIP = {'__pycache__', '.pytest_cache', '.ruff_cache', 'tests', 'node_modules', '.git'}
 
 
-def copy_tree(source: Path, target: Path):
+def copy_tree(source: Path, target: Path, *, skip=SKIP):
     shutil.copytree(source, target, symlinks=False,
-                    ignore=lambda _directory, names: [name for name in names if name in SKIP or name.endswith(('.pyc', '.pyo'))])
+                    ignore=lambda _directory, names: [name for name in names if name in skip or name.endswith(('.pyc', '.pyo'))])
 
 
 def offload_wasm(site: Path, release: Path, storage_base: str):
@@ -65,34 +66,7 @@ def offload_wasm(site: Path, release: Path, storage_base: str):
     return uploads
 
 
-def prepare(release: Path, version: str):
-    database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
-    if not database_url.startswith(('postgresql://', 'postgres://')) or any(char in database_url for char in '\r\n'):
-        raise SystemExit('Set FATE_DEPLOY_DATABASE_URL to the migrated server PostgreSQL database.')
-    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
-    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
-        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
-    context = release / 'context'
-    context.mkdir(parents=True)
-    for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
-        shutil.copy2(ROOT / 'deploy' / name, context / name)
-    copy_tree(TH / 'backend', context / 'TH' / 'backend')
-    copy_tree(TH / 'h5_admin', context / 'TH' / 'h5_admin')
-    copy_tree(TH / 'scripts', context / 'TH' / 'scripts')
-    for directory in ('content', 'locales', 'data'):
-        copy_tree(TH / 'src' / directory, context / 'TH' / 'src' / directory)
-    shutil.copy2(TH / 'package.json', context / 'TH' / 'package.json')
-    copy_tree(TH / 'node_modules' / 'thai-astrology', context / 'TH' / 'node_modules' / 'thai-astrology')
-    site = context / 'western-astrology-h5 4' / 'site'
-    copy_tree(ROOT / 'site', site)
-    wasm_objects = offload_wasm(site, release, os.environ.get('FATE_H5_WASM_BASE_URL', '').strip())
-
-    env = {}
-    for line in (TH / '.env').read_text(encoding='utf-8-sig').splitlines():
-        if not line.strip() or line.lstrip().startswith('#') or '=' not in line:
-            continue
-        key, value = line.split('=', 1)
-        env[key.strip()] = value.strip().strip('"').strip("'")
+def write_runtime_env(release: Path, env: dict[str, str], database_url: str):
     if not all(env.get(key) for key in ('QWEN_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL')):
         raise RuntimeError('The report model server configuration is incomplete')
     config = {
@@ -145,10 +119,46 @@ def prepare(release: Path, version: str):
         raise RuntimeError('Western landing reports require Roxy to be enabled')
     # This file is transferred separately and never enters the Docker build context.
     (release / 'runtime.env').write_text(''.join(f'{key}={value}\n' for key, value in config.items()), encoding='utf-8', newline='\n')
+
+
+def prepare(release: Path, version: str, *, application_only: bool = False):
+    database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
+    if not application_only and (not database_url.startswith(('postgresql://', 'postgres://'))
+                                 or any(char in database_url for char in '\r\n')):
+        raise SystemExit('Set FATE_DEPLOY_DATABASE_URL to the migrated server PostgreSQL database.')
+    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
+    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
+        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
+    context = release / 'context'
+    context.mkdir(parents=True)
+    for name in ('Dockerfile', 'compose.yaml', 'compose.pay.yaml', 'publish_proxy.py', 'start_pay_server.py',
+                 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro', 'Caddyfile.pay'):
+        shutil.copy2(ROOT / 'deploy' / name, context / name)
+    copy_tree(TH / 'backend', context / 'TH' / 'backend')
+    copy_tree(TH / 'h5_admin', context / 'TH' / 'h5_admin', skip=SKIP | {'docs'})
+    copy_tree(TH / 'scripts', context / 'TH' / 'scripts')
+    for directory in ('content', 'locales', 'data'):
+        copy_tree(TH / 'src' / directory, context / 'TH' / 'src' / directory)
+    shutil.copy2(TH / 'package.json', context / 'TH' / 'package.json')
+    copy_tree(TH / 'node_modules' / 'thai-astrology', context / 'TH' / 'node_modules' / 'thai-astrology')
+    site = context / 'western-astrology-h5 4' / 'site'
+    copy_tree(ROOT / 'site', site)
+    wasm_objects = offload_wasm(site, release, os.environ.get('FATE_H5_WASM_BASE_URL', '').strip())
+
+    env = {}
+    for line in (TH / '.env').read_text(encoding='utf-8-sig').splitlines():
+        if not line.strip() or line.lstrip().startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        env[key.strip()] = value.strip().strip('"').strip("'")
+    if not application_only:
+        write_runtime_env(release, env, database_url)
     (context / '.dockerignore').write_text('*.env\n.env*\ndata/\n*.pem\n*.key\n', encoding='utf-8')
 
-    sensitive = [database_url, *(value for key, value in env.items() if value and
-                                any(part in key for part in ('API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'DATABASE_URL')))]
+    sensitive = [value for key, value in env.items() if value and
+                 any(part in key for part in ('API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'DATABASE_URL'))]
+    if database_url:
+        sensitive.append(database_url)
     manifest = []
     for path in sorted(context.rglob('*')):
         if not path.is_file():
@@ -183,13 +193,13 @@ def verified_generated_directory(path: Path):
         raise RuntimeError('Existing output is not a recognized FATE release; leave it unchanged')
 
 
-def main():
+def main(*, application_only: bool = False):
     PRIVATE.mkdir(parents=True, exist_ok=True)
     staging, latest, previous = (PRIVATE / name for name in ('.building', 'latest', 'previous'))
     # A fixed staging directory prevents simultaneous runs from mixing releases.
     staging.mkdir()
     try:
-        metadata = prepare(staging, datetime.now().strftime('%Y%m%d-%H%M%S'))
+        metadata = prepare(staging, datetime.now().strftime('%Y%m%d-%H%M%S'), application_only=application_only)
         for path in (latest, previous):
             if path.exists():
                 verified_generated_directory(path)
@@ -215,4 +225,7 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--application-only', action='store_true',
+                        help='Package the application and use runtime settings from the target server')
+    main(application_only=parser.parse_args().application_only)

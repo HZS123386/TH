@@ -49,3 +49,10 @@ id_ed25519
 *.keystore
 *.p12
 *.mobileprovision
+
+# Local delivery backup and environment
+/database/
+/配置备份/
+/文件清单.json
+/版本信息.txt
+/复制内容与启动说明.txt

@@ -26,7 +26,8 @@ def release(tmp_path, monkeypatch):
     for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js'):
         (tarot_build / file).write_text('compiled Tarot fixture', encoding='utf-8')
     (module.ROOT / 'deploy').mkdir(parents=True)
-    for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
+    for name in ('Dockerfile', 'compose.yaml', 'compose.pay.yaml', 'publish_proxy.py', 'start_pay_server.py',
+                 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro', 'Caddyfile.pay'):
         (module.ROOT / 'deploy' / name).write_text('deployment fixture', encoding='utf-8')
     (module.ROOT / 'site').mkdir()
     (module.ROOT / 'site/index.html').write_text('compiled landing', encoding='utf-8')
@@ -64,6 +65,7 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
     assert 'H5_NATAL_PROVIDER=pyephem-deepseek' in runtime and 'DEEPSEEK_MODEL=deepseek-flash' in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:
         names = archive.getnames()
+        assert 'Caddyfile.pay' in names
         assert 'TH/backend/tarot_web/dist/tarot-domain.js' in names
         assert 'TH/backend/tarot_web/dist/reading.js' in names
         assert not any('.env' in name or 'sabai.db' in name for name in names)
@@ -107,6 +109,22 @@ def test_runtime_rejects_test_payment_gateway_in_production(release):
     with pytest.raises(RuntimeError, match='Production Sunlands'):
         release.main()
     assert not (release.PRIVATE / 'latest').exists()
+
+
+def test_application_only_packages_admin_without_local_settings(release, monkeypatch):
+    monkeypatch.delenv('FATE_DEPLOY_DATABASE_URL', raising=False)
+    admin = release.TH / 'h5_admin'
+    (admin / 'docs').mkdir()
+    (admin / 'docs/local-admin-screenshot.txt').write_text('local admin data', encoding='utf-8')
+    (admin / 'web').mkdir()
+    (admin / 'web/index.html').write_text('admin page', encoding='utf-8')
+    release.main(application_only=True)
+    latest = release.PRIVATE / 'latest'
+    assert not (latest / 'runtime.env').exists()
+    with tarfile.open(latest / 'application.tar.gz') as archive:
+        assert 'TH/h5_admin/web/index.html' in archive.getnames()
+        assert 'TH/h5_admin/docs' not in archive.getnames()
+        assert 'compose.pay.yaml' in archive.getnames()
 
 
 def test_unrecognized_existing_output_is_preserved(release):

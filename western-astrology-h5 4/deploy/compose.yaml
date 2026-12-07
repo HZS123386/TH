@@ -25,7 +25,7 @@ services:
       - "1"
       - --proxy-headers
       - --forwarded-allow-ips
-      - "172.30.88.2"
+      - "${ASTRO_GATEWAY_IP:-172.30.88.2}"
     volumes:
       - /opt/astro-life-report/shared/data:/app/TH/data
     networks:

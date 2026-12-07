@@ -1,0 +1,47 @@
+name: astro-life-report-pay
+
+services:
+  astro-life-report-pay:
+    extends:
+      file: compose.yaml
+      service: app
+    image: astro-life-report-pay:${ASTRO_RELEASE:?Set ASTRO_RELEASE}
+    container_name: astro-life-report-pay
+    env_file: !override
+      - path: /opt/astro-life-report-pay/shared/runtime.env
+        format: raw
+    volumes: !override
+      - /opt/astro-life-report-pay/shared/data:/app/TH/data
+    networks: !override
+      gateway: {}
+      data: {}
+    depends_on:
+      astro-pay-db:
+        condition: service_healthy
+
+  astro-pay-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - path: /opt/astro-life-report-pay/shared/postgres.env
+        format: raw
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks:
+      data: {}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    mem_limit: 512m
+
+networks:
+  gateway:
+    external: true
+    name: ${ASTRO_GATEWAY_NETWORK:?Set ASTRO_GATEWAY_NETWORK}
+  data:
+    internal: true
+
+volumes:
+  postgres: {}

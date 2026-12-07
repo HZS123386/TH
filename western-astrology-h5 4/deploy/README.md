@@ -52,6 +52,28 @@ sudo docker compose logs --tail 80 app
 
 新旧域名和原 IP 属于不同浏览器来源，已有报告访问凭证不会自动转到新域名。保留旧域名及原 IP 入口供已有访客查看历史报告，不把访问凭证放进 URL，也不强制将历史报告链接跳到新域名。
 
+### 占星支付子域名
+
+`pay.ipplay.top` 承载占星 H5 和支付接口，`pay-admin.ipplay.top/admin/` 承载运营后台。两者使用同一个新后端 `astro-life-report-pay`，数据库由 `compose.pay.yaml` 管理。Caddy 用 `Caddyfile.pay` 添加两个站点。
+
+在 `ipplay.top` 的权威 DNS 添加主机记录 `pay` 和 `pay-admin`，A 记录指向当前网关公网地址。使用 `prepare_release.py --application-only` 打包，在服务器校验包的 SHA-256 并解压到 `/opt/astro-life-report-pay/releases/<版本>`，再从该版本运行启动脚本。
+
+```sh
+python3 start_pay_server.py
+```
+
+启动脚本从现有生产服务读取正式商户、后台账号和报告服务的配置，保存到支付服务自己的私有 `runtime.env`。独立数据库通过现有 Alembic 迁移初始化。占星支付使用以下设置。
+
+```dotenv
+H5_CHECKOUT_ENABLED=true
+SUNLANDS_PAYMENT_REQUIRED=true
+SUNLANDS_ORDER_ONLY=true
+SUNLANDS_BASE_URL=https://api-prod.sunlands.com
+SUNLANDS_H5_RETURN_URL=https://pay.ipplay.top/thai-landing/report.html
+```
+
+占星下单和收银台启动会校验回跳域名。新支付从 `https://pay.ipplay.top/thai-landing/` 进入，已有报告使用原访问链接。核对新域名的 HTTPS、回跳页和 `/health` 后使用外部服务替身验收支付链路。
+
 ## 首屏资源
 
 本地构建现已切换为 Flutter Web。发布时继续复制 `site/`，不需要在服务器安装 Flutter；后端挂载 `/thai-landing/` 的方式和报告数据库位置保持一致。构建必须使用相同的 base 路径。`.mjs` 应返回 JavaScript MIME，`.wasm` 应返回 `application/wasm`，字体和视频须能从同源访问。下述旧版响应式图片方案仅适用于历史 React 构建；新版使用本地 Flutter 渲染引擎与字体，实际校验记录见 `../docs/FLUTTER_H5_MIGRATION.md`。
