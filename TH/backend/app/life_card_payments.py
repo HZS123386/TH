@@ -38,6 +38,8 @@ SUNLANDS_LOAD_CHECKOUT = "/tradeApi/trade/loadCheckout"
 SUNLANDS_PAY_SINGLE = "/tradeApi/trade/paySingle"
 TAROT_QUOTE_TTL = 60
 TAROT_QUOTE_LIMIT = 512
+H5_PAYMENT_RECHECK_INTERVAL = 15
+H5_PAYMENT_RECHECK_WINDOW = 3 * 86400
 SUNLANDS_METHODS = (
     "FM_ANTOM_LINEPAY", "FM_PAYPAL", "FM_ANTOM_TRUEMONEY",
     "FM_ANTOM_PIX", "FM_ANTOM_PAGALEVE", "FM_ANTOM_MERCADOPAGO_BR",
@@ -431,8 +433,9 @@ class LifeCardPayments:
         if (data.get("orderNumber") != order["order_number"] or data.get("currency") != order["currency"]
                 or _sunlands_money(data.get("totalAmount")) != amount or due not in (0, amount)):
             raise HTTPException(409, "life_checkout_unavailable")
+        status = data.get("paymentStatus")
         if due == 0:
-            return form, [], True
+            return form, [], True, status
         banks = data.get("payBankList")
         if not isinstance(banks, list):
             raise HTTPException(503, "life_checkout_unavailable")
@@ -445,7 +448,7 @@ class LifeCardPayments:
             maximum = _sunlands_money(bank.get("payMaxLimitAmount", amount))
             if minimum is not None and maximum is not None and minimum <= amount <= maximum:
                 accepted.add(bank["payMethodCode"])
-        return form, [method for method in SUNLANDS_METHODS if method in accepted], False
+        return form, [method for method in SUNLANDS_METHODS if method in accepted], False, status
 
     @staticmethod
     def _tarot_quote_key(order, language, device_type):
@@ -477,11 +480,62 @@ class LifeCardPayments:
                 RETURNING reference
             """, (row["reference"],)).fetchone() is not None
 
+    @staticmethod
+    def _h5_wallet(row):
+        # Older orders could have opened the cashier before wallet attempts were recorded.
+        return json.loads(row["sunlands_order"]).get("h5Wallet", {})
+
+    def _save_h5_wallet(self, reference, previous, wallet):
+        with self.store.connect() as db:
+            return db.execute("""
+                UPDATE life_card_payments
+                SET sunlands_order=jsonb_set(sunlands_order::jsonb, '{h5Wallet}', %s::jsonb)::text
+                WHERE reference=%s AND provider_order IS NULL
+                  AND COALESCE(sunlands_order::jsonb->'h5Wallet', '{}'::jsonb)=%s::jsonb
+                RETURNING reference
+            """, (json.dumps(wallet), reference, json.dumps(previous))).fetchone() is not None
+
+    @staticmethod
+    def _closed_h5_bank_orders(wallet, line, pay, amount):
+        attempts = pay.get("payDetails")
+        if (wallet is None or "closedBankOrders" in wallet or line.get("subOrderStatus") != "UNPAID"
+                or pay.get("currency") != "THB" or _sunlands_money(pay.get("paidAmount")) != 0
+                or _sunlands_money(pay.get("totalAmount")) != amount or not isinstance(attempts, list)):
+            return None
+        if not attempts:
+            return [] if wallet == {} else None
+        previous = set(wallet.get("previousBankOrders", ()))
+        closed = set()
+        found_current = False
+        for attempt in attempts:
+            number = _platform_number(attempt.get("bankOrderNumber")) if isinstance(attempt, dict) else None
+            if not number or number in closed or attempt.get("payStatus") != "CANCELLED" or attempt.get("tradeStatus") != "fail":
+                return None
+            closed.add(number)
+            method = attempt.get("methodCode")
+            if (number not in previous and method in SUNLANDS_METHODS and wallet.get("method", method) == method
+                    and _sunlands_money(attempt.get("amount")) == amount):
+                found_current = True
+        return sorted(previous | closed) if found_current else None
+
     async def sunlands_methods(self, report_id, language, *, device_type=None):
-        order = self.existing_sunlands(report_id)
+        row = self.order_for(report_id)
+        order = self._existing_sunlands_view(row)
         if order is None:
             raise HTTPException(409, "life_payment_required")
-        _, methods, check_payment = await self._sunlands_checkout(order, language, device_type=device_type)
+        if row["provider_order"] is not None:
+            return {"methods": [], "check_payment": True}
+        wallet = self._h5_wallet(row)
+        if wallet is not None and "closedBankOrders" not in wallet:
+            method = wallet.get("method")
+            can_resume = method in SUNLANDS_METHODS and _sunlands_payment_redirect(wallet.get("redirectUrl"))
+            return {"methods": [method] if can_resume else [], "check_payment": False,
+                    "wallet_state": "resume" if can_resume else "check_only"}
+        _, methods, check_payment, status = await self._sunlands_checkout(order, language, device_type=device_type)
+        if wallet is not None and not check_payment:
+            if wallet["closedBankOrders"] and status != "CANCELLED":
+                return {"methods": [], "check_payment": False, "wallet_state": "check_only"}
+            return {"methods": methods, "check_payment": False, "wallet_state": "retry"}
         return {"methods": methods, "check_payment": check_payment}
 
     @property
@@ -516,19 +570,29 @@ class LifeCardPayments:
                 raise HTTPException(409, "life_payment_required")
             if row["provider_order"] is not None:
                 return {"redirect_url": None}
+            is_h5 = tarot_receipt_hash is None
+            wallet = self._h5_wallet(row) if is_h5 else None
+            closed_bank_orders = wallet.get("closedBankOrders") if wallet is not None else None
+            if wallet is not None and closed_bank_orders is None:
+                target = _sunlands_payment_redirect(wallet.get("redirectUrl")) if wallet.get("method") == method else None
+                return {"redirect_url": target}
             started = time.monotonic()
             first_prepared_attempt = self._consume_tarot_preparation(row)
             cached = self._tarot_quotes.get(self._tarot_quote_key(order, language, device_type)) if tarot_receipt_hash else None
             prepared = cached[1] if cached and cached[0] > time.monotonic() else None
             if prepared and first_prepared_attempt and method in prepared[1]:
-                saved_form, methods, check_payment = prepared
+                saved_form, methods, check_payment, status = prepared
                 form = saved_form.copy()
                 quote_source = "prepared"
             else:
                 prepared_sign = prepared[0]["sign"] if prepared else None
-                form, methods, check_payment = await self._sunlands_checkout(order, language, device_type=device_type,
-                                                                            gateway=gateway, prepared_sign=prepared_sign)
+                form, methods, check_payment, status = await self._sunlands_checkout(
+                    order, language, device_type=device_type, gateway=gateway, prepared_sign=prepared_sign,
+                )
                 quote_source = "saved_sign" if prepared_sign else "fresh"
+            if closed_bank_orders and (check_payment or status != "CANCELLED"):
+                self._save_h5_wallet(order["reference"], wallet, {k: v for k, v in wallet.items() if k != "closedBankOrders"})
+                return {"redirect_url": None}
             if check_payment:
                 return {"redirect_url": None}
             if method not in methods:
@@ -539,6 +603,13 @@ class LifeCardPayments:
                 if not return_url:
                     raise HTTPException(503, "life_checkout_return_unavailable")
                 form["payBizContent"] = json.dumps({"versionCode": "NEW", "successRedirectUrl": return_url})
+            if is_h5:
+                # Record the attempt before the wallet call. A timeout may still have opened a payment.
+                attempt = {"method": method}
+                if closed_bank_orders:
+                    attempt["previousBankOrders"] = closed_bank_orders
+                if not self._save_h5_wallet(order["reference"], wallet, attempt):
+                    return {"redirect_url": None}
             pay_started = time.monotonic()
             data = await self._sunlands_checkout_post(SUNLANDS_PAY_SINGLE, form, language, "life_checkout_start_failed",
                                                       gateway=gateway)
@@ -553,6 +624,8 @@ class LifeCardPayments:
                 # Use only the selected channel's navigable link.
                 if (target and target != data.get("cashierUrl")
                         and isinstance(redirect_method, str) and redirect_method.lower() == "get"):
+                    if is_h5 and not self._save_h5_wallet(order["reference"], attempt, {**attempt, "redirectUrl": target}):
+                        return {"redirect_url": None}
                     host = urlsplit(target).hostname
                     action = "-"
                     if method == "FM_PAYPAL" and (host == "paypal.com" or host.endswith(".paypal.com")):
@@ -597,6 +670,8 @@ class LifeCardPayments:
                    "attemptCount": 1, "attemptStartedAt": time.time(), "attempts": []}
         if prepare_only:
             details["tarotPreparationOnly"] = True
+        if report_id is not None:
+            details["h5Wallet"] = None
         with self.store.connect() as db:
             db.execute("LOCK TABLE life_card_payments IN SHARE ROW EXCLUSIVE MODE")
             order = self._select_order(db, report_id, tarot_receipt_hash)
@@ -744,6 +819,52 @@ class LifeCardPayments:
                               (number, self.settings.sunlands_base_url,
                                "sunlands:" + self.settings.sunlands_app_key)).fetchone()
 
+    def _claim_h5_payment_checks(self):
+        now = time.time()
+        with self.store.connect() as db:
+            return db.execute("""
+                WITH due AS (
+                    SELECT reference, (sunlands_order::jsonb->>'createdAt')::double precision AS created,
+                           COALESCE((sunlands_order::jsonb->>'h5RecheckAfter')::double precision,
+                                    (sunlands_order::jsonb->>'createdAt')::double precision + 45) AS next_check
+                    FROM life_card_payments
+                    WHERE report_id IS NOT NULL AND provider_order IS NULL
+                      AND sunlands_gateway=%s AND merchant=%s AND sunlands_order_number IS NOT NULL
+                      AND sunlands_order::jsonb->>'state'='CREATED'
+                      AND sunlands_order::jsonb->'h5Wallet'->>'method' IS NOT NULL
+                      AND sunlands_order::jsonb->'h5Wallet'->'closedBankOrders' IS NULL
+                      AND (sunlands_order::jsonb->>'createdAt')::double precision >= %s
+                      AND COALESCE((sunlands_order::jsonb->>'h5RecheckAfter')::double precision,
+                                   (sunlands_order::jsonb->>'createdAt')::double precision + 45) <= %s
+                    ORDER BY next_check, reference LIMIT 6 FOR UPDATE SKIP LOCKED
+                )
+                UPDATE life_card_payments p SET sunlands_order=jsonb_set(
+                    p.sunlands_order::jsonb, '{h5RecheckAfter}',
+                    to_jsonb(%s::double precision + CASE WHEN due.created >= %s THEN 120 ELSE 1800 END)
+                )::text FROM due WHERE p.reference=due.reference AND p.provider_order IS NULL
+                RETURNING p.*
+            """, (self.settings.sunlands_base_url, "sunlands:" + self.settings.sunlands_app_key,
+                  now - H5_PAYMENT_RECHECK_WINDOW, now, now, now - 3600)).fetchall()
+
+    async def reconcile_h5_payments(self, stop, on_paid):
+        while not stop.is_set():
+            try:
+                orders = await asyncio.to_thread(self._claim_h5_payment_checks)
+                results = await asyncio.gather(*(self.confirm_sunlands(order, line_delivery=True) for order in orders),
+                                               return_exceptions=True)
+                if any(result is True for result in results):
+                    on_paid()
+                for result in results:
+                    if isinstance(result, Exception):
+                        PAYMENT_LOG.warning("H5 payment reconciliation deferred: %s",
+                                            result.detail if isinstance(result, HTTPException) else type(result).__name__)
+            except psycopg.Error:
+                PAYMENT_LOG.exception("H5 payment reconciliation scan failed")
+            try:
+                await asyncio.wait_for(stop.wait(), H5_PAYMENT_RECHECK_INTERVAL)
+            except TimeoutError:
+                pass
+
     async def confirm_sunlands(self, order, notification=None, *, line_delivery=False):
         if not order:
             return False
@@ -778,6 +899,7 @@ class LifeCardPayments:
                  "endpoint": SUNLANDS_QUERY_ORDER, "requestSummary": form, "status": "CHECK_FAILED"}
         error_code = "life_payment_check_unavailable"
         paid = False
+        closed_bank_orders = None
         try:
             response = await self._sunlands_post(SUNLANDS_QUERY_ORDER, urlencode(form).encode(),
                                                  "application/x-www-form-urlencoded")
@@ -847,6 +969,8 @@ class LifeCardPayments:
             else:
                 paid = result["orderStatus"] == "PAID"
                 check["status"] = "PAID" if paid else "PENDING"
+                if not paid and received == 0 and remaining == amount and notification is None and order["report_id"] is not None:
+                    closed_bank_orders = self._closed_h5_bank_orders(self._h5_wallet(order), line, pay, amount)
         except (httpx.HTTPError, ValueError) as error:
             check["errorType"] = type(error).__name__
         if check["status"] == "CHECK_FAILED":
@@ -866,6 +990,9 @@ class LifeCardPayments:
                 return True
             saved["paymentChecks"] = [*saved.get("paymentChecks", [])[-9:], check]
             saved["paymentStatus"] = check["status"]
+            if closed_bank_orders is not None and saved.get("h5Wallet", {}) == self._h5_wallet(order):
+                saved["h5Wallet"] = {**self._h5_wallet(order), "closedBankOrders": closed_bank_orders}
+                saved.pop("h5RecheckAfter", None)
             if paid:
                 if not self._assign_receipt(db, order, provider_order):
                     paid = False

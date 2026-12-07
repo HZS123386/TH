@@ -765,8 +765,9 @@ test('the React marriage report replaces checkout with its LINE claim only after
   const preview = {...fixture,format:'thai-marriage',checkout_enabled:true,payment_simulation:false,line_delivery:'payment_required',
     price:{amount:5000,currency:'THB',display:'฿50',mode:'sunlands_order_only'}};
   const claimable = {...preview,line_delivery:'paid',claim_code:'65689'};
+  const order = {reference:'000000000001',amount:5000,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1'};
   const calls = [];
-  let paid = false;
+  let created = false, started = false, settled = false, paid = false;
   try {
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
@@ -776,12 +777,13 @@ test('the React marriage report replaces checkout with its LINE claim only after
       calls.push({signature,body:request.postDataJSON?.()});
       const base = '/api/life-reports/' + fixture.id;
       if (signature === 'GET ' + base) return route.fulfill({json:paid ? claimable : preview});
-      if (signature === 'POST ' + base + '/payment') return route.fulfill({json:{
-        reference:'000000000001',amount:5000,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
-        checkout_url:'https://epay.sunlands.com/epay-h5/index.html?orderNumber=ORDER_1&sign=test#/',
-      }});
-      if (signature === 'POST ' + base + '/payment/start') return route.fulfill({json:{redirect_url:null}});
-      if (signature === 'POST ' + base + '/payment/check') { paid = true; return route.fulfill({json:{paid:true}}); }
+      if (signature === 'GET ' + base + '/payment') return route.fulfill(created ? {json:order} : {status:204});
+      if (signature === 'POST ' + base + '/payment') { created = true; return route.fulfill({json:order}); }
+      if (signature === 'GET ' + base + '/payment/methods') return route.fulfill({json:started
+        ? {methods:[],check_payment:false,wallet_state:'check_only'}
+        : {methods:['FM_ANTOM_TRUEMONEY','FM_ANTOM_LINEPAY'],check_payment:false}});
+      if (signature === 'POST ' + base + '/payment/start') { started = true; return route.fulfill({json:{redirect_url:null}}); }
+      if (signature === 'POST ' + base + '/payment/check') { paid = settled; return route.fulfill({json:{paid}}); }
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=zh',{waitUntil:'domcontentloaded'});
@@ -793,13 +795,23 @@ test('the React marriage report replaces checkout with its LINE claim only after
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
     await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
     await expect(dialog.getByRole('radio')).toHaveCount(2);
-    assert.equal(calls.some(call=>call.signature.endsWith('/payment')),false);
+    await dialog.locator('.report-payment-methods .report-payment-button').click();
+    await expect(dialog.getByRole('alert')).toContainText('请填写有效的手机号');
+    assert.equal(created,false);
+    await dialog.getByRole('textbox',{name:'手机号'}).fill('0800000000');
     await dialog.getByRole('radio',{name:'LINE Pay'}).check();
     await dialog.locator('.report-payment-methods .report-payment-button').click();
+    await expect(dialog.getByRole('status')).toContainText('这笔订单已有付款尝试');
+    await expect(dialog.getByRole('button',{name:'前往付款'})).toHaveCount(0);
+    await expect(delivery.locator('.report-claim-number')).toHaveCount(0);
+    settled = true;
+    await dialog.locator('.report-payment-actions button').first().click();
     await expect(delivery.locator('.report-payment-entry')).toHaveCount(0);
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
     assert.equal(paid,true);
+    assert.deepEqual(calls.find(call => call.signature === 'POST /api/life-reports/' + fixture.id + '/payment')?.body,
+      {nationCode:'66',mobile:'0800000000'});
     assert.deepEqual(calls.find(call => call.signature.endsWith('/payment/start'))?.body,{method:'FM_ANTOM_LINEPAY'});
     assert.ok(calls.some(call => call.signature.endsWith('/payment/check')));
     assert.ok(calls.filter(call => call.signature === 'GET /api/life-reports/' + fixture.id).length >= 2);
@@ -840,7 +852,7 @@ test('the old IP shows a payment notice without contacting checkout', async () =
   } finally { await page.close(); }
 });
 
-test('ipplay.top returns from a simulated wallet to the same report and checks its saved order', async () => {
+test('ipplay.top returns to the same saved order and recovers from an unavailable payment check', async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const origin = 'https://ipplay.top';
@@ -856,8 +868,8 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
   const order = {reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1'};
   const base = '/api/life-reports/' + fixture.id;
   const calls = [];
-  let paid = false;
-  let walletOpened = false;
+  let created = false, paid = false;
+  let walletOpened = false, inquiries = 0;
   try {
     await page.route('**/*',async route => {
       const request = route.request(), address = new URL(request.url());
@@ -870,9 +882,15 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
       const signature = request.method() + ' ' + address.pathname;
       if (address.pathname.startsWith(base)) calls.push({signature,key:request.headers()['x-report-key']});
       if (signature === 'GET ' + base) return route.fulfill({json:paid ? claimable : preview});
-      if (signature === 'POST ' + base + '/payment' || signature === 'GET ' + base + '/payment') return route.fulfill({json:order});
+      if (signature === 'GET ' + base + '/payment') return route.fulfill(created ? {json:order} : {status:204});
+      if (signature === 'POST ' + base + '/payment') { created = true; return route.fulfill({json:order}); }
+      if (signature === 'GET ' + base + '/payment/methods') return route.fulfill({json:{methods:['FM_ANTOM_LINEPAY'],check_payment:false}});
       if (signature === 'POST ' + base + '/payment/start') return route.fulfill({json:{redirect_url:walletUrl}});
-      if (signature === 'POST ' + base + '/payment/check') { paid = walletOpened; return route.fulfill({json:{paid}}); }
+      if (signature === 'POST ' + base + '/payment/check') {
+        if (++inquiries===1) return route.fulfill({status:503,json:{code:'life_payment_check_unavailable'}});
+        paid = walletOpened;
+        return route.fulfill({json:{paid}});
+      }
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl.href,{waitUntil:'domcontentloaded'});
@@ -881,15 +899,23 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
     await delivery.locator('.report-payment-button').click();
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
     await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
+    await dialog.getByRole('textbox',{name:'手机号'}).fill('0800000000');
+    await dialog.locator('.report-payment-methods .report-payment-button').click();
+    await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toHaveCount(0);
+    await expect(dialog.getByRole('radio',{name:'LINE Pay'})).toBeChecked();
+    assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment/start').length,0);
     await dialog.locator('.report-payment-methods .report-payment-button').click();
     await expect(page).toHaveURL(walletUrl);
     await page.getByRole('link',{name:'Complete simulated payment'}).click();
     await expect(page).toHaveURL(returnUrl.href);
-    await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
+    await expect(page.getByRole('alert')).toHaveText('暂时无法核对付款结果。');
+    await expect(delivery.locator('.report-claim-number')).toHaveCount(0);
+    await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code,{timeout:10000});
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
     assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment').length,1);
-    assert.equal(calls.filter(call => call.signature === 'GET ' + base + '/payment').length,1);
-    assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment/check').length,1);
+    assert.equal(calls.filter(call => call.signature === 'GET ' + base + '/payment').length,2);
+    assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment/start').length,1);
+    assert.equal(inquiries,2);
     assert.ok(calls[0].key);
     assert.ok(calls.every(call => call.key === calls[0].key));
   } finally { await page.close(); }
@@ -908,6 +934,7 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const base = '/api/life-reports/' + fixture.id;
       if (request.method() === 'GET' && address.pathname === base) return route.fulfill({json:report});
+      if (request.method() === 'GET' && address.pathname === base + '/payment') return route.fulfill({status:204});
       if (request.method() === 'POST' && address.pathname === base + '/payment') {
         creates++;
         return route.fulfill({status:409,json:{detail:'life_order_rejected'}});
@@ -921,6 +948,7 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
     await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
     await expect(dialog.getByRole('radio',{name:'LINE Pay'})).toBeVisible();
     assert.equal(creates,0);
+    await dialog.getByRole('textbox',{name:'手机号'}).fill('0800000000');
     await dialog.getByRole('button',{name:'前往付款'}).click();
     await expect(page.getByRole('alert')).toContainText('订单创建未完成');
     await expect(page.getByRole('dialog').getByRole('button',{name:'重试'})).toHaveCount(0);

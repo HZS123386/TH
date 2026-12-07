@@ -345,7 +345,7 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
                 return httpx.Response(200, json={"flag": "1", "data": {"code": "1", "data": {
                     "orderNumber": number, "currency": "THB", "totalAmount": state["checkout_total"],
                     "waitPaidAmount": state["response"]["data"][0]["unpaidAmount"],
-                    "payBankList": banks,
+                    "payBankList": banks, "paymentStatus": state.get("checkout_status"),
                 }}})
             assert form["payMethodCode"] == [state["start_method"]] and form["payAmountInput"] == [amount]
             if state["start_method"] in {"FM_PAYPAL", "FM_ANTOM_PIX"}:
@@ -354,6 +354,8 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
                 assert content["successRedirectUrl"] == state["order_return_url"]
             else:
                 assert "payBizContent" not in form
+            if state.get("start_timeout"):
+                raise httpx.ReadTimeout("offline wallet timeout", request=request)
             return httpx.Response(200, json={"code": "1", "data": {
                 "actionType": "REDIRECT", "redirectMethod": "get", "payUrl": state["pay_url"],
                 "cashierUrl": state["cashier_url"], "payMethodCode": state["start_method"],
@@ -407,6 +409,11 @@ def test_sunlands_method_selection_uses_the_saved_order_and_requires_verified_pa
     state["checkout_total"] = notice["amount"]
     started = http.post(payment_path + "/start", headers=HEADERS, json={"method": "FM_ANTOM_LINEPAY"})
     assert started.json() == {"redirect_url": "https://checkout.example.test/synthetic"}
+    assert http.get(payment_path + "/methods", headers=HEADERS).json() == {
+        "methods": ["FM_ANTOM_LINEPAY"], "check_payment": False, "wallet_state": "resume",
+    }
+    assert http.post(payment_path + "/start", headers=HEADERS, json={"method": "FM_ANTOM_LINEPAY"}).json() == started.json()
+    assert http.post(payment_path + "/start", headers=HEADERS, json={"method": "FM_PAYPAL"}).json() == {"redirect_url": None}
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
     assert http.post(payment_path + "/check", headers=HEADERS).json() == {"paid": False}
     assert http.post(path + "/unlock", headers=HEADERS).status_code == 402
@@ -414,6 +421,69 @@ def test_sunlands_method_selection_uses_the_saved_order_and_requires_verified_pa
     state["response"] = receipt
     assert http.post(payment_path + "/check", headers=HEADERS).json() == {"paid": True}
     assert http.get(path, headers=HEADERS).json()["line_delivery"] == "paid"
+
+
+def test_h5_wallet_timeout_requires_verified_cancellation_before_retry(sunlands_settlement):
+    from backend.app.life_card_payments import SUNLANDS_CREATE_ORDER, SUNLANDS_PAY_SINGLE
+
+    http, _, _, _, path, state, calls, notice = sunlands_settlement
+    payment = path + "/payment"
+    amount = notice["amount"]
+    line_pay = {"currency": "THB", "paidAmount": "0.00", "totalAmount": amount,
+                "payDetails": [{"bankOrderNumber": "FIRST_BANK_ATTEMPT", "methodCode": "FM_ANTOM_LINEPAY",
+                                "amount": amount, "payStatus": "UNPAID", "tradeStatus": "processing"}]}
+    row = state["response"]["data"][0]
+    row.update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=amount)
+    row["orderDetails"][0].update(subOrderStatus="UNPAID", payInfo=line_pay)
+    state.update(start_timeout=True, true_money_limit=amount)
+    line = {"method": "FM_ANTOM_LINEPAY"}
+    true_money = {"method": "FM_ANTOM_TRUEMONEY"}
+
+    assert http.post(payment + "/start", headers=HEADERS, json=line).json()["code"] == "life_checkout_start_failed"
+    assert http.post(payment + "/start", headers=HEADERS, json=line).json() == {"redirect_url": None}
+    assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": False}
+    assert http.get(payment + "/methods", headers=HEADERS).json()["wallet_state"] == "check_only"
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+    line_pay["payDetails"][0].update(payStatus="CANCELLED", tradeStatus="fail")
+    assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": False}
+    assert http.get(payment + "/methods", headers=HEADERS).json()["wallet_state"] == "check_only"
+
+    state.update(checkout_status="CANCELLED", start_timeout=False, start_method=true_money["method"])
+    assert http.get(payment + "/methods", headers=HEADERS).json()["wallet_state"] == "retry"
+    assert http.post(payment + "/start", headers=HEADERS, json=true_money).json() == {"redirect_url": state["pay_url"]}
+    assert http.post(payment + "/check", headers=HEADERS).json() == {"paid": False}
+    assert http.get(payment + "/methods", headers=HEADERS).json()["wallet_state"] == "resume"
+    assert "claim_code" not in http.get(path, headers=HEADERS).json()
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1 and calls.count(SUNLANDS_PAY_SINGLE) == 2
+
+
+def test_h5_wallet_reconciliation_checks_an_abandoned_browser_order(sunlands_settlement):
+    import asyncio
+
+    from backend.app.life_card_payments import SUNLANDS_QUERY_ORDER
+
+    http, _, payments, report, path, state, calls, notice = sunlands_settlement
+    paid = deepcopy(state["response"])
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    assert http.post(path + "/payment/start", headers=HEADERS, json={"method": "FM_ANTOM_LINEPAY"}).json() == {
+        "redirect_url": state["pay_url"],
+    }
+    with payments.store.connect() as db:
+        db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(
+            sunlands_order::jsonb, '{h5RecheckAfter}', '0'::jsonb)::text WHERE report_id=%s""", (report["id"],))
+    assert "claim_code" not in http.get(path, headers=HEADERS).json()
+    state["response"] = paid
+
+    async def reconcile():
+        stop = asyncio.Event()
+        await asyncio.wait_for(payments.reconcile_h5_payments(stop, stop.set), timeout=5)
+
+    asyncio.run(reconcile())
+    restored = http.get(path, headers=HEADERS).json()
+    assert restored["line_delivery"] == "paid" and restored["claim_code"]
+    assert calls.count(SUNLANDS_QUERY_ORDER) == 1
+    assert payments._claim_h5_payment_checks() == []
 
 
 @pytest.mark.parametrize("production_required", [False, True], ids=["local-checkout-flag", "production-required"])

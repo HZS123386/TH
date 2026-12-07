@@ -82,11 +82,16 @@ def create_app(settings: Settings | None = None):
         stop = asyncio.Event()
         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
         tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
+        h5_payments = asyncio.create_task(life_reports.card_payments.reconcile_h5_payments(
+            stop, life_reports.wake_dispatcher,
+        )) if life_reports.h5_line_checkout and life_reports.card_payments.sunlands_ready else None
         try:
             yield
         finally:
             stop.set()
             await cleanup
+            if h5_payments is not None:
+                await h5_payments
             if tarot_recovery is not None:
                 await tarot_recovery
                 await tarot_readings.stop_checkout_jobs()
