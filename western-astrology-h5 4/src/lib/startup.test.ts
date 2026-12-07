@@ -38,7 +38,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   window.localStorage = makeStorage(local);
   window.sessionStorage = makeStorage(storage);
   const rootStyle = { setProperty: vi.fn() };
-  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
+  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn(), createElement: vi.fn(() => ({})), head: { append: vi.fn() } };
   const fetch = options.fetch ?? vi.fn().mockImplementation(async (_url, options) => ({
     ok: true, json: async () => ({ ok: true, accepted_sequences: JSON.parse(options.body).events.map((event: any) => event.sequence) }),
   }));
@@ -510,6 +510,37 @@ it("keeps the landing form independent from Flutter startup", () => {
   expect(page.startup.remove).toHaveBeenCalledOnce();
   expect(page.window.dispatchEvent).not.toHaveBeenCalled();
   expect(page.location.replace).not.toHaveBeenCalled();
+});
+
+it("initializes the configured Meta Pixel and queues one PageView on the React landing page", () => {
+  const pixelId = "2150104392567893";
+  const page = openDocument(new Map(), false, { url: "https://pay.ipplay.top/thai-landing/?lang=zh" });
+  page.boot.landingReady();
+  page.boot.landingReady();
+
+  expect(page.document.head.append).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    src: "https://connect.facebook.net/en_US/fbevents.js",
+    async: true,
+  }));
+  expect(Array.from(page.window.fbq.queue, (args: IArguments) => Array.from(args))).toEqual([
+    ["set", "autoConfig", false, pixelId],
+    ["init", pixelId],
+    ["track", "PageView"],
+  ]);
+});
+
+it("skips Meta Pixel on report pages and when the visitor opts out", () => {
+  const report = openDocument(new Map(), false, { url: "https://pay.ipplay.top/thai-landing/report.html" });
+  const url = "https://pay.ipplay.top/thai-landing/";
+  const gpc = openDocument(new Map(), false, { url, privateBrowsing: true });
+  const dnt = openDocument(new Map(), false, { url });
+  dnt.window.navigator.doNotTrack = "1";
+
+  for (const page of [report, gpc, dnt]) {
+    page.boot.landingReady();
+    expect(page.document.head.append).not.toHaveBeenCalled();
+    expect(page.window.fbq).toBeUndefined();
+  }
 });
 
 it("publishes every H5 route from the React-only entry", () => {

@@ -224,7 +224,10 @@ window.fateBoot={
     this.stage('failed');const button=document.getElementById('fate-startup-retry');if(button)button.hidden=false;
   },
   ready(){finishFateBoot(true);},
-  landingReady(){finishFateBoot(false);}
+  landingReady(){
+    finishFateBoot(false);
+    trackFatePageView();
+  }
 };
 // Flutter's JavaScript entrypoint uses a callback and does not reject on a script fetch error.
 window.addEventListener('error',event=>{
@@ -262,7 +265,7 @@ const fateTrackingAllowed = () => window.navigator?.globalPrivacyControl !== tru
 const fateMetaPixelId = '2150104392567893';
 let fateMetaPixelStarted = false;
 function trackFatePageView() {
-  if (!fateTrackingAllowed()) return;
+  if (fateHttpsUpgrading || !fateTrackingAllowed()) return;
   try {
     const landing = new URL('.', document.baseURI).pathname;
     if (location.pathname !== landing && location.pathname !== landing + 'index.html') return;
