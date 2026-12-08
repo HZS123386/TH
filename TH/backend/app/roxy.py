@@ -13,6 +13,7 @@ import httpx
 
 from .bazi import ELEMENTS, localize, pillars_at
 from .config import Settings
+from .providers import report_ssl_context
 from .schemas import ProfileInput
 from .storage import Storage
 
@@ -169,6 +170,7 @@ class RoxyClient:
         self.settings, self.store = settings, store
         self.paths, self.validator = paths, validator
         self.method = method
+        self._ssl_context = report_ssl_context()
         self.cache = OrderedDict()
         self.inflight = {}
         self.failures = OrderedDict()
@@ -205,7 +207,7 @@ class RoxyClient:
             if not self.store.reserve_roxy([owner, network], self.settings.roxy_per_minute, self.settings.roxy_per_day):
                 raise RoxyError("roxy_local_limit")
             async with self.slots, asyncio.timeout(30):
-                async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
+                async with httpx.AsyncClient(timeout=25, follow_redirects=False, verify=self._ssl_context) as client:
                     payload = {"json": body} if self.method == "POST" else {}
                     async with client.stream(self.method, BASE_URL + self.paths[operation],
                                              headers={"X-API-Key": self.settings.roxy_api_key}, params={"lang": lang}, **payload) as response:

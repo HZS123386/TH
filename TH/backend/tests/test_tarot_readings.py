@@ -186,6 +186,13 @@ def tarot_transport(tarot_settings, monkeypatch):
             story["cards"][0]["interpretation"] = "在技能匹配上，这里指向如何让专业能力服务于关键目标。"
         if behavior.pop("missing_card_action_once", False):
             story["cards"][0].pop("action")
+        if alias := behavior.pop("preview_interpretation_alias", None):
+            card = story["cards"][0]
+            card["interpretation "] = card["interpretation"]
+            if alias == "typo":
+                card.pop("interpretation")
+        if behavior.pop("header_only_signal_once", False):
+            story["cards"][0]["position_signal"] = "逆位 近期状态"
         return story
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
@@ -806,6 +813,32 @@ def test_tarot_repairs_wrong_language_and_jargon_without_changing_cards(tarot_cl
     rejected = client.post("/api/tarot/readings", json={**body, "question": "我该怎么做下一步？"})
     assert rejected.status_code == 503 and rejected.json()["code"] == "upstream_unavailable"
     assert len(prompts) == 4
+
+
+@pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
+@pytest.mark.parametrize("alias,status", [("typo", 200), ("duplicate", 503)])
+def test_tarot_preview_handles_only_unambiguous_interpretation_key(tarot_client, alias, status):
+    client, prompts, behavior = tarot_client
+    behavior["preview_interpretation_alias"] = alias
+    body = {"question": "眼前这件事我可以做什么？", "spread_id": "single", "language": "zh",
+            "topic": "general", "cards": [{"id": 0, "reversed": True}]}
+    response = client.post("/api/tarot/readings", json=body)
+    assert response.status_code == status
+    if status == 200:
+        assert response.json()["card_previews"] == [expected_card_prose("zh", True)]
+    assert len(prompts) == 1
+
+
+@pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
+def test_tarot_preview_repair_states_existing_position_signal_limits(tarot_client):
+    client, prompts, behavior = tarot_client
+    behavior["header_only_signal_once"] = True
+    body = {"question": "眼前这件事我可以做什么？", "spread_id": "single", "language": "zh",
+            "topic": "general", "cards": [{"id": 0, "reversed": True}]}
+    response = client.post("/api/tarot/readings", json=body)
+    assert response.status_code == 200 and len(prompts) == 2
+    feedback, = prompts[1]["correction"]["field_errors"]
+    assert "8 to 200 characters" in feedback and "你将" in feedback
 
 
 def test_tarot_direct_reading_streams_completed_sentences():

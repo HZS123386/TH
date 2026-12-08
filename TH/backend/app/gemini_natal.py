@@ -331,7 +331,7 @@ class GeminiNatalWriter(BaziReports):
         data = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"role": "user", "parts": [
             {"text": json.dumps(bundle, ensure_ascii=False)}]}], "generationConfig": {
             "responseMimeType": "application/json", "responseJsonSchema": schema(bundle), "maxOutputTokens": 6500}}
-        async with self.slots, httpx.AsyncClient(timeout=httpx.Timeout(75, connect=10)) as client:
+        async with self.slots, httpx.AsyncClient(timeout=httpx.Timeout(75, connect=10), verify=self._ssl_context) as client:
             for attempt in range(2):
                 started = time.monotonic()
                 response_id, usage, error = None, {}, ""

@@ -345,7 +345,7 @@ TAROT_GROUNDING_REPAIR = {
 
 PREVIEW_SYSTEM = """You are Mira, a warm tarot guide. Return only a JSON object with cards first, then summary.
 Each card has id, reversed, position_signal, interpretation, and action in that order. Copy the supplied
-IDs and orientations exactly. Give a brief opening in position_signal using 正位 or 逆位 in Chinese,
+IDs and orientations exactly. In position_signal, write one complete sentence about a visible change, using 正位 or 逆位 in Chinese,
 ตั้งตรง or กลับหัว in Thai. Aim for 15–25 Chinese or 35–65 Thai characters so the reader sees a useful first sentence quickly.
 In interpretation, write one concrete sentence about what this means in that position for the current concern.
 Aim for 40–65 Chinese or 80–130 Thai characters. Add one short, specific observation or action in action.
@@ -522,6 +522,15 @@ class CardInterpretation(SelectedCard):
 class CardPreview(CardInterpretation):
     position_signal: str | None = Field(default=None, max_length=200)
     action: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_interpretation_key(cls, data):
+        # The preview model sometimes emits the right value under a key with one trailing space.
+        if isinstance(data, dict) and "interpretation " in data and "interpretation" not in data:
+            data = data.copy()
+            data["interpretation"] = data.pop("interpretation ")
+        return data
 
 
 class TarotPreview(Input):
@@ -1173,7 +1182,8 @@ class TarotWriter(BaziReports):
         repair_rules = {
             "summary": "Answer core_question using the drawn cards together. With no question, give one general takeaway. "
                        "State the cards' direction directly and do not repeat the next step. Use one or two sentences.",
-            "position_signal": "Write exactly one short sentence naming a visible change in this fixed position. "
+            "position_signal": "Write exactly one complete sentence of 8 to 200 characters naming a visible change in this fixed position. "
+                               "Describe a tendency. Avoid 你将、预示、你必然 and equivalent definite predictions in Thai. "
                                "Name the orientation using 正位 or 逆位 in Chinese, ตั้งตรง or กลับหัว in Thai. "
                                "Use a different change from the other cards. Leave the reasoning to interpretation.",
             "interpretation": "State one observable change or decision that belongs to this position, then explain "
