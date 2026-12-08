@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import threading
+from time import monotonic, sleep
 
 from fastapi.testclient import TestClient
 import httpx
@@ -107,10 +108,15 @@ def create_reading(client, *, birth=BIRTH, wait=True):
     identifier = created.json()["report_id"]
     if not wait:
         return identifier, headers, body, None
-    for _ in range(20):
-        report = client.get("/api/western/reports/" + identifier, headers=headers).json()
-        if report.get("preview_state") != "running":
+    deadline = monotonic() + 8
+    while True:
+        response = client.get("/api/western/reports/" + identifier, headers=headers)
+        assert response.status_code == 200, response.text
+        report = response.json()
+        if report["preview_state"] != "running":
             break
+        assert monotonic() < deadline, "the reviewer did not reach a terminal state"
+        sleep(0.3)
     return identifier, headers, body, report
 
 

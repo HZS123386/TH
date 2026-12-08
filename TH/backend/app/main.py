@@ -6,6 +6,7 @@ import re
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timedelta
 from math import ceil
@@ -82,11 +83,17 @@ def create_app(settings: Settings | None = None):
         stop = asyncio.Event()
         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
         tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
+        payment_reconciliation = None
+        h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
+        if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
+            payment_reconciliation = asyncio.create_task(life_reports.card_payments.recover_sunlands_payments(stop))
         try:
             yield
         finally:
             stop.set()
             await cleanup
+            if payment_reconciliation is not None:
+                await payment_reconciliation
             if tarot_recovery is not None:
                 await tarot_recovery
                 await tarot_readings.stop_checkout_jobs()
@@ -127,7 +134,20 @@ def create_app(settings: Settings | None = None):
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
     ))
     app.state.h5_admin = H5Admin(store, settings, life_reports)
-    app.include_router(admin_router(app.state.h5_admin))
+    natal_admin = None
+    if settings.admin_natal_database_url:
+        natal_store = Storage(settings.admin_natal_database_url)
+        if not settings.admin_natal_host or natal_store.database_name == store.database_name:
+            raise RuntimeError("The shared natal admin requires a separate database and an admin host")
+        natal_settings = replace(
+            settings, database_url=settings.admin_natal_database_url,
+            h5_checkout_enabled=False, sunlands_payment_required=False,
+            sunlands_order_only=False, sunlands_app_secret="", tarot_checkout_enabled=False,
+        )
+        # The natal app's existing worker processes jobs queued by the shared admin.
+        natal_reports = LifeReports(natal_store, natal_settings, model_slots, thai_slots, dispatch_jobs=False)
+        natal_admin = H5Admin(natal_store, natal_settings, natal_reports)
+    app.include_router(admin_router(app.state.h5_admin, natal_admin, natal_host=settings.admin_natal_host))
     app.include_router(admin_page_router())
 
     async def load_thai(user_id: str, current: dict):
@@ -162,6 +182,10 @@ def create_app(settings: Settings | None = None):
                   422 if error.code == "roxy_input_rejected" else 503)
         return error_response(error.code, status, request)
 
+    @app.exception_handler(psycopg.OperationalError)
+    async def database_error(request: Request, _error: psycopg.OperationalError):
+        return error_response("database_unavailable", 503, request)
+
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError):
         first = error.errors()[0]
@@ -186,6 +210,8 @@ def create_app(settings: Settings | None = None):
     @app.middleware("http")
     async def boundaries(request: Request, call_next):
         started = time.monotonic()
+        if request.url.path == "/api/tarot/readings":
+            request.state.tarot_request_started = (started, time.time())
         h5_request = request.url.path in ("/api/life-reports", "/api/thai-locations") or request.url.path.startswith(("/api/life-reports/", "/api/landing/"))
         if request.url.path.startswith("/api/"):
             # Read a bounded body before validation, including chunked requests.
@@ -195,7 +221,7 @@ def create_app(settings: Settings | None = None):
                 if len(body) > 65536:
                     response = error_response("request_too_large", 413, request)
                     if h5_request:
-                        app.state.h5_admin.record_failure(request, 413, round((time.monotonic() - started) * 1000))
+                        await asyncio.to_thread(app.state.h5_admin.record_failure, request, 413, round((time.monotonic() - started) * 1000))
                     return response
             request._body = bytes(body)
             key = (request.client.host if request.client else "unknown", request.url.path)
@@ -218,18 +244,21 @@ def create_app(settings: Settings | None = None):
                 response = error_response("busy", 429, request)
                 response.headers["Retry-After"] = "60"
                 if h5_request:
-                    app.state.h5_admin.record_failure(request, 429, round((time.monotonic() - started) * 1000))
+                    await asyncio.to_thread(app.state.h5_admin.record_failure, request, 429, round((time.monotonic() - started) * 1000))
                 return response
             bucket = rate_buckets[key]
             while bucket and bucket[0] < now - 60:
                 bucket.popleft()
             # Report creation/listing has its own allowance; payment and other routes keep their limit.
             limit = 120 if telemetry else settings.life_requests_per_minute if request.url.path == "/api/life-reports" else 30
+            # Each ZX admin request verifies its existing central session over the private network.
+            if settings.admin_zx_host and request.method == "GET" and request.url.path == "/api/admin/session":
+                limit = 240
             if len(bucket) >= limit:
                 response = error_response("too_many_requests", 429, request)
                 response.headers["Retry-After"] = str(max(1, int(bucket[0] + 60 - now) + 1))
                 if h5_request:
-                    app.state.h5_admin.record_failure(request, 429, round((time.monotonic() - started) * 1000))
+                    await asyncio.to_thread(app.state.h5_admin.record_failure, request, 429, round((time.monotonic() - started) * 1000))
                 return response
             bucket.append(now)
         try:
@@ -238,10 +267,10 @@ def create_app(settings: Settings | None = None):
             if h5_request:
                 # Keep the exception class for diagnosis without persisting its message or request data.
                 request.state.failure_code = "server_" + type(error).__name__
-                app.state.h5_admin.record_failure(request, 500, round((time.monotonic() - started) * 1000))
+                await asyncio.to_thread(app.state.h5_admin.record_failure, request, 500, round((time.monotonic() - started) * 1000))
             raise
-        if h5_request and response.status_code >= 400:
-            app.state.h5_admin.record_failure(request, response.status_code, round((time.monotonic() - started) * 1000))
+        if h5_request and response.status_code >= 400 and getattr(request.state, "failure_code", None) != "database_unavailable":
+            await asyncio.to_thread(app.state.h5_admin.record_failure, request, response.status_code, round((time.monotonic() - started) * 1000))
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Language"] = LOCALES[request_language(request)]
@@ -301,6 +330,19 @@ def create_app(settings: Settings | None = None):
     @app.get("/health")
     async def health():
         return {"status": "ok", "version": "0.1.0"}
+
+    readiness_probe = None
+
+    @app.get("/ready")
+    async def ready():
+        nonlocal readiness_probe
+        if readiness_probe is None or readiness_probe.done():
+            readiness_probe = asyncio.create_task(asyncio.to_thread(store.database_ready))
+        try:
+            await asyncio.shield(readiness_probe)
+        except psycopg.Error:
+            return JSONResponse({"status": "not_ready"}, 503)
+        return {"status": "ok"}
 
     @app.get("/api/config")
     async def config():
@@ -711,13 +753,9 @@ def create_app(settings: Settings | None = None):
     if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
         app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
 
-    tarot_source = Path(__file__).resolve().parents[1] / "tarot_web"
-    tarot_build = tarot_source / "dist"
-    # Production and normal local builds use the React/Vite entry. Keep the
-    # source page as a development fallback so the API still starts before a
-    # frontend build has been produced.
-    tarot_site = tarot_build if (tarot_build / "index.html").is_file() else tarot_source
-    app.mount("/tarot", LandingStaticFiles(directory=tarot_site, html=True), name="tarot")
+    tarot_build = Path(__file__).resolve().parents[1] / "tarot_web" / "dist"
+    if (tarot_build / "index.html").is_file():
+        app.mount("/tarot", LandingStaticFiles(directory=tarot_build, html=True), name="tarot")
 
     dist = Path(__file__).resolve().parents[2] / "dist"
     if dist.is_dir():

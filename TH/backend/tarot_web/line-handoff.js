@@ -13,6 +13,30 @@
     return Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
   }
 
+  async function checkoutReceipt(reportId,candidate){
+    const db=await new Promise((resolve,reject)=>{
+      const opening=indexedDB.open('fate-tarot-checkout',1);
+      opening.onupgradeneeded=()=>opening.result.createObjectStore('receipts');
+      opening.onsuccess=()=>resolve(opening.result);
+      opening.onerror=()=>reject(opening.error);
+    });
+    try{
+      return await new Promise((resolve,reject)=>{
+        // One read/write transaction lets either tab reuse the first committed receipt.
+        const transaction=db.transaction('receipts',candidate?'readwrite':'readonly');
+        const receipts=transaction.objectStore('receipts');
+        const request=receipts.get(reportId);
+        let receipt;
+        request.onsuccess=()=>{
+          receipt=request.result??candidate;
+          if(!request.result&&candidate)receipts.add(candidate,reportId);
+        };
+        transaction.oncomplete=()=>resolve(receipt);
+        transaction.onabort=()=>reject(transaction.error);
+      });
+    }finally{db.close()}
+  }
+
   function receiptCode(report){
     const code=report.lineReceipt?.claimCode;
     return typeof code==='string'&&claimPattern.test(code)?code:'';
@@ -45,7 +69,8 @@
 
   function paymentPayload(report){
     const {question,language}=report.checkoutReceipt;
-    return {...paymentReportKey(report),...reportCards(report),question,language};
+    return {...paymentReportKey(report),...reportCards(report),question,language,
+      ...(report.drawReference ? {draw_reference:report.drawReference} : {})};
   }
 
   async function requestPayment(path='',body,timeout=25000){
@@ -65,5 +90,5 @@
   }
 
   root.TarotLine=Object.freeze({addFriendUrl,qrPath,newRequestKey,receiptCode,register,
-    defaultPaymentMethod,paymentMethods,paymentReportKey,paymentPayload,requestPayment});
+    defaultPaymentMethod,paymentMethods,checkoutReceipt,paymentReportKey,paymentPayload,requestPayment});
 })(typeof window==='undefined'?globalThis:window);

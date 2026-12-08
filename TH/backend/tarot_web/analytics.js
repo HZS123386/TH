@@ -263,5 +263,10 @@
     action(event) {
       if (!suspended && document.visibilityState === 'visible') queue({ id: id(), event });
     },
+    reportVisible(event, reportId, durationMs) {
+      if (!suspended && document.visibilityState === 'visible' && /^MIRA-[A-Z0-9-]{1,43}$/.test(reportId)) {
+        queue({ id: id(), event, report_id: reportId, duration_ms: Math.min(600000, Math.round(durationMs)) });
+      }
+    },
   };
 })();

@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime
+from functools import cache
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -10,6 +11,12 @@ from .config import Settings
 from .companion_context import VOICE, model_reference
 
 logger = logging.getLogger(__name__)
+
+
+@cache
+def report_ssl_context():
+    # Load the default trust store once when report services are constructed.
+    return httpx.create_ssl_context()
 
 SYSTEM = """你是面向泰国用户的占星与生活陪伴助手，以用户当前选择的 language 回答：zh=简体中文，th=泰语，vi=越南语，en=美国英语。
 品牌展示名统一为 ASTRO · AI，所有回复语言使用同一名称；不暗示寺院、宗教机构认证或开光。

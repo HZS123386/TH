@@ -5,16 +5,17 @@ import { fileURLToPath } from 'node:url';
 import { python } from './python.mjs';
 // Resolve the existing services from their source directory, even when launched at the repository root.
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
-if (existsSync('.env')) loadEnvFile('.env');
+const e2e = process.argv.includes('--e2e');
+if (!e2e && existsSync('.env')) loadEnvFile('.env');
 if (!existsSync(python)) {
   console.error('请先运行 pnpm setup:api');
   process.exit(1);
 }
-if (!/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
+if (!e2e && !/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
   console.error('请在 TH/.env 中配置 FATE 的 PostgreSQL DATABASE_URL');
   process.exit(1);
 }
-const postgresContainer = process.env.FATE_POSTGRES_CONTAINER;
+const postgresContainer = e2e ? null : process.env.FATE_POSTGRES_CONTAINER;
 if (postgresContainer) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(postgresContainer)) {
     console.error('FATE_POSTGRES_CONTAINER 不是有效的 Docker 容器名');
@@ -36,11 +37,22 @@ if (postgresContainer) {
   }
 }
 const apiPort = process.env.SABAI_API_PORT || '8000';
-const apiOnly = process.argv.includes('--api-only') || process.argv.includes('--tarot');
+const tarotOnly = process.argv.includes('--tarot');
+const apiOnly = process.argv.includes('--api-only') || tarotOnly;
+if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
+  const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
+    stdio: 'inherit', windowsHide: true,
+  });
+  if (built.status !== 0 || !existsSync('backend/tarot_web/dist/index.html')) {
+    console.error('无法构建塔罗页面，请检查 TH 的前端依赖。');
+    process.exit(1);
+  }
+}
 const webPort = process.env.SABAI_WEB_PORT || process.env.FATE_APP_PORT || '5176';
 const previewArgs = process.argv.includes('--skip-build') ? ['--skip-build'] : [];
 const previewEnv = { ...process.env, FATE_API_UPSTREAM: `http://127.0.0.1:${apiPort}` };
 const apiEnv = { ...process.env };
+if (e2e) delete apiEnv.DATABASE_URL;
 if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.H5_CHECKOUT_ENABLED?.toLowerCase() === 'true') {
   // Return to the preview origin that holds the browser's report key.
   apiEnv.SUNLANDS_H5_RETURN_URL = `http://127.0.0.1:${apiEnv.FATE_H5_PORT || '8765'}${apiEnv.FATE_H5_BASE_PATH || '/thai-landing/'}report.html`;
@@ -51,7 +63,7 @@ if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.TAROT_CHECKOUT
 const children = [
   spawn(
     python,
-    [
+    e2e ? ['-m', 'backend.tests.postgres_fixture', apiPort] : [
       '-m',
       'uvicorn',
       'backend.app.main:create_app',
@@ -71,6 +83,8 @@ if (!apiOnly) {
       stdio: 'inherit',
       env: { ...previewEnv, FATE_APP_PORT: webPort },
     }),
+  );
+  if (!e2e) children.push(
     spawn(process.execPath, ['scripts/serve-flutter.mjs', ...previewArgs], {
       cwd: fileURLToPath(new URL('../../western-astrology-h5 4/', import.meta.url)),
       stdio: 'inherit',

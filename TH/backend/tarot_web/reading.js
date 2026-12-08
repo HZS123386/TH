@@ -292,14 +292,14 @@
       cardReadings:rendered, deep,
     };
   }
-  async function readOverviewEvents(response, onCard) {
+  async function readTarotEvents(response, onEvent) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     try {
       while (true) {
         const {value, done} = await reader.read();
-        if (done) throw new Error('Report stream ended before the result');
+        if (done) throw new Error('Tarot stream ended before the result');
         buffer += decoder.decode(value, {stream:true});
         let boundary;
         while ((boundary = buffer.indexOf('\n\n')) !== -1) {
@@ -307,9 +307,9 @@
           buffer = buffer.slice(boundary+2);
           if (!frame.startsWith('data: ')) continue;
           const event = JSON.parse(frame.slice(6));
-          if (event.type === 'card') onCard(event.index,event.text);
-          if (event.type === 'result') return event.report;
-          if (event.type === 'error') throw new Error('Overview generation failed');
+          if (event.type === 'result') return event;
+          if (event.type === 'error') throw new Error('Tarot generation failed');
+          onEvent(event);
         }
       }
     } finally {
@@ -319,7 +319,7 @@
 
   async function requestOverview(report, language, fullReportTest = false, onCard) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 58000);
+    const timeout = setTimeout(() => controller.abort(), (fullReportTest || report.drawReference) ? 85000 : 58000);
     try {
       if (!report.drawReference && !fullReportTest) {
         const status = await fetch('/api/tarot/status', {signal: controller.signal});
@@ -342,7 +342,9 @@
       });
       if (!result.ok) throw new Error('Overview generation failed');
       const overview = result.headers.get('content-type')?.includes('text/event-stream')
-        ? await readOverviewEvents(result,onCard) : await result.json();
+        ? (await readTarotEvents(result,event=>{
+          if(event.type==='card')onCard(event.index,event.text);
+        })).report : await result.json();
       if (fullReportTest) {
         const reading = overview?.test_reading;
         if (reading?.language !== language || reading.cards?.length !== report.cards.length || !reading.synthesis?.length) {
@@ -372,6 +374,7 @@
     ];
     if (report.id) lines.push(t('报告编号：', 'เลขที่รายงาน: ') + report.id);
     if (report.claimCode) lines.push(t('领取码：', 'รหัสรับรายงาน: ') + report.claimCode);
+    if (paidReading?.summary) lines.push('', paidReading.summary);
     const separator = '————————————————';
     reading.cardReadings.forEach((card, i) => {
       const heading = t(`${card.position}：【${card.name}】（${card.orientation}）`, `${card.position}: ${card.name} (${card.orientation})`);
@@ -383,10 +386,12 @@
       const sections = full ? card.sections : card.sections.slice(0, 2);
       for (const section of sections) lines.push('', section.title+t('：', ':'), section.text);
     });
-    lines.push('', separator, '', t('【整体综合】', '【สรุปภาพรวม】'), ...reading.synthesis);
+    const synthesis = paidReading ? paidReading.synthesis || [] : reading.synthesis;
+    if (synthesis.length) lines.push('', separator, '', t('【整体综合】', '【สรุปภาพรวม】'), ...synthesis);
+    if (paidReading?.next_step) lines.push('', t('【我该怎么做】', '【ฉันควรทำอย่างไรต่อ】'), paidReading.next_step);
     lines.push('', t('娱乐与自我探索用，非事实预测。', 'เพื่อความบันเทิงและสำรวจตัวเอง ไม่ใช่การทำนายข้อเท็จจริง'));
     return lines.join('\n');
   }
 
-  window.TarotReading = Object.freeze({build, formatText, requestOverview});
+  window.TarotReading = Object.freeze({build, formatText, requestOverview, readTarotEvents});
 })();

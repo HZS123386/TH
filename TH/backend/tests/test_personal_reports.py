@@ -15,7 +15,7 @@ from backend.app.life_reports import LifeInput, LifeReports
 from backend.app.main import create_app
 from backend.app.storage import Storage
 from backend.tests.test_personal_report_content import personal_draft, personal_fixture_bundle
-from backend.tests.test_roxy_astrology import HEADERS, PROFILE, forecast_fixture, settings, transport as roxy_transport
+from backend.tests.test_roxy_astrology import HEADERS, PROFILE, forecast_fixture, settings, transport as roxy_transport, wait_for_saved_full
 
 transport = roxy_transport
 
@@ -113,10 +113,7 @@ def test_relationship_report_only_shows_judgment_and_natal_basis(postgres_url, m
         assert order.status_code == 200, order.text
         assert client.post(path + "/payment/simulate", json={"reference": order.json()["reference"]}, headers=HEADERS).json()["paid"]
 
-        async def finish():
-            await asyncio.gather(*client.app.state.life_reports.tasks.values())
-        client.portal.call(finish)
-        full = client.get(path, headers=HEADERS).json()
+        full = wait_for_saved_full(client, path)
         assert full["full_state"] == "ready", full
         assert [bundle["stage"] for bundle in calls] == ["relationship_preview", "relationship_full"]
         assert calls[1]["relationship_context"] == context
@@ -161,7 +158,8 @@ def test_new_personal_report_shares_two_model_calls_and_never_exposes_paid_data_
             snapshots.append(frozen_forecast())
             return deepcopy(snapshots[-1])
         monkeypatch.setattr(adapter, "forecast", forecast)
-        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune"}
+        body = {"profile": PROFILE, "year": 2026, "report_kind": "fortune",
+                "user_question": "What should I pay attention to in my work and relationships this year?"}
         response = client.post("/api/life-reports", json=body, headers=HEADERS)
         assert response.status_code == 200, response.text
         free = response.json()
@@ -200,10 +198,7 @@ def test_new_personal_report_shares_two_model_calls_and_never_exposes_paid_data_
         paid = client.post(path + "/payment/simulate", json={"reference": order.json()["reference"]}, headers=HEADERS)
         assert paid.status_code == 200 and paid.json()["paid"] is True
         assert client.post(path + "/unlock", headers=HEADERS).status_code == 200
-        async def finish():
-            await asyncio.gather(*client.app.state.life_reports.tasks.values())
-        client.portal.call(finish)
-        full = client.get(path, headers=HEADERS).json()
+        full = wait_for_saved_full(client, path)
         assert full["full_state"] == "ready", full
         assert [call["stage"] for call in calls] == ["personal_preview", "personal_full"]
         assert len(full["personal"]["talent"]["directions"]) == 3

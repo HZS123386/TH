@@ -7,11 +7,11 @@ const source = readFileSync("web-client/web/browser.js", "utf8");
 const bootstrapSource = readFileSync("web-client/web/flutter_bootstrap.js", "utf8").replace(/\{\{flutter_(?:js|build_config)\}\}/g, "");
 const buildSource = readFileSync("scripts/build-flutter.mjs", "utf8");
 const recoveryKey = "fate-startup-recovery-at";
+const buttonDefinitions = JSON.parse(readFileSync("../TH/backend/content/astrology-buttons.json", "utf8")) as {id:string;page:string}[];
 
 function openDocument(storage = new Map<string, string>(), storageBlocked = false, options: {
   url?: string; language?: string; local?: Map<string, string>; cookie?: { value: string }; cookieBlocked?: boolean; fetch?: ReturnType<typeof vi.fn>;
   streamingHtml?: boolean; missingBootstrap?: boolean; privateBrowsing?: boolean;
-  indexedDB?: { open: () => unknown };
   navigationType?: "navigate" | "reload" | "back_forward";
   historyEntry?: { state: Record<string, unknown> | null };
   userAgent?: string;
@@ -26,6 +26,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   const window = { dispatchEvent: vi.fn(), addEventListener: vi.fn((type: string, listener: (event: any) => void) => {
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   }) } as any;
+  window.fateAstrologyButtons = Object.fromEntries(buttonDefinitions.map(item => [item.id,item.page]));
   const url = new URL(options.url ?? "http://127.0.0.1/thai-landing/privacy.html?lang=zh");
   const location = { href: url.href, host: url.host, hostname: url.hostname, pathname: url.pathname, protocol: url.protocol, search: url.search, reload: vi.fn(), replace: vi.fn() };
   const local = options.local ?? new Map<string, string>();
@@ -38,7 +39,8 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   window.localStorage = makeStorage(local);
   window.sessionStorage = makeStorage(storage);
   const rootStyle = { setProperty: vi.fn() };
-  const document = { baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
+  const document = { createElement: (_tag: string) => ({}), head: { append: vi.fn() },
+    baseURI: new URL("./", url).href, readyState: options.streamingHtml ? "loading" : "complete", visibilityState: "visible", documentElement: { lang: options.language ?? "zh", dataset: {} as Record<string, string>, style: rootStyle }, getElementById: (id: string) => nodes.get(id), addEventListener: vi.fn((_type: string, _callback: (event?: any) => void) => {}), removeEventListener: vi.fn() };
   const fetch = options.fetch ?? vi.fn().mockImplementation(async (_url, options) => ({
     ok: true, json: async () => ({ ok: true, accepted_sequences: JSON.parse(options.body).events.map((event: any) => event.sequence) }),
   }));
@@ -68,7 +70,7 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
   const context = {
     window, location, URL, URLSearchParams, Date, Event, setTimeout, clearTimeout, document, history,
     performance: { mark: vi.fn(), now: () => Date.now(), getEntriesByType: () => [{ type: options.navigationType ?? "navigate" }] },
-    crypto: webcrypto, TextEncoder, indexedDB: options.indexedDB,
+    crypto: webcrypto, TextEncoder,
     AbortController, fetch, console: { error: vi.fn() }, requestAnimationFrame,
     sessionStorage: window.sessionStorage,
     preloadEngineAssets: vi.fn(),
@@ -89,81 +91,74 @@ function openDocument(storage = new Map<string, string>(), storageBlocked = fals
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-11-11T06:00:00Z")); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
-it("deduplicates the reading-button conversion across tabs and posts only the landing path", async () => {
-  vi.useRealTimers();
-  const owner = "a".repeat(48);
-  const readingMarker = Buffer.from(await webcrypto.subtle.digest("SHA-256", new TextEncoder().encode(owner))).toString("hex");
-  const local = new Map([["astro-life-report-key", owner]]);
-  const markers = new Set(["line-claim:" + readingMarker]);
-  const values = new Map<string,unknown>([...markers].map(marker => [marker,true]));
-  const db = {
-    close() {},
-    transaction() {
-      const tx = {
-        oncomplete: () => {}, onabort: () => {},
-        objectStore: () => ({
-          get(marker: string) {
-            const request = { result: undefined as unknown, onsuccess: () => {} };
-            queueMicrotask(() => {
-              request.result = values.get(marker);
-              request.onsuccess();
-              queueMicrotask(() => tx.oncomplete());
-            });
-            return request;
-          },
-          add(value: unknown, marker: string) {
-            if (values.has(marker)) return queueMicrotask(() => tx.onabort());
-            markers.add(marker);
-            values.set(marker,value);
-          },
-          put(value: unknown, marker: string) {
-            markers.add(marker);
-            values.set(marker,value);
-            queueMicrotask(() => tx.oncomplete());
-          },
-        }),
-      };
-      return tx;
-    },
-  };
-  const indexedDB = {
-    open() {
-      const request = { result: db, onsuccess: () => {} };
-      queueMicrotask(() => request.onsuccess());
-      return request;
-    },
-  };
-  const fetch = vi.fn().mockResolvedValue({});
-  const options = {
-    url: "https://fate.example/thai-landing/?lang=zh&utm_source=test-ad",
-    local, indexedDB, fetch,
-    cookie: { value: "_fbp=fb.1.123456789.2345; _fbc=fb.1.123456789.adClick; another=private-data" },
-  };
-  const a = openDocument(new Map(), false, options);
-  const b = openDocument(new Map(), false, options);
-  expect(fetch).not.toHaveBeenCalled();
-  await Promise.all([a.h5.trackViewReadingClick(), b.h5.trackViewReadingClick()]);
-  expect(fetch).toHaveBeenCalledOnce();
-  expect(markers).toContain(readingMarker);
-  const [destination, request] = fetch.mock.calls[0];
-  expect(new URL(destination,options.url).pathname).toBe("/api/landing/pixel/add-to-cart");
-  expect(request).toMatchObject({ method:"POST", keepalive:true });
-  expect(request.headers).toMatchObject({"Content-Type":"application/json","X-Report-Key":owner});
-  expect(JSON.parse(request.body)).toMatchObject({source_path:"/thai-landing/"});
-  const privatePage = openDocument(new Map(), false, { ...options, privateBrowsing: true });
-  await privatePage.h5.trackViewReadingClick();
-  expect(fetch).toHaveBeenCalledOnce();
+const pixelId = "1140354352111829";
+const metaEvents = (page: ReturnType<typeof openDocument>) =>
+  Array.from(page.window.fbq?.queue ?? [], (args: ArrayLike<unknown>) => Array.from(args));
+const checkoutEvent = ["trackSingle", pixelId, "InitiateCheckout", { value: 32, currency: "THB" }];
+const pageViewEvent = ["trackSingle", pixelId, "PageView"];
+
+it.each(["/", "/index.html", "/report.html", "/thai-landing/", "/thai-landing/index.html", "/thai-landing/report.html"])("prepares the Pixel on %s and sends both events only on an explicit payment click", path => {
+  const page = openDocument(new Map(), false, { url: "https://ipplay.top" + path });
+  const initial = [["set", "autoConfig", false, pixelId], ["init", pixelId]];
+  expect(metaEvents(page)).toEqual(initial);
+  page.emit("online");
+  page.emit("pageshow", { persisted: true });
+  expect(metaEvents(page)).toEqual(initial);
+  expect(page.h5.trackViewReadingClick).toBeUndefined();
+  expect(page.h5.trackCheckoutClick(3200, "THB")).toBeUndefined();
+  expect(metaEvents(page)).toEqual([...initial, pageViewEvent, checkoutEvent]);
+  expect(page.document.head.append).toHaveBeenCalledTimes(1);
 });
 
-it("finishes reading-button tracking when click deduplication stalls", async () => {
-  const page = openDocument(new Map(), false, { indexedDB: { open: () => ({}) } });
-  const complete = vi.fn();
-  const result = page.h5.trackViewReadingClick().then(complete);
-  await vi.advanceTimersByTimeAsync(299);
-  expect(complete).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1);
-  await result;
+it("does not wait for storage or the SDK and allows subsequent deliberate checkout attempts", () => {
+  const page = openDocument(new Map(), true, { url: "https://ipplay.top/thai-landing/report.html" });
+  page.h5.trackCheckoutClick(3200, "THB");
+  page.h5.trackCheckoutClick(3200, "THB");
+  expect(metaEvents(page).slice(2)).toEqual([pageViewEvent, checkoutEvent, pageViewEvent, checkoutEvent]);
+  page.window.fbq = () => { throw Error("Pixel blocked"); };
+  expect(() => page.h5.trackCheckoutClick(3200, "THB")).not.toThrow();
+});
+
+it("ignores other sites and privacy opt-outs", () => {
+  for (const url of ["https://fatehoro.top/", "http://ipplay.top/", "http://127.0.0.1/", "https://ipplay.top/tarot/", "https://ipplay.top/thai-landing/privacy.html"]) {
+    const page = openDocument(new Map(), false, { url });
+    page.h5.trackCheckoutClick(3200, "THB");
+    expect(page.window.fbq).toBeUndefined();
+  }
+  const optedOut = openDocument(new Map(), false, { url: "https://ipplay.top/", privateBrowsing: true });
+  optedOut.h5.trackCheckoutClick(3200, "THB");
+  expect(optedOut.window.fbq).toBeUndefined();
+  for (const preference of [{ doNotTrack: "1" }, { globalPrivacyControl: true }]) {
+    const page = openDocument(new Map(), false, { url: "https://ipplay.top/" });
+    Object.assign(page.window.navigator, preference);
+    page.h5.trackCheckoutClick(3200, "THB");
+    expect(metaEvents(page)).toHaveLength(2);
+  }
+});
+
+it("does not send invalid prices or arbitrary report data to Meta", () => {
+  const page = openDocument(new Map(), false, { url: "https://ipplay.top/" });
+  for (const [amount, currency] of [[NaN, "THB"], [0, "THB"], [-3200, "THB"], [3200.5, "THB"], [3200, "USD"], [3200, { birth_date: "private" }]]) {
+    page.h5.trackCheckoutClick(amount, currency);
+  }
+  expect(metaEvents(page)).toHaveLength(2);
+});
+
+it("button analytics rejects unknown IDs, respects opt-outs and never turns visibility into clicks", async () => {
+  const page = openDocument();
+  page.h5.trackButtonClick("arbitrary-private-value");
   expect(page.fetch).not.toHaveBeenCalled();
+  page.h5.trackButtonClick("privacy_back");
+  await vi.advanceTimersByTimeAsync(1);
+  page.emit("pagehide");
+  await vi.advanceTimersByTimeAsync(300);
+  const events = page.fetch.mock.calls.flatMap(([,options]) => JSON.parse(options.body).events);
+  const clicks = new Map(events.filter((item:any) => item.button_id).map((item:any) => [item.sequence,item]));
+  expect([...clicks.values()]).toEqual([expect.objectContaining({page:"privacy",action:"button_click",button_id:"privacy_back",kind:"action"})]);
+  expect(events.some((item:any) => item.kind === "state" && item.button_id)).toBe(false);
+  const optedOut = openDocument(new Map(), false, { privateBrowsing: true });
+  optedOut.h5.trackButtonClick("birth_submit");
+  expect(optedOut.fetch).not.toHaveBeenCalled();
 });
 
 it("does not record a visit when tracking is disabled", () => {
@@ -272,6 +267,43 @@ it("retains the last page through hiding, leaving and restoring without losing o
   reloaded.h5.trackActivity(JSON.stringify(payload), "synthetic-owner", "/api/landing/visits");
   await vi.advanceTimersByTimeAsync(250);
   expect(JSON.parse(reloaded.fetch.mock.calls[0][1].body).events[0].sequence).toBeGreaterThan(events[3].sequence);
+});
+
+it("keeps button IDs on clicks and retries without counting visibility or dwell as clicks", async () => {
+  const page = openDocument();
+  const payload = JSON.stringify({id:'visit-test',activity:{page:'preview_report',action:'click_line',button_id:'report_hook_1'}});
+  page.fetch.mockRejectedValueOnce(Error('offline'));
+  page.h5.trackActivity(payload,'synthetic-owner','/api/landing/visits');
+  await vi.advanceTimersByTimeAsync(250);
+  const first = JSON.parse(page.fetch.mock.calls[0][1].body).events[0];
+  expect(first.button_id).toBe('report_hook_1');
+  await vi.advanceTimersByTimeAsync(32000);
+  const sent = page.fetch.mock.calls.flatMap(([,options]) => JSON.parse(options.body).events);
+  expect(sent.filter(event => event.button_id).every(event => event.kind === 'action' && event.sequence === first.sequence)).toBe(true);
+  expect(sent.some(event => event.kind === 'dwell' && !event.button_id)).toBe(true);
+  const hide = page.window.addEventListener.mock.calls.find(([name]: string[]) => name === 'pagehide')![1];
+  hide();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(JSON.parse(page.fetch.mock.calls.at(-1)![1].body).events.at(-1).button_id).toBeUndefined();
+  page.h5.trackActivity(payload,'synthetic-owner','/api/landing/visits');
+  await vi.advanceTimersByTimeAsync(250);
+  const second = JSON.parse(page.fetch.mock.calls.at(-1)![1].body).events.at(-1);
+  expect(second.button_id).toBe('report_hook_1');
+  expect(second.sequence).toBeGreaterThan(first.sequence);
+});
+
+it.each(['preview_report','full_report'])("records %s readiness without an invalid generic page or stale button ID", async (reportPage) => {
+  const page = openDocument();
+  page.h5.trackActivity(JSON.stringify({id:'visit-test',activity:{page:'preview_report',action:'click_line',button_id:'report_hook_1'}}),
+    'synthetic-owner','/api/landing/visits');
+  page.h5.reportReady(reportPage);
+  await vi.advanceTimersByTimeAsync(250);
+  const events = page.fetch.mock.calls.flatMap(([,options]) => JSON.parse(options.body).events);
+  const ready = events.find(event => event.action === 'report_ready');
+  expect(ready.page).toBe(reportPage);
+  expect(ready.button_id).toBeUndefined();
+  expect(events.some(event => event.page === 'report')).toBe(false);
+  expect(events.filter(event => event.button_id)).toHaveLength(1);
 });
 
 it("honors privacy changes and tolerates a failed activity upload", async () => {
@@ -514,6 +546,7 @@ it("keeps the landing form independent from Flutter startup", () => {
 
 it("publishes every H5 route from the React-only entry", () => {
   expect(buildSource).toContain("writeFile(indexPath,index)");
+  expect(buildSource).not.toContain("/api/landing/pixel/page-view");
   expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index)");
   expect(buildSource).toContain("writeFile(path.join(generated,page),index)");
   expect(buildSource).not.toContain("flutter(['build','web'");

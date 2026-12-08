@@ -15,6 +15,7 @@ import httpx
 
 from .bazi import ELEMENTS, localize, pillars_at
 from .config import Settings
+from .providers import report_ssl_context
 from .schemas import ProfileInput
 from .storage import Storage
 
@@ -190,6 +191,7 @@ class RoxyClient:
         self.settings, self.store = settings, store
         self.paths, self.validator = paths, validator
         self.method = method
+        self._ssl_context = report_ssl_context()
         self.cache = OrderedDict()
         self.inflight = {}
         self.failures = OrderedDict()
@@ -256,7 +258,7 @@ class RoxyClient:
         attempts = 2 if retry_transient else 1
         timeout = httpx.Timeout(25, connect=8) if retry_transient else 25
         try:
-            async with self.slots, asyncio.timeout(30), httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with self.slots, asyncio.timeout(30), httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=self._ssl_context) as client:
                 for attempt in range(1, attempts + 1):
                     try:
                         value = await self._request_data(client, operation, body, lang, owner, network)

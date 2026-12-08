@@ -183,8 +183,14 @@ def test_fortune_topics_unlock_with_distinct_evidence_and_content_progress(clien
     assert len(calls) == 2 and not app.state.life_reports.tasks
     unlocked = http.post(f"/api/life-reports/{report['id']}/unlock", json={}, headers=HEADERS).json()
     assert unlocked["progress"] == {"completed": 0, "total": 8}
-    with app.state.life_reports.store.connect() as db:
-        lease = db.execute("SELECT lease FROM life_reports WHERE id=%s", (report["id"],)).fetchone()["lease"]
+    deadline = time.monotonic() + 5
+    while True:
+        with app.state.life_reports.store.connect() as db:
+            lease = db.execute("SELECT lease FROM life_reports WHERE id=%s", (report["id"],)).fetchone()["lease"]
+        if lease:
+            break
+        assert time.monotonic() < deadline, "the queued report did not enter generation"
+        time.sleep(0.05)
     app.state.life_reports.record_progress(report["id"], lease, {"annual": 25, "overall": 50})
     partial = http.get(f"/api/life-reports/{report['id']}", headers=HEADERS).json()
     assert partial["generation_progress"]["percent"] == 9
@@ -342,7 +348,7 @@ def test_sunlands_data_envelope_persists_order_without_pay_number(client, monkey
     assert order["order_number"] == expected["orderNumber"] and order["stu_id"] == str(expected["stuId"])
     assert order["pay_number"] is None and order["amount"] == 3200 and order["currency"] == "THB"
     assert "payDirectUrl" not in order
-    assert order["checkout_url"] == expected["payDirectUrl"].replace("http://", "https://", 1)
+    assert "checkout_url" not in order and order["resume_url"] is None
     restarted = LifeCardPayments(payments.store, payments.settings)
     monkeypatch.setattr(app.state.life_reports, "card_payments", restarted)
     assert http.get(path + "/payment", headers=HEADERS).json() == order
@@ -391,7 +397,9 @@ def test_sunlands_existing_order_hides_invalid_cashier_without_creating_again(cl
     report = preview(http)
     path = f"/api/life-reports/{report['id']}"
     created = http.post(path + "/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"})
-    assert created.status_code == 200 and created.json()["checkout_url"] is None
+    assert created.status_code == 200 and "checkout_url" not in created.json()
+    assert created.json()["resume_url"] is None
+    assert payments.existing_sunlands(report["id"], for_checkout=True)["checkout_url"] is None
     receipt = payments.order_for(report["id"])["sunlands_order"]
     assert http.get(path + "/payment", headers=HEADERS).json() == created.json()
     assert payments.order_for(report["id"])["sunlands_order"] == receipt
@@ -1241,7 +1249,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261204_tarot_visit_total"}
+            {"version_num": "20261208_merge_h5_tarot"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

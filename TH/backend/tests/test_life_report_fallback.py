@@ -101,7 +101,9 @@ def model_transport(monkeypatch):
 
 
 def create_preview(client):
-    response = client.post("/api/life-reports", json={"profile": PROFILE, "year": 2026, "report_kind": "fortune"}, headers=HEADERS)
+    # A focused fortune question reaches model writing; question-less fortune uses the native chart preview.
+    response = client.post("/api/life-reports", json={"profile": PROFILE, "year": 2026, "report_kind": "fortune",
+                                                    "user_question": "What does the next year hold for my work?"}, headers=HEADERS)
     assert response.status_code == 200, response.text
     assert not any(secret in response.text for secret in ("primary-test-key", "fallback-test-key", "private upstream"))
     return response.json()

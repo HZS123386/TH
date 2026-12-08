@@ -1,21 +1,26 @@
 """JY's first-party funnel and data-use confirmation on the existing backend."""
 import hashlib
+import json
+from pathlib import Path
 import time
 from typing import Annotated, Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field, StrictBool, model_validator
 
-from .meta_conversions import meta_user_data, send_meta_event
 from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
-ASTRO_META_PIXEL_ID = "2150104392567893"
-ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
-ASTRO_META_RETRY_SECONDS = 48 * 3600
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+_report_buttons = json.loads((Path(__file__).resolve().parents[1] / "content/report-buttons.json").read_text(encoding="utf-8"))
+REPORT_BUTTONS = [_report_buttons["lineMain"], _report_buttons["claimCopy"], *_report_buttons["hooks"]]
+REPORT_BUTTON_ACTIONS = {item["id"]: "copy_claim_code" if item["id"] == _report_buttons["claimCopy"]["id"] else "click_line"
+                         for item in REPORT_BUTTONS}
+ASTRO_BUTTONS = json.loads((Path(__file__).resolve().parents[1] / "content/astrology-buttons.json").read_text(encoding="utf-8"))
+ASTRO_BUTTON_PAGES = {item["id"]: item["page"] for item in ASTRO_BUTTONS}
+ALL_ASTRO_BUTTONS = [*ASTRO_BUTTONS, *({**item, "group": "LINE 报告领取", "page": "preview_report"} for item in REPORT_BUTTONS)]
 
 
 def owner_for(key):
@@ -41,16 +46,17 @@ def device_from_headers(headers, *, distinguish_tablets=False):
 
 
 class VisitActivity(Input):
+    # Accept the old generic report page so queued visits can still upload after an update.
     page: Literal["welcome", "birth_form", "consent", "history", "privacy", "support", "unobserved",
-                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "payment"]
-    action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
+                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "report", "payment"]
+    action: Literal["view", "button_click", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
-                    "order_failed", "invalid_phone", "open_cashier", "cashier_failed", "check_payment",
+                    "order_failed", "invalid_phone", "open_cashier", "cashier_failed", "check_payment", "return_payment",
                     "payment_result", "close_history", "leave_page", "request_failed", "select_birth_date",
                     "select_birth_time", "select_birthplace", "form_progress_empty", "form_progress_date",
                     "form_progress_time", "form_progress_place", "form_progress_complete",
-                    "open_line_contact", "line_qr_shown", "click_welcome_start", "click_generate_report", "click_line",
+                    "open_line_contact", "line_qr_shown", "click_welcome_start", "click_generate_report", "click_line", "copy_claim_code",
                     "runtime_boot_html", "runtime_boot_timeout", "runtime_boot_entry", "runtime_boot_engine",
                     "runtime_boot_app", "runtime_script_load", "runtime_js_type", "runtime_js_reference",
                     "runtime_js_syntax", "runtime_js_range", "runtime_js_error", "runtime_rejection",
@@ -74,6 +80,7 @@ class ActivityEvent(VisitActivity):
     kind: Literal["action", "state", "dwell"] = "action"
     occurred_at: float = Field(ge=0, le=4102444800, allow_inf_nan=False)
     visible_ms: int = Field(strict=True, ge=0, le=30 * 86400 * 1000)
+    button_id: str | None = Field(default=None, max_length=64)
     failure_code: Literal["network", "badResult"] | None = None
     failure_path: Literal["/api/life-reports", "/api/life-reports/{report_id}",
                           "/api/life-reports/submissions/{submission_id}",
@@ -90,6 +97,20 @@ class ActivityEvent(VisitActivity):
             raise ValueError("Invalid client failure fields")
         return self
 
+    @model_validator(mode="after")
+    def button_fields(self):
+        if self.action == "button_click":
+            if self.kind != "action" or not self.button_id or ASTRO_BUTTON_PAGES.get(self.button_id) != self.page:
+                raise ValueError("Invalid astrology button click")
+            return self
+        if self.button_id is not None and (
+                self.page != "preview_report" or self.kind != "action"
+                or REPORT_BUTTON_ACTIONS.get(self.button_id) != self.action):
+            raise ValueError("Invalid report button click")
+        if self.action == "copy_claim_code" and self.kind == "action" and self.button_id != _report_buttons["claimCopy"]["id"]:
+            raise ValueError("Copy click requires its button ID")
+        return self
+
 
 class VisitEvent(Input):
     report_id: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
@@ -99,11 +120,6 @@ class VisitEvent(Input):
 class ConsentInput(Input):
     notice_version: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
     granted: StrictBool
-
-
-class AstroMetaClick(Input):
-    event_time: int = Field(strict=True, gt=0)
-    source_path: Literal["/", "/index.html", "/thai-landing/", "/thai-landing/index.html"]
 
 
 def record_visit(db, body, owner, *, device_type=None):
@@ -138,12 +154,14 @@ def record_visit(db, body, owner, *, device_type=None):
         # A retry is the same event, so its time and duration must not be counted twice.
         inserted = db.execute("""
             INSERT INTO landing_visit_activity(visit_id,sequence,page_view_id,page,action,state,kind,
-                occurred_at,received_at,visible_ms)
-            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
+                occurred_at,received_at,visible_ms,button_id)
+            VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING
         """, (str(body.id), activity.sequence, str(activity.page_view_id), activity.page, activity.action,
-              activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms))
+              activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms, activity.button_id))
         if inserted.rowcount:
-            activities.append(activity)
+            # Button pages describe the control's category, not a page transition.
+            if activity.action != "button_click":
+                activities.append(activity)
             if activity.failure_code:
                 db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,report_id,owner,visit_id)
                     VALUES(%s,%s,%s,0,%s,0,'',%s,%s)""",
@@ -212,55 +230,6 @@ class LandingFeatures:
             db.execute("INSERT INTO landing_consents(owner,notice_version,agreed_at) VALUES(%s,%s,%s) "
                        "ON CONFLICT(owner,notice_version) DO NOTHING", (owner, body.notice_version, time.time()))
 
-    def meta_add_to_cart(self, body: AstroMetaClick, owner: str, request: Request):
-        origin = f"{request.url.scheme}://{request.url.netloc}"
-        if ((self.settings.app_env == "production" and request.url.scheme != "https")
-                or request.headers.get("origin") != origin
-                or request.headers.get("sec-fetch-site") not in (None, "same-origin")):
-            raise HTTPException(403, "astro_meta_origin_rejected")
-        if request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1":
-            raise HTTPException(403, "astro_meta_opted_out")
-        token = self.settings.astro_meta_capi_access_token
-        if not token:
-            raise HTTPException(503, "astro_meta_unavailable")
-        user_data = meta_user_data(request)
-        if not user_data["client_user_agent"]:
-            raise HTTPException(422, "astro_meta_user_agent_required")
-
-        pixel_id = ASTRO_META_PIXEL_ID
-        event_id = uuid5(NAMESPACE_URL, f"fate:{pixel_id}:AddToCart:{owner}")
-        key = (pixel_id, event_id)
-        now = int(time.time())
-        with self.store.connect() as db:
-            db.execute("""
-                INSERT INTO astro_meta_clicks (pixel_id,event_id,event_time,source_path)
-                VALUES (%s,%s,%s,%s) ON CONFLICT (pixel_id,event_id) DO NOTHING
-            """, (*key, min(body.event_time, now), body.source_path))
-            db.commit()
-            # Keep the first click and allow only one in-flight send for this visitor.
-            row = db.execute("""
-                SELECT event_time,source_path,confirmed_at FROM astro_meta_clicks
-                WHERE pixel_id=%s AND event_id=%s FOR UPDATE SKIP LOCKED
-            """, key).fetchone()
-            if row is None:
-                raise HTTPException(503, "astro_meta_pending")
-            if row["confirmed_at"] is not None:
-                return
-            if row["event_time"] <= now - ASTRO_META_RETRY_SECONDS:
-                raise HTTPException(410, "astro_meta_expired")
-            if not send_meta_event(pixel_id, token, {
-                "event_name": "AddToCart",
-                "event_id": event_id.hex,
-                "event_time": row["event_time"],
-                "event_source_url": origin + row["source_path"],
-                "action_source": "website",
-                "user_data": user_data,
-            }):
-                raise HTTPException(502, "astro_meta_retry")
-            db.execute("""
-                UPDATE astro_meta_clicks SET confirmed_at=CURRENT_TIMESTAMP WHERE pixel_id=%s AND event_id=%s
-            """, key)
-
 
 def landing_router(service):
     router = APIRouter(prefix="/api/landing")
@@ -284,8 +253,14 @@ def landing_router(service):
     async def event(visit_id: UUID, body: VisitEvent, key: Key):
         return {"ok": True, "recorded": service.event(visit_id, body, owner_for(key))}
 
-    @router.post(ASTRO_META_CLICK_PATH, status_code=204, response_class=Response)
-    def add_to_cart(body: AstroMetaClick, key: Key, request: Request):
-        service.meta_add_to_cart(body, owner_for(key), request)
+    @router.get("/pixel/page-view", response_class=Response, include_in_schema=False)
+    def retired_no_script_page_view():
+        # Cached HTML must not send a PageView without a deliberate payment click.
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    @router.post("/pixel/add-to-cart", status_code=410, response_class=Response, include_in_schema=False)
+    def retired_add_to_cart():
+        # Cached landing pages recognize 410 as terminal and discard their CAPI retry.
+        return Response(status_code=410)
 
     return router

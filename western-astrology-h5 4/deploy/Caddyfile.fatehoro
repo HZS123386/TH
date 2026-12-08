@@ -2,6 +2,14 @@
 fatehoro.top {
     route {
         redir /admin /admin/ 308
+        @zxRuntime path_regexp zxRuntime ^/zx/admin-runtime/([A-Za-z0-9_-]+[.]js)$
+        handle @zxRuntime {
+            rewrite * /thai-landing/runtime/{re.zxRuntime.1}
+            reverse_proxy fateluma-zx:8000
+        }
+        @zxAdmin path /api/admin/zx/* /zx/report-export.js /zx/assets/report-*.js /zx/report-fonts/*
+        reverse_proxy @zxAdmin fateluma-zx:8000
+
         @fate_admin path /admin/* /api/admin /api/admin/*
         reverse_proxy @fate_admin astro-life-report:8000
 

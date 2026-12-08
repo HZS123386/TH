@@ -35,6 +35,7 @@ type ReportProps = {
 
 export default function ReportRoute({report,onOpen,onRetryPreview,retryingPreview,previewError,onReport}:ReportProps) {
   const reportId = report.id;
+  const full = report.access === 'full';
   const lang = report.input.profile.language;
   const copy = lang === 'zh' || lang === 'th' ? words[lang] : words.en;
   const [busy,setBusy] = useState('');
@@ -43,9 +44,9 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
     const host = document.getElementById('fate-generation-status');
     host?.classList.add('fate-showing-report');
     onOpen?.();
-    window.fateH5?.reportReady?.();
+    window.fateH5?.reportReady?.(full ? 'full_report' : 'preview_report');
     return () => host?.classList.remove('fate-showing-report');
-  },[reportId,onOpen]);
+  },[reportId,onOpen,full]);
 
   const action = async (name:'pdf'|'html') => {
     if (!report || busy) return;
@@ -70,14 +71,13 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
   const language = report.input.profile.language;
   const labels = lifeLabels(report);
   const pageCopy = reportPageCopy(language);
-  const full = report.access === 'full';
   const home = new URL('.',document.baseURI);
   home.searchParams.set('lang',lang);
   const forgetPreview = () => { try { sessionStorage.removeItem('active-preview'); } catch {} };
   return <main className="fate-react-report-page">
     <div className="report-frame flex flex-col">
       <header className="report-header">
-        <a href={home.href} onClick={forgetPreview} aria-label={pageCopy.checkout.back}>
+        <a data-astro-button="report_back" href={home.href} onClick={forgetPreview} aria-label={pageCopy.checkout.back}>
           <span aria-hidden="true">←</span><img src="assets/assets/images/fate-brand.png" alt="FATE" height="32"/>
         </a>
       </header>
@@ -85,7 +85,7 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
         <div className="report-byline flex items-center"><img src="assets/assets/images/fate-brand-gold.png" alt="FATE" height="18"/></div>
         {(report.natal?.source === 'pyephem_local' || report.natal?.source === 'roxy_chart') && !report.natal.book && <aside className="mb-3 text-sm text-[var(--report-muted)]">
           <span role="status">{(chartPreviewLabels[lang] || chartPreviewLabels.en)[report.natal.refining ? 1 : 0]}</span>
-          {onRetryPreview && <button className="ms-2 underline" type="button" disabled={retryingPreview} onClick={onRetryPreview}>
+          {onRetryPreview && <button data-astro-button="report_retry" className="ms-2 underline" type="button" disabled={retryingPreview} onClick={onRetryPreview}>
             {window.fateBirthCopies?.[lang]?.generation?.retry || copy.retry}
           </button>}
           {previewError && <p role="alert">{previewError}</p>}
@@ -94,10 +94,10 @@ export default function ReportRoute({report,onOpen,onRetryPreview,retryingPrevie
         {!full && <ReportClaim report={report} onReport={onReport}/>}
         <footer className="report-footer">
           {full && <div className="report-downloads">
-            <button type="button" disabled={!!busy} onClick={() => void action('pdf')}>{labels.exportPdf}</button>
-            <button type="button" disabled={!!busy} onClick={() => void action('html')}>{labels.save}</button>
+            <button data-astro-button="report_pdf" type="button" disabled={!!busy} onClick={() => void action('pdf')}>{labels.exportPdf}</button>
+            <button data-astro-button="report_html" type="button" disabled={!!busy} onClick={() => void action('html')}>{labels.save}</button>
           </div>}
-          <button type="button" disabled={!!busy} onClick={() => void erase()}>{pageCopy.erase}</button>
+          <button data-astro-button="report_delete" type="button" disabled={!!busy} onClick={() => void erase()}>{pageCopy.erase}</button>
           {actionError && <p role="alert">{actionError}</p>}
         </footer>
       </div>

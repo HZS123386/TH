@@ -9,7 +9,7 @@ export function relationshipBookMarkup(report: LifeReport, book: RelationshipBoo
   const cover='<header><div class="book-mast"><b>✦ FATE</b><span>'+e(l.name)+'</span></div><h1>'+e(book.title)+'</h1><p>'+e(birthLine(report,book))+'</p></header>'
     +'<div class="book-chart"><figure>'+wheelSvg(book,report.input.profile.language)+'<figcaption>'+e(sky.known?l.wheel:l.unknown)+'</figcaption></figure>'
     +'<div><h3>'+e(l.chartKeys)+'</h3>'+table(coverKeys(book))+'</div></div>'
-    +'<nav aria-label="'+e(l.contents)+'">'+directory.map(s=>'<a href="#book-'+e(s.key)+'">'+e(s.title)+'</a>').join('')+'</nav>';
+    +'<nav aria-label="'+e(l.contents)+'">'+directory.map(s=>'<a data-astro-button="report_book_'+e(s.key)+'" href="#book-'+e(s.key)+'">'+e(s.title)+'</a>').join('')+'</nav>';
   const chapters=bookPages(book).map(s=>{
     const note=pageNote(book,s.anchor);
     const questions=s.items.map(q=>'<div class="book-question"><h3>'+e(q.question)+'</h3><p>'+e(q.text)+'</p><small><b>'+e(l.evidence)+'</b>　'+q.evidence.map(e).join('　/　')+'</small></div>').join('');

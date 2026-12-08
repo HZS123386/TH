@@ -54,10 +54,205 @@ after(async () => {
   await browserProcess?.kill();
 });
 
+test('the React landing uses the new Pixel without treating report generation as checkout', async () => {
+  const origin = 'https://ipplay.top';
+  const context = await browser.newContext({serviceWorkers:'block'});
+  const serverConversions = [];
+  const pixelId = '1140354352111829';
+  let sdkLoads = 0;
+  try {
+    await context.route('**/*', async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.href === 'https://connect.facebook.net/en_US/fbevents.js') {
+        sdkLoads++;
+        return route.fulfill({contentType:'text/javascript',body:''});
+      }
+      if (address.origin !== origin) return route.abort();
+      if (address.pathname === '/api/landing/pixel/add-to-cart') {
+        serverConversions.push(address.pathname);
+        return route.fulfill({status:410});
+      }
+      if (address.pathname.startsWith('/api/')) return route.fulfill({json:{ok:true}});
+      const localPath = address.pathname === '/' ? '/thai-landing/' : address.pathname;
+      const asset = await context.request.get(new URL(localPath,url).href);
+      return route.fulfill({response:asset});
+    });
+    const page = await context.newPage();
+    for (const path of ['/', '/thai-landing/']) {
+      await page.goto(origin + path + '?lang=zh');
+      await expect(page.locator('#birth-submit')).toBeVisible();
+      const events = await page.evaluate(() => Array.from(window.fbq?.queue || [], args => Array.from(args)));
+      assert.deepEqual(events, [
+        ['set','autoConfig',false,pixelId], ['init',pixelId], ['trackSingle',pixelId,'PageView'],
+      ]);
+      await page.locator('#birth-submit').click();
+      await page.locator('#birth-submit').click();
+      assert.deepEqual(await page.evaluate(() => window.fbq.queue.map(args => Array.from(args))),events);
+    }
+    assert.equal(sdkLoads,2);
+    await page.goto(origin + '/thai-landing/report.html?lang=zh');
+    assert.deepEqual(await page.evaluate(() => window.fbq.queue.map(args => Array.from(args))),[
+      ['set','autoConfig',false,pixelId], ['init',pixelId], ['trackSingle',pixelId,'PageView'],
+    ]);
+    await page.addInitScript(() => Object.defineProperty(navigator,'globalPrivacyControl',{value:true}));
+    await page.goto(origin + '/?lang=zh');
+    await page.locator('#birth-submit').click();
+    assert.equal(await page.evaluate(() => typeof window.fbq), 'undefined');
+    assert.equal(sdkLoads,3);
+    assert.deepEqual(serverConversions,[]);
+  } finally {
+    await context.close();
+  }
+});
+
+test('homepage arrivals upload without a click and retain visitor, session and ad attribution', async () => {
+  const context = await browser.newContext({serviceWorkers:'block'});
+  const attempts = [], events = new Map();
+  try {
+    await context.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin) return route.abort();
+      if (address.pathname === '/api/landing/visits') {
+        const body = request.postDataJSON();
+        attempts.push(body);
+        if (attempts.length === 1) return route.fulfill({status:503});
+        for (const event of body.events) events.set(body.id + ':' + event.sequence,
+          {...event,visitId:body.id,source:body.source,campaign:body.campaign,owner:request.headers()['x-report-key']});
+        return route.fulfill({json:{ok:true,accepted_sequences:body.events.map(event=>event.sequence)}});
+      }
+      if (address.pathname.startsWith('/api/')) return route.fulfill({json:{items:[]}});
+      return route.continue();
+    });
+    const views = () => [...events.values()].filter(event=>event.page === 'birth_form' && event.action === 'view' && event.kind === 'action');
+    const page = await context.newPage();
+    await page.goto(url + '?lang=zh&utm_source=fb&utm_campaign=arrival-regression');
+    await expect(page.locator('#birth-submit')).toBeVisible();
+    await expect.poll(()=>views().length,{timeout:10000}).toBe(1);
+    const first = views()[0];
+    assert.equal(first.source,'fb');
+    assert.equal(first.campaign,'arrival-regression');
+    assert.equal(first.state,'visible');
+    assert.equal(first.sequence,attempts[0].events[0].sequence);
+    assert.equal(events.size,1); // No submission is necessary for an arrival.
+
+    await page.locator('#birth-date-trigger').click();
+    await page.locator('#birth-picker-close').click();
+    await page.locator('#birth-language').click();
+    await page.locator('#birth-languages [data-language="th"]').click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(()=>[...events.values()].some(event=>event.kind === 'state')).toBe(true);
+    assert.equal(views().length,1); // Rerenders and visibility updates are not new page opens.
+
+    await page.reload();
+    await expect.poll(()=>views().length).toBe(2);
+    assert.equal(views()[1].owner,first.owner);
+    assert.equal(views()[1].visitId,first.visitId);
+    assert.notEqual(views()[1].page_view_id,first.page_view_id);
+    assert.equal(views()[1].campaign,first.campaign);
+
+    await page.goto(url + '?lang=zh&utm_source=ig&utm_campaign=return-regression');
+    await expect.poll(()=>views().length).toBe(3);
+    const returning = views()[2];
+    assert.equal(returning.owner,first.owner);
+    assert.notEqual(returning.visitId,first.visitId);
+    assert.equal(returning.source,'ig');
+    assert.equal(returning.campaign,'return-regression');
+    await page.locator('#birth-submit').click();
+    await expect.poll(()=>[...events.values()].filter(event=>event.action === 'click_generate_report').length).toBe(1);
+    assert.equal(views().length,3);
+  } finally {
+    await context.close();
+  }
+});
+
+test('homepage arrival waits for visibility and respects tracking opt-out', async () => {
+  for (const optedOut of [false,true]) {
+    const context = await browser.newContext({serviceWorkers:'block'});
+    const events = [];
+    try {
+      await context.addInitScript(optOut => {
+        window.testVisibility = 'hidden';
+        Object.defineProperty(document,'visibilityState',{get:()=>window.testVisibility});
+        Object.defineProperty(navigator,'globalPrivacyControl',{value:optOut});
+      },optedOut);
+      await context.route('**/*',route => {
+        const request = route.request(), address = new URL(request.url());
+        if (address.origin !== new URL(url).origin) return route.abort();
+        if (address.pathname === '/api/landing/visits') {
+          const body = request.postDataJSON();
+          events.push(...body.events);
+          return route.fulfill({json:{ok:true,accepted_sequences:body.events.map(event=>event.sequence)}});
+        }
+        return route.continue();
+      });
+      const page = await context.newPage();
+      await page.goto(url + '?lang=zh&utm_source=fb&utm_campaign=hidden-regression');
+      await expect(page.locator('#birth-submit')).toBeVisible();
+      await page.waitForTimeout(500);
+      assert.deepEqual(events,[]);
+      await page.evaluate(() => {
+        window.testVisibility = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      if (optedOut) {
+        await page.waitForTimeout(500);
+        assert.deepEqual(events,[]);
+      } else {
+        await expect.poll(()=>events.filter(event=>event.action === 'view' && event.kind === 'action').length).toBe(1);
+        assert.equal(events[0].state,'visible');
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test('restoring a submission records a homepage arrival only if the form becomes visible again', async () => {
+  const context = await browser.newContext({serviceWorkers:'block'});
+  const events = [];
+  let releaseSubmission;
+  const pending = new Promise(resolve => { releaseSubmission = resolve; });
+  try {
+    await context.addInitScript(() => {
+      const owner = 'arrival-recovery-test-owner-00000000000000';
+      localStorage.setItem('astro-life-report-key',owner);
+      sessionStorage.setItem('fate-birth-submission',JSON.stringify({
+        id:'arrival-recovery-submission',owner,sent:true,path:location.pathname + location.search,
+      }));
+    });
+    await context.route('**/*',async route => {
+      const request = route.request(), address = new URL(request.url());
+      if (address.origin !== new URL(url).origin) return route.abort();
+      if (address.pathname === '/api/landing/visits') {
+        const body = request.postDataJSON();
+        events.push(...body.events);
+        return route.fulfill({json:{ok:true,accepted_sequences:body.events.map(event=>event.sequence)}});
+      }
+      if (address.pathname.startsWith('/api/life-reports/submissions/')) {
+        await pending;
+        return route.fulfill({status:400,json:{detail:'invalid_submission'}});
+      }
+      if (address.pathname.startsWith('/api/')) return route.fulfill({json:{}});
+      return route.continue();
+    });
+    const page = await context.newPage();
+    await page.goto(url + '?lang=zh&utm_source=fb&utm_campaign=recovery-regression');
+    await expect(page.locator('#fate-generation-status')).toBeVisible();
+    await page.waitForTimeout(500);
+    assert.deepEqual(events,[]);
+    releaseSubmission();
+    await expect(page.locator('#fate-generation-status')).toBeHidden();
+    await expect(page.locator('#birth-submit')).toBeEnabled();
+    await expect.poll(()=>events.filter(event=>event.page === 'birth_form' && event.action === 'view' && event.kind === 'action').length).toBe(1);
+  } finally {
+    releaseSubmission();
+    await context.close();
+  }
+});
+
 test('the native landing form creates a report without loading or waiting for Flutter', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},reducedMotion:'reduce'});
-  const pixelId = '2150104392567893';
-  const requests = [], posts = [], conversions = [];
+  const requests = [], posts = [];
   let releasePost;
   const postGate = new Promise(resolve => { releasePost = resolve; });
   try {
@@ -70,12 +265,6 @@ test('the native landing form creates a report without loading or waiting for Fl
       requests.push(address.pathname);
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const reply = json => route.fulfill({json});
-      if (address.pathname === '/api/landing/pixel/add-to-cart') {
-        conversions.push({owner:request.headers()['x-report-key'],event:request.postDataJSON()});
-        if (conversions.length === 1) return route.abort('failed');
-        if (conversions.length === 2) return route.fulfill({status:502,json:{code:'astro_meta_retry'}});
-        return route.fulfill({status:204});
-      }
       if (address.pathname === '/api/landing/visits') {
         const body = request.postDataJSON();
         return reply({ok:true,accepted_sequences:(body.events || []).map(event => event.sequence)});

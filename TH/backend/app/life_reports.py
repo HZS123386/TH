@@ -135,6 +135,7 @@ class SimulatedPayment(Input):
 
 class SunlandsPayment(Input):
     method: str = Field(max_length=64, pattern=r"^FM_[A-Z0-9_]+$")
+    checkout: Literal["pay", "resume"] | None = None
 
 
 class PaymentContact(Input):
@@ -248,8 +249,9 @@ class LifeReports:
     marriage_preview_review_seconds = 15
     heartbeat_seconds = 30
 
-    def __init__(self, store, settings, model_slots, calculation_slots):
+    def __init__(self, store, settings, model_slots, calculation_slots, *, dispatch_jobs=True):
         self.store, self.calculation_slots = store, calculation_slots
+        self.dispatch_jobs = dispatch_jobs
         self.development = settings.app_env == "development"
         self.settings = settings
         if settings.life_astrology_provider not in ("thai", "roxy"):
@@ -613,6 +615,8 @@ class LifeReports:
             self.dispatcher = asyncio.create_task(self.dispatch_generation())
 
     def wake_dispatcher(self):
+        if not self.dispatch_jobs:
+            return
         self.start()
         self.queue_wakeup.set()
 
@@ -627,8 +631,13 @@ class LifeReports:
         while not self.queue_closing:
             self.queue_wakeup.clear()
             for dispatch in (self.dispatch_full_reports, self.dispatch_previews):
+                if self.queue_closing:
+                    return
                 try:
-                    dispatch()
+                    await dispatch()
+                except psycopg.OperationalError:
+                    logger.warning("Report queue database unavailable: %s", dispatch.__name__)
+                    break
                 except Exception:
                     logger.exception("Report queue dispatch failed: %s", dispatch.__name__)
             try:
@@ -636,38 +645,56 @@ class LifeReports:
             except TimeoutError:
                 pass
 
-    def dispatch_previews(self):
+    async def dispatch_previews(self):
+        active = list(self.preview_tasks)
+        available = max(0, self.settings.life_generation_concurrency - len(active))
+        claims = await asyncio.to_thread(self.claim_previews, active, available)
+        if self.queue_closing and claims:
+            await asyncio.to_thread(self.release_unstarted_claims, [(row["id"], lease) for row, _, lease in claims], is_preview=True)
+            return
+        for row, body, lease in claims:
+            task = asyncio.create_task(self.generate_preview(row, body, row["owner"], row["preview_network"], lease))
+            self.preview_tasks[row["id"]] = task
+            task.add_done_callback(lambda done, report_id=row["id"]: self.job_finished(self.preview_tasks, report_id, done))
+
+    def claim_previews(self, active, available):
         now = time.time()
+        claims = []
         with self.store.connect() as db:
             # Expired leases recover after a crash; old failed reports remain available for manual retry.
             db.execute("UPDATE life_reports SET preview_state='queued',lease='',lease_until=0,generation_progress='{}' "
                        "WHERE preview_state='generating' AND lease_until<%s "
                        "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
-                       "AND preview_network<>'' AND id<>ALL(%s)", (now, LOCAL_NATAL_SOURCES, list(self.preview_tasks)))
+                       "AND preview_network<>'' AND id<>ALL(%s)", (now, LOCAL_NATAL_SOURCES, active))
             rows = db.execute("SELECT * FROM life_reports WHERE preview_state='queued' "
                               "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
-                              "AND lease_until<%s AND id<>ALL(%s) ORDER BY created,id LIMIT %s",
-                              (LOCAL_NATAL_SOURCES, now, list(self.preview_tasks),
-                               max(0, self.settings.life_generation_concurrency - len(self.preview_tasks)))).fetchall()
-        for row in rows:
-            body = LifeInput.model_validate_json(row["input"])
-            lease = secrets.token_hex(16)
-            with self.store.connect() as db:
-                claimed = db.execute("UPDATE life_reports SET preview_state='generating',lease=%s,lease_until=%s "
-                                     "WHERE id=%s AND preview_state='queued' AND lease_until<%s "
-                                     "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s))",
-                                     (lease, now + self.lease_seconds, row["id"], now, LOCAL_NATAL_SOURCES))
-            if claimed.rowcount:
-                task = asyncio.create_task(self.generate_preview(row, body, row["owner"], row["preview_network"], lease))
-                self.preview_tasks[row["id"]] = task
-                task.add_done_callback(lambda done, report_id=row["id"]: self.job_finished(self.preview_tasks, report_id, done))
+                              "AND lease_until<%s AND id<>ALL(%s) ORDER BY created,id LIMIT %s FOR UPDATE SKIP LOCKED",
+                              (LOCAL_NATAL_SOURCES, now, active, available)).fetchall()
+            for row in rows:
+                body = LifeInput.model_validate_json(row["input"])
+                lease = secrets.token_hex(16)
+                db.execute("UPDATE life_reports SET preview_state='generating',lease=%s,lease_until=%s WHERE id=%s",
+                           (lease, time.time() + self.lease_seconds, row["id"]))
+                claims.append((row, body, lease))
+        return claims
 
-    def dispatch_full_reports(self):
-        now = time.time()
+    async def dispatch_full_reports(self):
         active = list(self.tasks)
         available = self.full_concurrency - len(active)
         if available <= 0:
             return
+        claims = await asyncio.to_thread(self.claim_full_reports, active, available)
+        if self.queue_closing and claims:
+            await asyncio.to_thread(self.release_unstarted_claims, [(row["id"], lease) for row, lease in claims], is_preview=False)
+            return
+        for row, lease in claims:
+            report_id = row["id"]
+            task = asyncio.create_task(self.complete(report_id, row["owner"], row["network"], lease))
+            self.tasks[report_id] = task
+            task.add_done_callback(lambda done, report_id=report_id: self.job_finished(self.tasks, report_id, done))
+
+    def claim_full_reports(self, active, available):
+        now = time.time()
         claimed = []
         with self.store.connect() as db:
             # A pending report has already consumed its generation admission.
@@ -700,11 +727,14 @@ class LifeReports:
                 db.execute("UPDATE life_reports SET full_state='generating',lease=%s,lease_until=%s,generation_progress=%s WHERE id=%s",
                            (lease, time.time() + self.lease_seconds, encoded(marks), row["id"]))
                 claimed.append((row, lease))
-        for row, lease in claimed:
-            report_id = row["id"]
-            task = asyncio.create_task(self.complete(report_id, row["owner"], row["network"], lease))
-            self.tasks[report_id] = task
-            task.add_done_callback(lambda done, report_id=report_id: self.job_finished(self.tasks, report_id, done))
+        return claimed
+
+    def release_unstarted_claims(self, claims, *, is_preview):
+        # A shutdown can overlap a claim, but a report whose worker never started needs no retry delay.
+        field, state = ("preview_state", "queued") if is_preview else ("full_state", "pending")
+        with self.store.connect() as db, db.cursor() as cursor:
+            cursor.executemany(f"UPDATE life_reports SET {field}=%s,lease='',lease_until=0 WHERE id=%s AND lease=%s",
+                               [(state, report_id, lease) for report_id, lease in claims])
 
     async def generate_preview(self, row, body, owner, network, lease):
         heartbeat = asyncio.create_task(self.keep_lease(row["id"], lease))
@@ -1230,6 +1260,7 @@ class LifeReports:
                       "payso_test" if self.card_payments.enabled and not career else "direct"},
             "payment_simulation": simulation,
             "checkout_enabled": self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required,
+            "payment_contact_required": self.card_payments.order_only and not self.card_payments._shared_contact_ready(),
             "preview_state": preview_state, "access": "full" if full_access else "preview",
             "can_retry_preview": self.can_retry_preview(row, chart),
             "full_state": "queued" if full_state == "pending" else full_state,
@@ -1257,6 +1288,10 @@ class LifeReports:
         if result["checkout_enabled"] and self.card_payments.order_only:
             if checkout_origin := self.card_payments.h5_return_origin:
                 result["checkout_origin"] = checkout_origin
+            if order and not verified_payment and order["merchant"].startswith("sunlands:"):
+                wallet = self.card_payments.sunlands_wallet_status(order)
+                if "wallet_state" in wallet:
+                    result["checkout_wallet_state"] = wallet["wallet_state"]
         position = 0
         if preview_state == "queued":
             with self.store.connect() as db:
@@ -1475,7 +1510,8 @@ class LifeReports:
     def can_simulate_payment(self, career):
         return not self.card_payments.order_only and self.development and (bool(career) or not self.card_payments.enabled)
 
-    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None):
+    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None,
+                                prepare=False, device_type=None, gateway=None):
         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
             raise HTTPException(404, "life_payment_unavailable")
         row = self.row(report_id, owner)
@@ -1492,13 +1528,26 @@ class LifeReports:
             return_url = self.card_payments.report_return_url(report_id, body["profile"]["language"], origin)
             if self.card_payments.h5_return_origin and not return_url:
                 raise HTTPException(503, "life_checkout_return_unavailable")
-        row = await self.prepare_personal_full(row, owner, network)
+        if prepare:
+            self.require_personal_full(row)
+        else:
+            row = await self.prepare_personal_full(row, owner, network)
         if row["unlocked"] or (self.h5_line_checkout and row["line_confirmed_at"] is not None):
             raise HTTPException(409, "life_payment_unavailable")
         if self.card_payments.order_only:
-            return await self.card_payments.create_sunlands(
+            order = await self.card_payments.create_sunlands(
                 report_id, network, contact.mobile if contact else None, contact.nationCode if contact else None,
-                visit_id=visit_id, return_url=return_url)
+                visit_id=visit_id, return_url=return_url, prepare_only=prepare, gateway=gateway)
+            if not prepare:
+                return order
+            if not order["paid"] and "wallet_state" not in order:
+                language = "th-TH" if body["profile"]["language"] == "th" else "zh-CN"
+                try:
+                    await self.card_payments.prepare_sunlands_checkout(order, language, device_type, gateway=gateway)
+                except HTTPException as error:
+                    # The saved order remains usable when optional quote preloading fails.
+                    logger.info("H5 checkout preload unavailable status=%s", error.status_code)
+            return self.card_payments.existing_sunlands(report_id)
         if self.can_simulate_payment(career):
             return self.card_payments.create_simulated(report_id, network, visit_id=visit_id)
         return self.card_payments.create(report_id, network, body["profile"]["language"], visit_id=visit_id)
@@ -1526,13 +1575,14 @@ class LifeReports:
         self.wake_dispatcher()
         return {"paid": True}
 
-    async def confirm_card_order(self, order, owner, notification=None):
+    async def confirm_card_order(self, order, owner, notification=None, *, gateway=None):
         if order and order["tarot_receipt_hash"] is not None:
             return await self.card_payments.confirm_sunlands(order, notification)
         if order:
             self.row(order["report_id"], owner)
         if order and order["merchant"].startswith("sunlands:"):
-            paid = await self.card_payments.confirm_sunlands(order, notification, line_delivery=self.h5_line_checkout)
+            paid = await self.card_payments.confirm_sunlands(order, notification, line_delivery=self.h5_line_checkout,
+                                                            gateway=gateway)
         else:
             paid = await self.card_payments.confirm(order)
         if not paid:
@@ -1804,7 +1854,7 @@ class LifeReports:
     async def close(self):
         self.queue_closing = True
         if self.dispatcher:
-            self.dispatcher.cancel()
+            self.queue_wakeup.set()
             await asyncio.gather(self.dispatcher, return_exceptions=True)
         tasks = [*self.tasks.values(), *self.preview_tasks.values(), *self.writer.inflight.values(), *self.parts_writer.inflight.values()]
         for task in tasks:
@@ -1817,7 +1867,11 @@ def life_report_router(service):
     async def lifespan(app):
         service.start()
         try:
-            yield
+            if service.card_payments.order_only:
+                async with service.card_payments.sunlands_gateway() as gateway:
+                    yield {"h5_sunlands_gateway": gateway}
+            else:
+                yield
         finally:
             await service.close()
     router = APIRouter(prefix="/api/life-reports", lifespan=lifespan)
@@ -1837,23 +1891,23 @@ def life_report_router(service):
             raise HTTPException(503, str(error)) from None
 
     @router.get("")
-    async def listing(request: Request, key: key_header):
+    def listing(request: Request, key: key_header):
         return {"items": service.list(scopes(key, request)[0])}
 
     @router.get("/submissions/{submission_id}")
-    async def get_submission(submission_id: UUID, request: Request, key: key_header, response: Response):
+    def get_submission(submission_id: UUID, request: Request, key: key_header, response: Response):
         response.headers["Cache-Control"] = "no-store"
         return service.get_submission(scopes(key, request)[0], submission_id)
 
     @router.get("/{report_id}")
     async def get(report_id: str, request: Request, key: key_header, wait_preview: bool = False):
         owner = scopes(key, request)[0]
-        result = service.get(report_id, owner)
+        result = await asyncio.to_thread(service.get, report_id, owner)
         task = service.preview_tasks.get(report_id)
         if wait_preview and result["preview_state"] == "generating" and task and not task.done():
             # Return as soon as the saved preview is ready; a disconnected reader must not cancel its generation.
             await asyncio.wait({task}, timeout=3)
-            result = service.get(report_id, owner)
+            result = await asyncio.to_thread(service.get, report_id, owner)
         return result
 
     @router.post("/{report_id}/retry-preview")
@@ -1887,10 +1941,12 @@ def life_report_router(service):
         return order if order is not None else Response(status_code=204)
 
     @router.post("/{report_id}/payment")
-    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None):
+    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None,
+                             prepare: bool = False):
         return await service.create_card_order(
             report_id, *scopes(key, request), contact=body if body and (body.mobile or body.nationCode) else None,
-            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"))
+            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"), prepare=prepare,
+            device_type=sunlands_device_type(request.headers), gateway=getattr(request.state, "h5_sunlands_gateway", None))
 
     @router.get("/{report_id}/payment/methods")
     async def payment_methods(report_id: str, request: Request, key: key_header):
@@ -1904,28 +1960,49 @@ def life_report_router(service):
 
     @router.post("/{report_id}/payment/start")
     async def start_payment(report_id: str, body: SunlandsPayment, request: Request, key: key_header):
-        language = service.sunlands_checkout_language(report_id, scopes(key, request)[0])
-        if language is None:
+        owner, network = scopes(key, request)
+        language = service.sunlands_checkout_language(report_id, owner)
+        if language is None and not body.checkout:
             return {"redirect_url": None}
         origin = request.headers.get("origin")
         checkout_origin = service.card_payments.h5_return_origin
         if origin and checkout_origin and origin != checkout_origin:
             raise HTTPException(503, "life_checkout_return_unavailable")
+        if body.checkout and body.method != "FM_ANTOM_TRUEMONEY":
+            raise HTTPException(409, "life_checkout_method_unavailable")
         if service.settings.sunlands_payment_required and body.method not in FATE_CHECKOUT_WALLETS:
             raise HTTPException(409, "life_checkout_method_unavailable")
-        return await service.card_payments.start_sunlands_payment(
-            report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers))
+        new_order = False
+        gateway = getattr(request.state, "h5_sunlands_gateway", None)
+        if body.checkout:
+            order = service.card_payments.order_for(report_id)
+            if language is None:
+                return {"redirect_url": None, "paid": service.card_payments.verified_sunlands_order(order)}
+            if body.checkout == "pay" and (not order or service.card_payments.can_retry_sunlands_creation(order)):
+                await service.create_card_order(report_id, owner, network, visit_id=request.headers.get("X-Visit-Id"),
+                                                origin=origin, gateway=gateway)
+                new_order = True
+        result = await service.card_payments.start_sunlands_payment(
+            report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers),
+            gateway=gateway, checkout=body.checkout, new_order=new_order)
+        if result.get("paid"):
+            service.wake_dispatcher()
+        return result
 
     @router.post("/{report_id}/payment/check")
-    async def check_payment(report_id: str, request: Request, key: key_header):
+    async def check_payment(report_id: str, request: Request, key: key_header, include_order: bool = False):
         owner, _ = scopes(key, request)
         row = service.row(report_id, owner)
         if row["unlocked"] and not service.h5_line_checkout:
             return {"paid": True}
         order = service.card_payments.order_for(report_id)
         if service.h5_line_checkout and (not order or not order["merchant"].startswith("sunlands:")):
-            return {"paid": False}
-        return {"paid": await service.confirm_card_order(order, owner)}
+            return {"paid": False, "order": None} if include_order else {"paid": False}
+        paid = await service.confirm_card_order(order, owner, gateway=getattr(request.state, "h5_sunlands_gateway", None))
+        if not paid and include_order and service.card_payments.order_only:
+            current = service.card_payments.existing_sunlands(report_id)
+            return {"paid": bool(current and current["paid"]), "order": current}
+        return {"paid": paid}
 
     @router.post("/{report_id}/payment/simulate")
     async def simulate_payment(report_id: str, body: SimulatedPayment, request: Request, key: key_header):

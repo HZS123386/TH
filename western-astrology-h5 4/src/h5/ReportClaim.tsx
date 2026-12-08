@@ -1,18 +1,20 @@
-import {useEffect, useRef, useState} from 'react';
+import {cloneElement, useEffect, useRef, useState} from 'react';
+import type {ReactNode} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
 import relationshipGuide from '../../../TH/backend/content/natal-relationship-guide.json';
-import {ReportPayment} from './ReportPayment';
+import reportButtons from '../../../TH/backend/content/report-buttons.json';
+import {ReportPayment, type PaymentButton} from './ReportPayment';
 
-function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open_line_contact') {
+function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open_line_contact'|'copy_claim_code', buttonId?:string) {
   const bridge = window.fateH5;
   try {
     const visit = JSON.parse(bridge?.visitContext?.() || '{}');
     const owner = bridge?.ownerKey?.();
     if (!visit?.id || !owner) return;
-    bridge?.trackActivity?.(JSON.stringify({...visit,activity:{page:'preview_report',action}}),owner,'/api/landing/visits');
-    if (action !== 'line_qr_shown') {
+    bridge?.trackActivity?.(JSON.stringify({...visit,activity:{page:'preview_report',action,...(buttonId ? {button_id:buttonId} : {})}}),owner,'/api/landing/visits');
+    if (action === 'click_line' || action === 'open_line_contact') {
       void fetch('/api/landing/visits/' + encodeURIComponent(visit.id) + '/events', {
         method:'POST', headers:{'Content-Type':'application/json','X-Report-Key':owner},
         body:JSON.stringify({report_id:reportId,event:'line_contact'}), keepalive:true,
@@ -21,11 +23,12 @@ function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open
   } catch { /* Contact remains available when visit storage or analytics are unavailable. */ }
 }
 
-function LineLink({reportId, label, className}:{reportId:string; label:string; className:string}) {
-  return <a className={className} href="https://line.me/R/ti/p/TrGGcMWmuV" onClick={() => trackContact(reportId,'click_line')}>{label}</a>;
+function LineLink({reportId, buttonId, label, className}:{reportId:string; buttonId:string; label:string; className:string}) {
+  return <a id={buttonId} className={className} href="https://line.me/R/ti/p/TrGGcMWmuV"
+    onClick={() => trackContact(reportId,'click_line',buttonId)}>{label}</a>;
 }
 
-function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean}) {
+function RelationshipGuide({report,canClaim,unlockButton}:{report:LifeReport;canClaim:boolean;unlockButton?:PaymentButton}) {
   const copy = relationshipGuide[report.input.profile.language];
   // Fixed preview copy is independent of the saved full-report chapter catalog.
   const fixedChapters = 'previewHooks' in copy ? copy.previewHooks : null;
@@ -38,11 +41,12 @@ function RelationshipGuide({report,canClaim}:{report:LifeReport;canClaim:boolean
       <h2 id="relationship-guide-heading">{copy.heading}</h2>
       <p>{fixedChapters || currentEdition ? copy.intro : copy.previousEdition}</p>
     </header>
-    {chapters.map(chapter =>
+    {chapters.map((chapter,index) =>
       <article key={chapter.title} className="relationship-guide-chapter">
         <h3 className="flex items-center justify-center gap-2">{chapter.title}</h3>
         <ul className="list-disc text-start">{chapter.questions.map(question => <li key={question}>{question}</li>)}</ul>
-        {canClaim && <LineLink reportId={report.id} label={copy.cta} className="relationship-guide-link inline-flex items-center justify-center"/>}
+        {unlockButton ? cloneElement(unlockButton, {'data-astro-button':'payment_hook_'+(index+1)}) : (canClaim && <LineLink reportId={report.id} buttonId={reportButtons.hooks[index].id} label={copy.cta}
+          className="relationship-guide-link inline-flex items-center justify-center"/>)}
       </article>
     )}
   </section>;
@@ -73,6 +77,7 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
   },[loaded,report.id]);
 
   async function copyNumber() {
+    trackContact(report.id,'copy_claim_code',reportButtons.claimCopy.id);
     try {
       await navigator.clipboard.writeText(claim);
       setCopied(true);
@@ -94,9 +99,10 @@ function LineContact({report, marriage}:{report:LifeReport; marriage:boolean}) {
     <p>{line.scan}</p>
     <strong>{line.claimNumber}</strong>
     <span className="report-claim-number" ref={number}>{claim}</span>
-    <button type="button" className="report-copy-number" onClick={() => void copyNumber()} aria-live="polite">{copied ? copy.appLogin.copied : line.copyReportId}</button>
+    <button id={reportButtons.claimCopy.id} type="button" className="report-copy-number" onClick={() => void copyNumber()} aria-live="polite">{copied ? copy.appLogin.copied : line.copyReportId}</button>
     <p className="report-claim-hint">{line.claimHint}</p>
-    <LineLink reportId={report.id} label={marriage && report.line_delivery !== 'paid' ? hook.action : line.open} className="report-line-button"/>
+    <LineLink reportId={report.id} buttonId={reportButtons.lineMain.id}
+      label={marriage && report.line_delivery !== 'paid' ? hook.action : line.open} className="report-line-button"/>
   </div>;
 }
 
@@ -108,15 +114,18 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
   const relationship = !!report.personal?.relationship && !report.input.relationship;
   const canClaim = report.line_delivery !== 'payment_required';
   const showPayment = !report.line_delivery || !canClaim;
-  return <>
+  const renderContent = (paymentEntry?:ReactNode, unlockButton?:PaymentButton) => <>
     <section className="report-card report-contact-card">
-      {showPayment && <ReportPayment key={report.id} report={report} onReport={onReport}/>}
+      {paymentEntry}
       {canClaim && <LineContact marriage={marriage} report={report}/>}
     </section>
-    {marriage && <RelationshipGuide report={report} canClaim={canClaim}/>}
+    {marriage && <RelationshipGuide report={report} canClaim={canClaim} unlockButton={unlockButton}/>}
     {!marriage && <section className="report-card report-about">
       <h2>{(relationship ? copy.checkout.relationshipAboutTitle : copy.checkout.aboutTitle).join('\n')}</h2>
       <p>{relationship ? copy.checkout.relationshipAbout : copy.checkout.about}</p>
     </section>}
   </>;
+  return showPayment
+    ? <ReportPayment key={report.id} report={report} onReport={onReport}>{renderContent}</ReportPayment>
+    : renderContent();
 }

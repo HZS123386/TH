@@ -23,7 +23,9 @@ body.motion-paused .deck-grid .deck-card{transition:none}
 .tarot-card-writing>i{width:5px;height:5px;border-radius:50%;background:currentColor;animation:tarot-writing 1.15s ease-in-out infinite}
 .tarot-card-writing>i:nth-child(2){animation-delay:.14s}
 .tarot-card-writing>i:nth-child(3){animation-delay:.28s}
-.spread-analysis-context .tarot-card-writing{display:inline-flex;vertical-align:middle;margin-inline-end:7px;color:var(--gold)}
+.spread-analysis-status .tarot-card-writing{flex:none;color:var(--gold)}
+.spread-analysis-result{animation:spread-analysis-appear .22s ease-out both}
+@keyframes spread-analysis-appear{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 @keyframes tarot-writing{0%,65%,100%{opacity:.28;transform:translateY(0)}35%{opacity:.9;transform:translateY(-3px)}}
 .tarot-card-loader{display:grid;gap:11px;padding:8px 0 5px;color:#55435c;font:500 14px/1.5 var(--sans)}
 .tarot-card-loader-status{display:flex;align-items:center;gap:8px}
@@ -39,3 +41,4 @@ body.motion-paused .deck-grid .deck-card{transition:none}
 @keyframes tarot-card-shimmer{to{background-position:-100% 0}}
 @media(max-width:760px){.card-flip{aspect-ratio:.6;border-radius:6px}}
 @media(prefers-reduced-motion:reduce){.deck-grid .deck-card{transition:none}.tarot-flight{display:none}.tarot-card-writing>i{animation:none;opacity:.65}.tarot-card-loader-lines>i{animation:none;background:#e5d7c1}}
+@media(prefers-reduced-motion:reduce){.spread-analysis-result{animation:none}}
