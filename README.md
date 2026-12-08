@@ -64,7 +64,7 @@ H5 的真实入口是 `western-astrology-h5 4/web-client/lib/main.dart`，构建
 
 ## 固定部署输出
 
-配置目标库的 `FATE_DEPLOY_DATABASE_URL` 后，执行 `pnpm deploy:prepare` 构建落地页并准备服务器发布包。该命令仅在本地打包，不上传、不重启服务器。打包结果固定为 `output/deploy/latest/application.tar.gz`，版本号记录在 `manifest.json`，`runtime.env` 单独存放且不进入压缩包。再次打包轮换到 `previous/`，不在桌面复制新项目。
+更新现有服务器时，从干净检出执行 `pnpm deploy:prepare`，沿用服务器已有的 `runtime.env`。仅首次安装需要通过 `FATE_DEPLOY_DATABASE_URL` 和首次安装配置生成单独的 `runtime.env`。该命令只在本地构建和打包，结果位于 `output/deploy/latest/`，上一份保留在 `previous/`。服务器操作见[发布说明](western-astrology-h5%204/deploy/README.md)。
 
 首次打包及轮换安全检查：`pnpm test:deployment`。服务器仍使用现有版本目录与共享数据完成回滚，操作见 `western-astrology-h5 4/deploy/README.md`。
 

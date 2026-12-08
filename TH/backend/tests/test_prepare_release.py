@@ -73,6 +73,24 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
                 assert all(s not in body for s in (b'test-roxy-secret', b'test-qwen-secret', b'test-deepseek-secret'))
 
 
+def test_update_packages_without_local_runtime_settings(release, monkeypatch):
+    monkeypatch.delenv('FATE_DEPLOY_DATABASE_URL')
+    (release.TH / '.env').unlink()
+    backend = release.TH / 'backend'
+    for name in ('.env', 'local.env', 'db.sqlite3', 'service.key'):
+        (backend / name).write_text('private fixture', encoding='utf-8')
+
+    release.main()
+
+    latest = release.PRIVATE / 'latest'
+    assert not (latest / 'runtime.env').exists()
+    assert json.loads((latest / 'manifest.json').read_text(encoding='utf-8'))['runtime_env_included'] is False
+    with tarfile.open(latest / 'application.tar.gz') as archive:
+        assert 'TH/backend/fixture.txt' in archive.getnames()
+        assert all(f'TH/backend/{name}' not in archive.getnames()
+                   for name in ('.env', 'local.env', 'db.sqlite3', 'service.key'))
+
+
 def test_runtime_carries_live_payment_and_configured_report_writers(release):
     with (release.TH / '.env').open('a', encoding='utf-8') as env:
         env.write('FORTUNE_PROVIDER=openai\nFORTUNE_FALLBACK_PROVIDER=qwen\n'
