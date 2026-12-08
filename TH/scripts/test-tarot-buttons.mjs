@@ -174,6 +174,45 @@ for (const variant of ['tarot','fallback']) {
   });
 }
 
+for(const privacy of ['default','dnt','gpc'])test(`tarot: Meta checkout clicks and local button counts coexist (${privacy})`,async()=>{
+  const {context,page,errors}=await freshPage(report);
+  const pixels=[];
+  try {
+    if(privacy!=='default')await context.addInitScript(preference=>{
+      Object.defineProperty(navigator,preference==='dnt'?'doNotTrack':'globalPrivacyControl',
+        {configurable:true,value:preference==='dnt'?'1':true});
+    },privacy);
+    await context.route('https://www.facebook.com/tr**',async route=>{
+      pixels.push({url:new URL(route.request().url()),headers:route.request().headers()});
+      await route.fulfill({status:204}); // Observe the request without sending it to Meta.
+    });
+    await page.goto(`${origin}/tarot/?lang=zh&audit_source=synthetic#report/${report.id}`);
+    await button(page,'payment_open').waitFor();
+    const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
+    assert.equal(pixels.length,0,'Rendering a report must not initiate checkout');
+    await button(page,'payment_open').click();
+    await button(page,'payment_close').click();
+    await button(page,'payment_open').click();
+    await button(page,'payment_submit').click();
+    await page.waitForURL('https://wallet.test/checkout');
+    await waitFor(()=>clicks(visitor,'payment_submit').length===1);
+    assert.equal(clicks(visitor,'payment_open').length,2,'Each real opening still reaches local analytics');
+    if(privacy==='default'){
+      await waitFor(()=>pixels.length===2);
+      assert.equal(new Set(pixels.map(item=>item.url.searchParams.get('eid'))).size,2);
+      for(const {url,headers} of pixels){
+        assert.equal(url.searchParams.get('id'),'1021036334378854');
+        assert.equal(url.searchParams.get('ev'),'InitiateCheckout','Opening or submitting is not a Purchase');
+        assert.equal(url.searchParams.get('dl'),`${origin}/tarot/`);
+        assert.equal(headers.referer,undefined,'The report URL must not be sent as a referrer');
+        assert.ok(!url.href.includes(report.id));
+        assert.ok(!decodeURIComponent(url.href).includes(report.question));
+      }
+    }else assert.equal(pixels.length,0,'The Meta event must honor DNT and GPC');
+    assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+});
+
 test('collector flushes a fresh visit and all click batches on immediate navigation; ignores disabled and synthetic clicks',async()=>{
   const {context,page,errors}=await freshPage();
   try {

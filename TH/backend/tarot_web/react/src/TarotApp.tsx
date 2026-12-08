@@ -124,8 +124,24 @@ const paymentReturn = capturePaymentReturn();
 const fullReportTest=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)&&
   new URLSearchParams(location.search).get('full_report_test')==='1';
 
+const metaTrackingOptedOut=()=>navigator.globalPrivacyControl===true||navigator.doNotTrack==='1';
+
+function trackCheckoutClick() {
+  try {
+    if(metaTrackingOptedOut())return;
+    // The image-pixel endpoint lets this event specify a public page URL without report details.
+    const endpoint=new URL('https://www.facebook.com/tr');
+    endpoint.search=new URLSearchParams({
+      id:PURCHASE_PIXEL_ID,ev:'InitiateCheckout',noscript:'1',dl:`${location.origin}/tarot/`,
+      eid:window.TarotLine.newRequestKey(),ts:String(Date.now()),
+    }).toString();
+    void fetch(endpoint,{mode:'no-cors',credentials:'omit',cache:'no-store',keepalive:true,referrerPolicy:'no-referrer'})
+      .catch(()=>{ /* Tracking cannot block checkout. */ });
+  } catch { /* Tracking cannot block checkout. */ }
+}
+
 function startPixel() {
-  if (navigator.globalPrivacyControl === true || navigator.doNotTrack === '1') return;
+  if (metaTrackingOptedOut()) return;
   let initialized = false;
   let purchaseInitialized = false;
   const purchases = new Set<string>();
@@ -1060,7 +1076,7 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
     {showCheckout?createPortal(<>
       <div className="report-purchase-bar">
         <button data-tarot-button="payment_open" ref={purchaseButton} type="button" className="primary full" aria-haspopup="dialog" aria-controls="tarot-payment-dialog"
-          onClick={()=>setCheckoutStep('methods')}>{needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ')
+          onClick={()=>{trackCheckoutClick();setCheckoutStep('methods')}}>{needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ')
             :t(`支付${unlockAmount}泰铢 解锁完整报告`,`ชำระ ${unlockAmount} บาท ปลดล็อกคำอ่านฉบับเต็ม`)}</button>
       </div>
       <dialog ref={checkoutDialog} id="tarot-payment-dialog" className="tarot-payment-dialog" aria-labelledby="tarot-delivery-title"
