@@ -117,17 +117,20 @@
 .astro-clock-readout { font-size: clamp(1.1rem, 3.8vw, 1.65rem); letter-spacing: .12em; }
 .astro-clock-readout span { font-family: var(--font-sans); font-size: .72em; letter-spacing: 0; }
 
-.astro-origin-step { padding: .5rem .15rem calc(6rem + env(safe-area-inset-bottom, 0px)); }
+.astro-origin-step { padding: .5rem .15rem calc(6rem + env(safe-area-inset-bottom, 0px) + var(--city-keyboard, 0px)); }
 .astro-origin-footer, .report-preview-footer {
-  position: fixed;
   inset-inline: 0;
   bottom: 0;
   z-index: 30;
   padding: 1rem max(.75rem, env(safe-area-inset-right, 0px)) calc(.75rem + env(safe-area-inset-bottom, 0px)) max(.75rem, env(safe-area-inset-left, 0px));
   background: linear-gradient(180deg, #110d1d00, #110d1deb 30%, #110d1d);
 }
+.report-preview-footer {
+  position: sticky;
+  margin-inline: calc(50% - 50vw);
+}
 .astro-origin-footer .journey-actions { margin-top: 0; }
-.astro-origin-footer { bottom: var(--city-keyboard, 0px); }
+.astro-origin-footer { position: fixed; bottom: var(--city-keyboard, 0px); }
 @supports not (aspect-ratio: 1) {
   .astro-clock-figure::after, .natal-scene::after, .folio-portrait::after,
   .celestial-art[data-zodiac="true"]::after, .astro-map::after {
@@ -168,7 +171,7 @@
 .astro-city-field svg { position: absolute; inset: 50% auto auto .9rem; translate: 0 -50%; color: #a9c8f1; pointer-events: none; }
 .astro-city-field .input-control { width: 100%; padding-inline-start: 2.65rem; }
 .astro-catalog-status { @apply mt-3 flex flex-wrap items-center gap-2 text-sm; color: #bcb3d0; }
-.astro-city-options { @apply grid gap-1; max-height: 12rem; overflow-y: auto; padding: .21rem .35rem .21rem .21rem; scrollbar-width: thin; scrollbar-color: #9388bf70 transparent; }
+.astro-city-options { @apply grid gap-1; max-height: min(12rem, var(--city-options-height, 12rem)); overflow-y: auto; padding: .21rem .35rem .21rem .21rem; scrollbar-width: thin; scrollbar-color: #9388bf70 transparent; }
 .astro-city-options button {
   @apply flex min-h-11 w-full min-w-0 items-center gap-2.5 text-left;
   padding: .3rem .6rem;

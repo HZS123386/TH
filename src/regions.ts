@@ -6,6 +6,7 @@ export type RegionCountry = 'all' | 'CN' | 'TH' | 'US';
 export type City = {
   id: CityId;
   name: Localized<string>;
+  pathLabels?: Localized<string>;
   english: string;
   latitude: number;
   longitude: number;
@@ -244,17 +245,30 @@ export async function loadRegions(onSourceReady?: () => void): Promise<void> {
   if (sources.some((s) => s.status === 'rejected')) throw new Error('Birthplace directory incomplete');
 }
 
-export function getCity(id: CityId | null | undefined) {
+export function getCity(id: City | CityId | null | undefined): City | undefined {
+  if (id && typeof id === 'object') return id;
   return id ? (id.startsWith('us-') ? usCatalog : catalog)?.byId.get(id) : undefined;
 }
 
 export function getRegionPath(city: City, language: Language) {
+  if (city.pathLabels) return city.pathLabels[language];
   const country = EXTRA_COUNTRIES[city.zone] ?? COUNTRY_NAMES[city.country];
   const directory = city.country === 'US' ? usCatalog : catalog;
   const parents = directory?.ancestors.get(city.id) ?? [];
   // Some county equivalents are coextensive with their state (DC, Guam) or city.
   const shown = city.country === 'US' ? parents.filter((p, i) => p.english !== parents[i - 1]?.english && p.english !== city.english) : parents;
   return [country[language], ...shown.map((parent) => parent.name[language])].join(' · ');
+}
+
+// Capture the coordinates and translated hierarchy the user actually confirmed.
+export function selectedBirthplace(city: City): City {
+  const {id, name, english, country, level, zone, latitude, longitude, territoryCode} = city;
+  return {id, name, english, country, level, zone, latitude, longitude, territoryCode,
+    pathLabels: {th: getRegionPath(city, 'th'), 'zh-CN': getRegionPath(city, 'zh-CN')}};
+}
+
+export function loadBirthplaceDirectory(id: CityId) {
+  return id.startsWith('us-') ? loadUsRegions() : loadAsianRegions();
 }
 
 export function getRegionCatalog(): readonly City[] {

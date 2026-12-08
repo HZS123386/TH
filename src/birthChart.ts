@@ -50,7 +50,7 @@ function risingPosition(instant: Date, city: City): ZodiacPosition {
 
 /** Tropical, geocentric positions in the true ecliptic/equinox of the birth date. */
 export function getBirthChart(
-  birthday: Date, time: number | null | undefined, cityId: CityId | null | undefined,
+  birthday: Date, time: number | null | undefined, cityId: City | CityId | null | undefined,
 ): BirthChartSnapshot {
   const city = getCity(cityId);
   const missingBirthTime = time == null;

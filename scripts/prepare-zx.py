@@ -17,7 +17,8 @@ def git(stage, *args, check=True):
 def install(stage):
     build = ROOT / "dist"
     renderer = ROOT / "dist-server/lunamu-line.mjs"
-    if not (build / "index.html").is_file() or not (build / "assets").is_dir() or not renderer.is_file():
+    if not all(path.is_file() for path in (build / "index.html", build / "report-export.js", renderer,
+                                           build / "report-fonts/NotoSansSC-Bold.ttf", build / "report-fonts/NotoSansThai-Bold.ttf")):
         sys.exit("Build ZX with pnpm build first.")
     if not (stage / "TH/backend/app/life_reports.py").is_file():
         sys.exit("Expected a staging checkout of main containing the shared report service.")
@@ -41,7 +42,8 @@ def install(stage):
     backend = stage / "TH/backend"
     shutil.copyfile(ROOT / "integration/lunamu.py", backend / "app/lunamu.py")
     shutil.copyfile(ROOT / "integration/lunamu_voice.py", backend / "app/lunamu_voice.py")
-    shutil.copyfile(ROOT / "integration/lunamu_gemini.py", backend / "app/lunamu_gemini.py")
+    for filename in ("lunamu_report.py", "lunamu_book.py", "lunamu_book_labels.json"):
+        shutil.copyfile(ROOT / "integration" / filename, backend / "app" / filename)
     shutil.copyfile(renderer, backend / "app/lunamu-line.mjs")
     migration = "20261202_lunamu_click.py"
     shutil.copyfile(ROOT / "integration" / migration, backend / "migrations/versions" / migration)
@@ -56,8 +58,10 @@ def install(stage):
         elif source.name != "index.html":
             shutil.copy2(source, site / source.name)
     for source in build.rglob("*"):
-        if source.suffix in {".js", ".css", ".html", ".svg", ".json"} and source.stat().st_size >= 1024:
-            (site / (source.relative_to(build).as_posix() + ".gz")).write_bytes(gzip.compress(source.read_bytes(), mtime=0))
+        if source.suffix in {".js", ".css", ".html", ".svg", ".json", ".ttf"}:
+            compressed = site / (source.relative_to(build).as_posix() + ".gz")
+            if source.stat().st_size >= 1024 or compressed.exists() or source.name == "report-export.js":
+                compressed.write_bytes(gzip.compress(source.read_bytes(), mtime=0))
     entry = site / "index.html.next"
     shutil.copyfile(build / "index.html", entry)
     entry.replace(site / "index.html")

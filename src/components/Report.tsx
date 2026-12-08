@@ -13,6 +13,7 @@ import { SkyReadout } from './AstrologySteps';
 import { CelestialArtwork } from './CelestialArtwork';
 import { ReportActions } from './ReportActions';
 import { ReportDetails } from './ReportDetails';
+import { RelationshipBookReading } from './RelationshipBookReading';
 
 type Props = {
   language: Language;
@@ -30,8 +31,9 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
   const { portrait, brief } = online;
   const fullReportOpen = !!online.full;
   const delivery = deliveryCopy[language];
-  const fullContent = useRef<HTMLDivElement>(null);
-  const fullContentId = useId();
+  const fullContent = useRef<HTMLFieldSetElement>(null);
+  const qrCard = useRef<HTMLElement>(null);
+  const qrId = useId();
   const questionId = useId();
   const labels = COPY[language].report;
   const astro = ASTRO_COPY[language];
@@ -87,6 +89,12 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
   function contact() {
     track('preview_report', 'click_line');
     trackReport(online.id, 'line_contact');
+  }
+
+  function showQr() {
+    qrCard.current?.focus({ preventScroll: true });
+    qrCard.current?.scrollIntoView({ block: 'start' });
+    track('preview_report', 'line_qr_shown');
   }
 
   async function copyClaim() {
@@ -185,11 +193,12 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
         </div>}
       </article>
 
-      <div id={fullContentId} ref={fullContent} className="report-full-content flow-root" aria-hidden={fullReportOpen ? undefined : true}>
-        <fieldset disabled={!fullReportOpen} className="min-w-0">
-          <ReportDetails language={language} reading={reading} sky={sky}
-            generated={online.full?.find((section) => section.key === 'planet_details')?.lunamu_detail} />
-          {online.full?.filter((section) => section.key === 'planet_details').map((section) =>
+      <div className={fullReportOpen ? undefined : 'report-preview-gate'}>
+        <fieldset ref={fullContent} disabled={!fullReportOpen} aria-hidden={fullReportOpen ? undefined : true}
+          className="report-full-content flow-root min-w-0">
+          {online.bookReport?.natal?.book ? <RelationshipBookReading report={online.bookReport} book={online.bookReport.natal.book} /> : <ReportDetails language={language} reading={reading} sky={sky}
+            generated={online.full?.find((section) => section.key === 'planet_details')?.lunamu_detail} />}
+          {!online.bookReport && online.full?.filter((section) => section.key === 'planet_details').map((section) =>
             <section key={section.key} className="report-detail-section">
               <h2 className="report-detail-title">{section.title}</h2>
               {section.paragraphs.slice(0, section.planet_paragraph_count).map((text, index) =>
@@ -198,6 +207,13 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
           <ReportActions language={language} backLabel={astro.focusReturn} shareText={shareText} onBack={onBack} onReset={onReset} />
           <p className="report-footnote">{labels.footnote}</p>
         </fieldset>
+        {!fullReportOpen && (
+          <figure id={qrId} ref={qrCard} tabIndex={-1} aria-label={delivery.qr}
+            className="relative z-10 mx-auto w-[clamp(8.75rem,43vh,12rem)] max-w-full rounded-xl bg-ink p-2 text-center text-cream">
+            <img src={lineQr} width="232" height="232" alt={delivery.qr} className="block h-auto w-full rounded-lg" />
+            <figcaption className="mt-1 text-xs">{delivery.scan}</figcaption>
+          </figure>
+        )}
       </div>
     </section>
     {!fullReportOpen && (
@@ -205,13 +221,7 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
         <div className="pointer-events-auto flex items-center gap-2 text-sm text-cream">
           <span>{delivery.claim}</span><strong className="select-all font-display">{online.claim}</strong>
           <button className="text-gold underline" type="button" onClick={copyClaim} aria-live="polite">{delivery[copyStatus]}</button>
-          <details onToggle={(e) => { if (e.currentTarget.open) track('preview_report', 'line_qr_shown'); }}>
-            <summary className="cursor-pointer text-gold">{delivery.qr}</summary>
-            <div className="absolute inset-x-0 bottom-full mx-auto w-48 rounded-xl bg-ink p-2 text-center">
-              <img src={lineQr} width="232" height="232" alt={delivery.qr} className="mx-auto w-full rounded-lg" />
-              <p className="mt-1 text-xs">{delivery.scan}</p>
-            </div>
-          </details>
+          <button type="button" className="text-gold underline" aria-controls={qrId} onClick={showQr}>{delivery.qr}</button>
         </div>
         <a className="button button--primary pointer-events-auto w-full max-w-sm" href={LINE_CONTACT} onClick={contact}>
           <BookOpen size={18} aria-hidden="true" />{labels.viewFull}

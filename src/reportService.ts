@@ -3,6 +3,7 @@ import type { BirthChartSnapshot } from './birthChart';
 import { campaignVisit, trackReport } from './campaign';
 import type { ColorPlanet } from './colorPlanets';
 import type { FutureGoalId } from './futureGoals';
+import type {BookReport, RelationshipBook} from './pdf/relationshipBook';
 import type { GenderId, Language } from './language';
 import type { ElementId } from './natureElements';
 import type { FocusId } from './reading';
@@ -57,14 +58,16 @@ type Section = { key: string; title: string; paragraphs: string[]; planet_paragr
 type ProviderPoint = { id: string; sign_index: number; longitude: number };
 type ResponseReport = {
   id: string; claim_code: string; preview_state: string; full_state: string; access: string;
-  format: string; method?: { name: string }; input?: { profile?: { language: string } };
-  natal?: { preview: Section[] | null; full: Section[] | null; highlight?: string };
-  chart?: { planets: ProviderPoint[]; precision: string };
+  preview_generation_progress?: { percent: number };
+  format: string; method?: { name: string; house_system?: string }; input?: { profile?: Partial<BookReport['input']['profile']> };
+  natal?: { preview: Section[] | null; full: Section[] | null; highlight?: string; book?: RelationshipBook };
+  chart?: { planets: ProviderPoint[]; precision: string; aspects?: NonNullable<BookReport['chart']>['aspects'] };
 };
 export type OnlineReading = { id: string; claim: string; brief: boolean; overview: string; passages: Record<string, string>;
   portrait?: Portrait; highlight?: string; headings: Record<string, string>;
-  points: ProviderPoint[]; full: Section[] | null };
+  points: ProviderPoint[]; full: Section[] | null; bookReport?: BookReport };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
+
 export function publishedReading(record: ResponseReport, language: string): OnlineReading {
   const supported = record.method?.name === 'RoxyAPI Western Astrology' || record.method?.name === 'Gemini 4 Hydrogen';
   if (!validId(record.id) || !supported || record.format !== 'roxy-natal' ||
@@ -90,12 +93,20 @@ export function publishedReading(record: ResponseReport, language: string): Onli
   if (!Array.isArray(points) || !points.some((p) => p.id === 'sun') || !points.every((p) =>
     Number.isInteger(p.sign_index) && p.sign_index >= 0 && p.sign_index < 12 && Number.isFinite(p.longitude))) throw Error('missing_chart');
   const highlight = record.natal?.highlight;
-  return { id: record.id, claim: record.claim_code, brief, overview: (hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview).join(' '), points,
+  const profile = record.input?.profile;
+  const book = full && profile?.birth_date && record.natal?.book?.edition === 'lunamu-relationship-1'
+    ? record.natal.book : undefined;
+  const bookReport: BookReport | undefined = book && profile?.birth_date ? {
+    access: record.access, full_state: record.full_state, chart: record.chart, method: record.method,
+    input: {profile: {...profile, birth_date: profile.birth_date, language}}, natal: {book},
+  } : undefined;
+  const otherParagraphs = hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview;
+  return { id: record.id, claim: record.claim_code, brief, overview: otherParagraphs.join(' '), points,
     portrait: hasPortrait ? { title: portrait.title, text: portrait.text, ...(lead && { lead }) } : undefined,
     highlight: typeof highlight === 'string' && highlight.trim() ? highlight.trim() : undefined,
     headings: Object.fromEntries(items.map((p) => [p.key, p.title])),
     passages: Object.fromEntries(items.map((p) => [p.key, p.text])),
-    full };
+    full, bookReport };
 }
 
 export function reportChart(local: BirthChartSnapshot, points: ProviderPoint[]): BirthChartSnapshot {
@@ -144,7 +155,7 @@ type Job = { owner: string; signature: string; key: string; id?: string; consent
 let job: Job | null = null;
 export function clearReportJob() { job = null; saveEntry('lunamu-job', null); }
 
-export async function generateReading(payload: Payload, signal: AbortSignal, retry: boolean): Promise<OnlineReading> {
+export async function generateReading(payload: Payload, signal: AbortSignal, retry: boolean, onProgress: (percent: number) => void): Promise<OnlineReading> {
   const signature = JSON.stringify(payload);
   job ??= readEntry<Job>('lunamu-job');
   const owner = reportOwner();
@@ -168,8 +179,8 @@ export async function generateReading(payload: Payload, signal: AbortSignal, ret
   let submit = retry || !current.id;
   let failures = 0;
   let missingRecordRecovered = false;
-  const deadline = Date.now() + 120000;
-  while (!signal.aborted && Date.now() < deadline) {
+  while (!signal.aborted) {
+    const pollStarted = Date.now();
     let report: ResponseReport;
     try {
       report = submit
@@ -195,9 +206,15 @@ export async function generateReading(payload: Payload, signal: AbortSignal, ret
     keep();
     if (first && !signal.aborted) trackReport(current.id, 'submitted');
     if (report.preview_state === 'ready') return publishedReading(report, language);
+    const percent = report.preview_generation_progress?.percent;
+    if (!signal.aborted && typeof percent === 'number' && Number.isFinite(percent)) {
+      onProgress(Math.min(99, Math.max(0, Math.floor(percent))));
+    }
     if (!['queued', 'generating', 'pending'].includes(report.preview_state)) throw Error('generation_failed');
+    // Other workers can return a queued snapshot immediately. Stay within the status endpoint's request budget.
+    const waitMs = submit ? 700 : Math.max(100, 2500 - (Date.now() - pollStarted));
     submit = false;
-    await delay(700, signal);
+    await delay(waitMs, signal);
   }
-  throw Error('generation_timeout');
+  throw Error('aborted');
 }

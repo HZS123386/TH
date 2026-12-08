@@ -313,6 +313,10 @@ def highlight_bundle(features, language):
 
 
 def saved_highlight(preview):
+    if preview:
+        line = preview.get("highlight") or preview.get("gemini_highlight")
+        if isinstance(line, str) and line.strip():
+            return line
     guide = preview.get("lunamu_highlight") if preview else None
     if isinstance(guide, dict) and guide.get("revision") == HIGHLIGHT_REVISION:
         return guide.get("text")

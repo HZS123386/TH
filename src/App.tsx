@@ -1,8 +1,8 @@
 import { Sparkle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { artwork, astrologerPortrait } from './artwork';
-import { getCity, getSkyPreview, loadRegions } from './astrology';
-import type { CityId } from './astrology';
+import { getSkyPreview } from './astrology';
+import type { City } from './regions';
 import { getBirthChart } from './birthChart';
 import { COLOR_PLANETS, type ColorPlanet } from './colorPlanets';
 import { ColorStep, OriginStep, TimeStep } from './components/AstrologySteps';
@@ -27,7 +27,7 @@ import type { RelationshipStatus } from './relationship';
 import { MAX_FUTURE_GOALS, type FutureGoalId } from './futureGoals';
 import { track, trackGenerateClick, trackReport } from './campaign';
 import { clearReportJob, reportChart, reportInput } from './reportService';
-import { readReportSession } from './reportSession';
+import { readReportSession, restoreLegacyBirthplace } from './reportSession';
 import { saveEntry } from './session';
 import { useRemoteReport } from './useRemoteReport';
 
@@ -40,8 +40,9 @@ export function App() {
   const [gender, setGender] = useState<GenderId | null>(resume?.gender ?? null);
   const [birth, setBirth] = useState(resume?.birth ?? EMPTY_BIRTH);
   const [time, setTime] = useState<number | null | undefined>(resume?.time);
-  const [city, setCity] = useState<CityId | null | undefined>(resume?.city);
-  const [regionsReady, setRegionsReady] = useState(!resume?.city || !!getCity(resume.city));
+  const [birthplace, setBirthplace] = useState<City | null | undefined>(() =>
+    resume?.city === null ? null : resume?.birthplace ?? undefined);
+  const city = birthplace === undefined ? undefined : birthplace?.id ?? null;
   const [confirmedChart, setConfirmedChart] = useState(() => resume
     ? JSON.stringify([getBirthDate(resume.birth, getThaiToday())!.getTime(), resume.time, resume.city]) : '');
   const [relationship, setRelationship] = useState<RelationshipStatus | null>(resume?.relationship ?? null);
@@ -49,13 +50,14 @@ export function App() {
   const [favoriteColor, setFavoriteColor] = useState<ColorPlanet | null>(() => COLOR_PLANETS.find((c) => c.id === resume?.color) ?? null);
   const [favoriteElement, setFavoriteElement] = useState<ElementId | null>(resume?.element ?? null);
   const [today] = useState(getThaiToday);
+  const [reportYear, setReportYear] = useState(resume?.reportYear ?? today.getUTCFullYear());
   const previousPage = useRef<Page>('home');
   const copy = COPY[language];
   const birthDate = getBirthDate(birth, today);
   const birthTimestamp = birthDate?.getTime();
   const chartDoneKey = JSON.stringify([birthTimestamp, time, city]);
-  const chart = useMemo(() => regionsReady && birthTimestamp !== undefined && time !== undefined && city !== undefined
-    ? getBirthChart(new Date(birthTimestamp), time, city) : null, [birthTimestamp, time, city, regionsReady]);
+  const chart = useMemo(() => birthTimestamp !== undefined && time !== undefined && birthplace !== undefined
+    ? getBirthChart(new Date(birthTimestamp), time, birthplace) : null, [birthTimestamp, time, birthplace]);
   const path = ASTROLOGY_STEPS;
   const done: Record<JourneyStep, boolean> = {
     birth: birthDate !== null, time: time !== undefined, origin: city !== undefined,
@@ -68,12 +70,12 @@ export function App() {
   const finishChart = useCallback(() => setConfirmedChart(chartDoneKey), [chartDoneKey]);
   const needsReading = (page === 'reveal' || page === 'report') && firstIncomplete === -1;
   const sky = birthDate && needsReading
-    ? getSkyPreview(birthDate, time, city) : null;
+    ? getSkyPreview(birthDate, time, birthplace) : null;
   const answers = gender && relationship && favoriteColor && favoriteElement ? {
     gender, relationship, goals: futureGoals, color: favoriteColor.id, element: favoriteElement,
   } : null;
-  const signature = needsReading && regionsReady && birthDate && answers && time !== undefined
-    ? JSON.stringify(reportInput(birthDate, time, getCity(city) ?? null, answers, language, today.getUTCFullYear())) : null;
+  const signature = needsReading && birthDate && answers && time !== undefined && birthplace !== undefined
+    ? JSON.stringify(reportInput(birthDate, time, birthplace, answers, language, reportYear)) : null;
   const remote = useRemoteReport(signature);
   const visiblePage = page === 'report' && !remote.reading ? 'reveal' : page;
   const natal = chart && remote.reading ? reportChart(chart, remote.reading.points) : chart;
@@ -83,22 +85,21 @@ export function App() {
     }, language) : null;
 
   useEffect(() => {
-    if (regionsReady || !resume?.city) return;
+    if (birthplace !== undefined || !resume?.city || (page !== 'reveal' && page !== 'report')) return;
     let active = true;
-    const restored = () => {
+    void restoreLegacyBirthplace(resume).then((place) => {
       if (!active) return;
-      if (!getCity(resume.city)) { setCity(undefined); setPage('origin'); }
-      setRegionsReady(true);
-    };
-    void loadRegions().then(restored, restored);
+      if (place) setBirthplace(place); else setPage('origin');
+    }).catch(() => { if (active) setPage('origin'); });
     return () => { active = false; };
-  }, [regionsReady, resume]);
+  }, [birthplace, page, resume]);
 
   useEffect(() => {
     if ((page === 'reveal' || page === 'report') && gender && relationship && favoriteColor && favoriteElement) {
-      saveEntry('lunamu-survey', { page, birth, time, city, gender, relationship, goals: futureGoals, color: favoriteColor.id, element: favoriteElement });
+      if (birthplace !== undefined) saveEntry('lunamu-survey', { page, birth, time, city, birthplace, reportYear, gender, relationship,
+        goals: futureGoals, color: favoriteColor.id, element: favoriteElement });
     } else saveEntry('lunamu-survey', null);
-  }, [page, birth, time, city, gender, relationship, futureGoals, favoriteColor, favoriteElement]);
+  }, [page, birth, time, city, birthplace, reportYear, gender, relationship, futureGoals, favoriteColor, favoriteElement]);
 
   useEffect(() => {
     if (visiblePage === 'report') track('preview_report');
@@ -135,6 +136,7 @@ export function App() {
 
   function startReading(nextGender: GenderId) {
     track('welcome', 'click_welcome_start');
+    setReportYear(today.getUTCFullYear());
     setGender(nextGender);
     new Image().src = astrologerPortrait;
     setPage('birth');
@@ -165,7 +167,7 @@ export function App() {
     setGender(null);
     setBirth(EMPTY_BIRTH);
     setTime(undefined);
-    setCity(undefined);
+    setBirthplace(undefined);
     setConfirmedChart('');
     setRelationship(null);
     setFutureGoals([]);
@@ -179,7 +181,8 @@ export function App() {
   return (
     <div className="site">
       <CosmicBackground />
-      <div className={page === 'home' ? 'site-shell site-shell--home' : 'site-shell'}>
+      <div className={page === 'home' ? 'site-shell site-shell--home' : 'site-shell'}
+        data-report-preview={visiblePage === 'report' && !full || undefined}>
         <header className="site-header flex items-center justify-between gap-2">
           <button className="brand flex items-center gap-2 sm:gap-3" type="button" aria-label={copy.homeLink} onClick={() => setPage('home')}>
             <span className="brand-mark grid shrink-0 place-items-center" aria-hidden="true"><Sparkle size={21} strokeWidth={1.65} fill="currentColor" /></span>
@@ -222,8 +225,8 @@ export function App() {
           )}
           {page === 'time' && <TimeStep language={language} value={time} onBack={goBack}
             onTime={(nextTime) => { setTime(nextTime); goForward(); }} />}
-          {page === 'origin' && <OriginStep language={language} value={city} onBack={goBack}
-            onCity={(nextCity) => { setCity(nextCity); goForward(); }} />}
+          {page === 'origin' && <OriginStep language={language} value={birthplace} onBack={goBack}
+            onCity={(place) => { setBirthplace(place); goForward(); }} />}
           {page === 'chart' && chart && <BirthChartStep key={chartDoneKey} language={language} chart={chart}
             complete={done.chart} onComplete={finishChart} onBack={goBack} onNext={goForward} />}
           {page === 'relationship' && <RelationshipStep language={language} value={relationship} onBack={goBack}
@@ -236,6 +239,7 @@ export function App() {
             onSelect={(element) => { setFavoriteElement(element); goForward(); }} onBack={goBack} />}
           {visiblePage === 'reveal' && astrologyReading && sky && natal && gender && (
             <ReportReveal key={language} language={language} reading={astrologyReading} sky={sky} chart={natal}
+              progress={remote.progress}
               highlight={remote.reading?.highlight} highlightFailed={remote.highlightFailed}
               onRetry={() => {
                 if (remote.failed) track('generating_preview', 'retry_generation');

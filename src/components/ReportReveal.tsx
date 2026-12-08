@@ -22,6 +22,7 @@ type Props = {
   highlightFailed: boolean;
   onRetry: () => void;
   reportStatus: 'loading' | 'failed' | 'ready';
+  progress: number;
   onContinue: () => void;
 };
 
@@ -46,13 +47,12 @@ function ZodiacPortrait({ glyph }: { glyph: string }) {
   );
 }
 
-export function ReportReveal({ language, reading, sky, chart, gender, reportStatus, highlight, highlightFailed, onRetry, onContinue }: Props) {
+export function ReportReveal({ language, reading, sky, chart, gender, reportStatus, progress, highlight, highlightFailed, onRetry, onContinue }: Props) {
   const copy = COPY[language].reveal;
   const chartCopy = BIRTH_CHART_COPY[language];
   const delivery = deliveryCopy[language];
   const detailsId = useId();
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [motionSkipped, setMotionSkipped] = useState(false);
   const ready = reportStatus === 'ready';
   const loading = reportStatus === 'loading';
   const showDetails = !ready || detailsOpen;
@@ -72,7 +72,7 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
 
   return (
     <section className="report-reveal route-enter mx-auto w-full" aria-labelledby="page-title"
-      data-phase={reportStatus} data-animate={!motionSkipped}
+      data-phase={reportStatus}
       style={{ '--folio-tint': reading.color?.tint ?? reading.element.tint } as CSSProperties}>
       <div className="folio-stage-slot grid" data-open={showGuide} aria-hidden={!showGuide}>
         <div className="min-h-0 overflow-hidden">
@@ -149,12 +149,20 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
         </div>
       </article>
       <div className="folio-action flex flex-col items-center justify-center">
-        <p className={ready ? 'sr-only' : 'folio-status'} role="status" aria-atomic="true">
-          {loading && <Sparkles size={16} aria-hidden="true" />}{status}
-        </p>
-        {loading && !motionSkipped && (
-          <button type="button" className="folio-skip" onClick={() => setMotionSkipped(true)}>{copy.skip}</button>
-        )}
+        <div className={ready ? 'sr-only' : 'grid w-full max-w-[21rem] grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-2'}>
+          <p className="folio-status" role="status" aria-atomic="true">
+            {loading && <Sparkles size={16} aria-hidden="true" />}{status}
+          </p>
+          {!ready && (
+            <>
+              <span aria-hidden="true" className="text-sm font-bold text-cream tabular-nums">{progress}%</span>
+              <div className="folio-meter col-span-2" role="progressbar" aria-label={copy.progress}
+                aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+                <span className="folio-meter-fill" style={{ width: progress + '%' }} />
+              </div>
+            </>
+          )}
+        </div>
         {reportStatus === 'failed' && (
           <button type="button" className="button button--quiet" onClick={onRetry}>
             <RotateCcw size={16} aria-hidden="true" />{delivery.retry}

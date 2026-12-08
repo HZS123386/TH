@@ -1,0 +1,35 @@
+name: fateluma-zx
+services:
+  web:
+    image: fateluma-zx:${FATELUMA_RELEASE:?set FATELUMA_RELEASE}
+    container_name: fateluma-zx
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: /opt/fateluma-zx/shared/runtime.env
+        format: raw
+    command: ["python", "-m", "uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "${FATELUMA_GATEWAY_IP:?set FATELUMA_GATEWAY_IP}"]
+    networks: [ingress]
+    volumes:
+      - type: bind
+        source: /opt/astro-life-report/shared/data/birth-locations.sqlite3
+        target: /srv/fateluma/TH/data/birth-locations.sqlite3
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1024m
+    stop_grace_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+networks:
+  ingress:
+    external: true
+    name: ipplay_default

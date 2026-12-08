@@ -3,7 +3,7 @@ import type { Language, Localized } from './language';
 import { PLANET_IDS } from './reading';
 
 import { getCity, getRegionPath } from './regions';
-import type { CityId } from './regions';
+import type { City, CityId } from './regions';
 export { getCity, getRegionCatalog, getRegionPath, loadRegions, searchCities } from './regions';
 export type { City, CityId, RegionCountry } from './regions';
 
@@ -28,7 +28,7 @@ export function localTimeAt(birthday: Date, minutes: number, zone: string) {
 
 const PLANET_BODIES = { moon: Body.Moon, mars: Body.Mars, saturn: Body.Saturn };
 
-export function getSkyPreview(birthday: Date, time: number | null | undefined, cityId: CityId | null | undefined) {
+export function getSkyPreview(birthday: Date, time: number | null | undefined, cityId: City | CityId | null | undefined) {
   const city = getCity(cityId);
   const approximate = time == null || !city;
   const instant = localTimeAt(birthday, time ?? 12 * 60, city?.zone ?? 'Asia/Bangkok');

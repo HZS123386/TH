@@ -752,18 +752,27 @@ button:disabled { cursor: not-allowed; }
   35% { filter: drop-shadow(0 0 5px currentColor); }
 }
 
+.site-shell[data-report-preview] {
+  @apply flex flex-col;
+  min-height: calc(100dvh - env(safe-area-inset-top, 0px));
+}
+.site-shell[data-report-preview] > main { @apply flex flex-1 flex-col justify-between; }
 .report {
+  width: 100%;
   max-width: 63rem;
   margin-inline: auto;
   padding-top: clamp(2.2rem, 4.15vw, 3.65rem);
 }
 
+.report-preview-gate {
+  @apply relative isolate overflow-hidden;
+  padding: clamp(3rem, 32vw, 8.5rem) .75rem clamp(.75rem, 3vw, 1rem);
+}
 .report-full-content { transition: filter .32s ease, opacity .32s ease; }
 .report-full-content[aria-hidden="true"] {
-  @apply pointer-events-none select-none;
+  @apply pointer-events-none absolute inset-0 overflow-hidden select-none;
   filter: blur(6px);
   opacity: .68;
-  padding-bottom: calc(7rem + env(safe-area-inset-bottom, 0px));
 }
 
 .profile-name { color: var(--color-acid); }

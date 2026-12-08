@@ -1,0 +1,14 @@
+ARG RUNTIME_IMAGE
+FROM ${RUNTIME_IMAGE}
+USER root
+WORKDIR /srv/fateluma/TH
+COPY TH/ ./
+RUN ln -s /app/TH/node_modules ./node_modules \
+    && if [ ! -d backend/tarot_web ]; then ln -s /app/TH/backend/tarot_web backend/tarot_web; fi \
+    && test -d backend/tarot_web \
+    && python -m pip install --disable-pip-version-check --no-cache-dir -r backend/requirements.txt \
+    && python -c "from backend.app import lunamu_book, lunamu_report; import h5_admin.service" \
+    && test -s backend/lunamu_web/index.html \
+    && test -s '/app/western-astrology-h5 4/site/privacy.html'
+ENV THAI_LANDING_DIR="/app/western-astrology-h5 4/site"
+USER astro

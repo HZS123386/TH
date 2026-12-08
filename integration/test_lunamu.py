@@ -1,33 +1,38 @@
 import asyncio
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock
 from uuid import uuid4
 import json
 import time
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import httpx
+from httpx import AsyncClient
 import pytest
 
+from backend.app.config import ProviderConfig, Settings
 from backend.app.main import create_app
 from backend.app import landing_features
+from backend.app import lunamu_book
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.life_report_content import LifeWriter
-from backend.app.lunamu_gemini import GeminiReports, opening_length
+from backend.app.lunamu_report import OpenAIReports, evidence, opening_length, opening_options, preview_sections, preview_writing_progress, select_opening
 from backend.app.lunamu_voice import birth_opening, editorial_reading, highlight_bundle, validate_highlight
-from backend.tests.test_roxy_astrology import HEADERS, PROFILE, settings, transport  # shared Roxy transport fixture
+from backend.tests.test_roxy_astrology import GOLDEN, HEADERS, PROFILE, settings, transport  # shared Roxy transport fixture
 
 
 ANSWERS = {"gender": "nonbinary", "relationship": "engaged", "goals": ["education", "travel"],
            "color": "green", "element": "water"}
 
 
-def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypatch):
-    pytest.importorskip("swisseph", reason="The ZX Gemini provider uses the optional Swiss Ephemeris bindings")
-    pytest.importorskip("regex")
+def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url, transport, monkeypatch):
     config = settings(postgres_url)
-    config.roxy_enabled = False
+    # ZX selects its own calculator even when another landing page uses the Thai engine.
     config.life_astrology_provider = "thai"
-    config.lunamu_report_provider = "gemini"
-    config.lunamu_gemini_api_key = "gemini-test-key"
+    config.providers["openai"] = ProviderConfig("test", "https://model.example/v1", "gpt-full")
+    config.life_preview_openai_model = "gpt-preview"
+    natal_calls, roxy = transport
     calls = []
     # Deliberately outside the former chart-only guide and length rules.
     prose = "在旅行与学习之间，你留给明天的还有一个问题。\n" * 12
@@ -35,46 +40,98 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
     def fill(schema):
         if schema["type"] == "string":
             return prose
+        if schema["type"] == "array":
+            return ["venus"]
         return {key: fill(value) for key, value in schema["properties"].items()}
 
-    async def post(_self, url, *, headers, json):
-        assert url == "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent"
-        assert headers["x-goog-api-key"] == config.lunamu_gemini_api_key
-        req = httpx.Request("POST", url)
+    original_stream = AsyncClient.stream
+
+    @asynccontextmanager
+    async def stream(_self, method, url, *, headers, json=None, **kwargs):
+        if not url.endswith("/chat/completions"):
+            async with original_stream(_self, method, url, headers=headers, json=json, **kwargs) as response:
+                yield response
+            return
+        assert method == "POST" and url == "https://model.example/v1/chat/completions"
+        assert headers["Authorization"] == "Bearer test" and json["stream"]
+        req = httpx.Request(method, url)
         calls.append(json)
         if len(calls) == 1:
-            return httpx.Response(503, request=req)
-        schema = json["generationConfig"]["responseJsonSchema"]
+            yield httpx.Response(503, request=req)
+            return
+        schema = json["response_format"]["json_schema"]["schema"]
         document = fill(schema)
-        if "lead" in document["portrait"]:
+        context = decode(json["messages"][1]["content"])
+        if "rows" in context:
+            if "title" in document:
+                document["title"] = "当两颗星靠近"
+            for key, question in context["rows"].items():
+                ref = "w" + key[-1] if key in ("future1","future2") and "w"+key[-1] in context["facts"] else "venus"
+                document[key] = {"question": question, "text": key + prose, "refs": [ref]}
+        if "lead" in document.get("portrait", {}):
             document["portrait"]["lead"] = {
                 "scene": "在[birth]的[place]，你的故事从这一刻开始。",
                 "sky": {"brief": "太阳落在白羊座，把本命盘的火象底色照得格外鲜明。",
                         "rich": "白羊座的太阳是盘中明亮的一笔，也让同为火象的落点彼此呼应。"},
-                "character": {"brief": "你的热忱里带着主见。", "rich": "你有一种干脆的勇气，心里有了方向，就很难被别人的犹豫牵住。"}}
-        return httpx.Response(200, request=req, json={"candidates": [{"finishReason": "STOP", "content": {"parts": [
-            {"text": "private reasoning", "thought": True}, {"text": encoded(document)}]}}],
-            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 30}})
+                "trait": "果敢",
+                "character": {"brief": "你热忱又果敢。", "rich": "你拿主意时很果敢，心里有了方向，就很难被别人的犹豫牵住。"}}
+        event = {"choices": [{"delta": {"content": encoded(document)}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 30}}
+        yield httpx.Response(200, request=req, text="data: " + encoded(event) + "\n\ndata: [DONE]\n")
 
-    encoded = json.dumps
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    encoded, decode = json.dumps, json.loads
+    monkeypatch.setattr(AsyncClient, "stream", stream)
     payload = {"report_kind": "fortune", "year": 2026, "profile": {**PROFILE, "language": "zh"}, "lunamu": ANSWERS}
     headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
     with TestClient(create_app(config)) as http:
         route = "/api/life-reports"
+        roxy["status"] = 503
+        pending = http.post(route + "?wait=false", headers=headers, json=payload).json()
+        for _ in range(100):
+            failed = http.get(route + "/" + pending["id"], headers=headers).json()
+            if failed["preview_state"] == "unavailable":
+                break
+            time.sleep(.04)
+        assert failed["preview_state"] == "unavailable" and failed["chart"] is None and not calls
+        roxy["status"] = 200
+        adapter = http.app.state.life_reports.adapters["astrology"]
+        adapter.failures.clear()
+        forecast = AsyncMock(wraps=adapter.forecast)
+        monkeypatch.setattr(adapter, "forecast", forecast)
         first = http.post(route, headers=headers, json=payload).json()
-        assert first["preview_state"] == "unavailable"
+        assert first.get("preview_state") == "unavailable" and first["id"] == pending["id"], first.get("detail")
+        assert first["natal"]["preview"] is None
+        # Simulate a failed pre-upgrade request with an already validated Roxy chart.
+        with http.app.state.life_reports.store.connect() as db:
+            row = db.execute("SELECT chart FROM life_reports WHERE id=%s", (first["id"],)).fetchone()
+            old = {**json.loads(row["chart"]), "report_writer": "gemini"}
+            db.execute("UPDATE life_reports SET chart=%s WHERE id=%s", (json.dumps(old), first["id"]))
         fresh = http.post(route, headers=headers, json=payload).json()
         assert fresh["id"] == first["id"] and fresh["claim_code"] == first["claim_code"] and fresh["preview_state"] == "ready"
-        assert fresh["method"]["model"] == "gemini-4-hydrogen" and fresh["chart"]["engine"] == "Swiss Ephemeris"
+        assert fresh["method"]["model"] == "gpt-preview"
+        assert fresh["preview_generation_progress"]["percent"] == 100
+        assert fresh["method"]["name"] == fresh["chart"]["engine"] == "RoxyAPI Western Astrology"
+        assert len(natal_calls) == 2
+        forecast.assert_not_awaited()
         assert fresh["natal"]["highlight"] == prose and fresh["natal"]["full"] is None
         free, core = fresh["natal"]["preview"]
+        with http.app.state.life_reports.store.connect() as db:
+            marks = json.loads(db.execute("SELECT generation_progress FROM life_reports WHERE id=%s", (fresh["id"],)).fetchone()["generation_progress"])
+        assert marks == {"lunamu_opening": 90, "lunamu_portrait": 100, "lunamu_focus": 100}
         lead = free["lunamu_voice"]["lead"]
         assert lead == free["paragraphs"][0] and 80 <= opening_length(lead) <= 100 and "Bangkok" in lead
+        assert lead.index("Bangkok") < lead.index("白羊座") < lead.index("你", lead.index("白羊座"))
+        assert "果敢" in lead
+        assert free["paragraphs"] == [lead, free["lunamu_voice"]["text"]]
+        assert "reflection" not in free["lunamu_voice"]
         assert [entry["key"] for entry in core["lunamu"]] == ["current_focus"]
-        assert set(calls[1]["generationConfig"]["responseJsonSchema"]["properties"]) == {"portrait", "highlight", "current_focus"}
-        context = json.loads(calls[1]["contents"][0]["parts"][0]["text"])
+        assert set(calls[1]["response_format"]["json_schema"]["schema"]["properties"]) == {"portrait", "highlight", "current_focus"}
+        context = json.loads(calls[1]["messages"][1]["content"])
         assert set(context["answers"]["goals"]) == set(ANSWERS["goals"]) and "7点15分" in context["birth"]["date_time"]
+        assert context["chart"]["source"] == "RoxyAPI Western Astrology" and "timing" not in context
+        sun = next(p for p in context["chart"]["planets"] if p["id"] == "sun")
+        upstream_sun = next(p for p in GOLDEN["planets"] if p["name"] == "Sun")
+        assert sun["degree"] == round(upstream_sun["degree"], 3) and sun["house"] == upstream_sun["house"]
         assert len(fresh["chart"]["houses"]) == 12
         assert http.post(route + "/" + fresh["id"] + "/lunamu-highlight", headers=headers).json() == {"text": prose}
         assert http.post(route, headers=headers, json=payload).json()["natal"] == fresh["natal"] and len(calls) == 2
@@ -90,21 +147,72 @@ def test_gemini_owns_preview_highlight_and_line_delivery(postgres_url, monkeypat
         complete, expanded, _ = delivered["natal"]["full"]
         assert complete["paragraphs"][0] == complete["lunamu_voice"]["lead"] == lead
         assert {"relationship", "color", "element", "goal_education", "lens_sun", "rising"} <= {item["key"] for item in expanded["lunamu"]}
-        full_context = json.loads(calls[2]["contents"][0]["parts"][0]["text"])
+        full_context = json.loads(calls[2]["messages"][1]["content"])
         assert full_context["free_question"] == core["lunamu"][0]
+        timing = full_context["timing"]
+        assert timing["source"] == "RoxyAPI forecast/transits" and timing["timezone"] == "UTC"
+        assert timing["events"][0]["body"] == "Jupiter" and timing["events"][0]["orb"] == .1
+        forecast.assert_awaited_once()
+        assert len(natal_calls) == 2
         detail = delivered["natal"]["full"][2]["lunamu_detail"]
+        assert "reflection" not in delivered["natal"]["full"][0]["lunamu_voice"]
         assert set(detail["areas"]) == {"love", "work", "money", "self"} and detail["week"]["act"] == prose
-        assert set(detail["goals"]) == set(ANSWERS["goals"]) and len(calls) == 3
+        assert set(detail["goals"]) == set(ANSWERS["goals"]) and len(calls) == 6
         assert http.get(route + "/" + fresh["id"], headers=headers).json()["natal"]["full"] is None
         with admin.store.connect() as db:
             rows = db.execute("SELECT phase,validated,model FROM report_model_usage WHERE report_id=%s ORDER BY id", (fresh["id"],)).fetchall()
-        assert [(r["phase"], r["validated"]) for r in rows] == [("preview", 0), ("preview", 1), ("full", 1)]
-        assert all(r["model"] == "gemini-4-hydrogen" for r in rows)
+        assert [(r["phase"], r["validated"]) for r in rows] == [("preview", 0), ("preview", 1)] + [("full", 1)] * 4
+        assert [r["model"] for r in rows] == ["gpt-preview"] * 2 + ["gpt-full"] * 4
+        book = delivered["natal"]["book"]
+        assert delivered["method"]["model"] == book["model"] == "gpt-full"
+        assert [len(part["items"]) for part in book["sections"]] == [3] * 8
+        assert [item["question"] for item in book["sections"][0]["items"]] == [
+            "谁容易让你心动，为什么？", "怎样的相处节奏最适合你？", "你可以先改变哪一个习惯？"]
+        assert len(book["sky"]["houses"]) == 12 and book["sky"]["windows"]
+        assert admin.report_content(fresh["id"], "full")["natal"]["book"] == book
+        assert "book" not in admin.report_content(fresh["id"], "preview")["natal"]
+        assert "book" not in http.get(route + "/" + fresh["id"], headers=headers).json()["natal"]
 
 
-def test_gemini_revises_only_an_out_of_range_thai_opening(monkeypatch):
-    pytest.importorskip("regex")
-    writer = GeminiReports(None, None, None)
+@pytest.mark.parametrize("missing", ["time", "place"])
+def test_estimated_roxy_chart_only_supplies_signs_to_openai(postgres_url, transport, monkeypatch, missing):
+    config = settings(postgres_url)
+    config.providers["openai"] = ProviderConfig("test", "https://model.example/v1", "gpt-full")
+    config.life_preview_openai_model = "gpt-preview"
+    profile = {**PROFILE, "language": "th"}
+    if missing == "time":
+        profile["birth_time"] = None
+    else:
+        profile.update(birthplace="", latitude=None, longitude=None, country_code=None)
+    async def preview(self, chart, birth):
+        from backend.app.life_reports import LifeInput
+        parsed = LifeInput.model_validate({"report_kind":"fortune","year":2026,"profile":birth,"lunamu":ANSWERS})
+        book_sky, facts = lunamu_book.material(chart, parsed.profile)
+        assert not book_sky["houses"] and not book_sky["windows"] and not book_sky["houseSystem"]
+        assert "unknown_time" in facts and "ascendant" not in facts and "moon" not in facts
+        if missing == "place":
+            assert not book_sky["coordinates"] and not book_sky["zone"]
+        context = evidence(chart, birth, include_timing=True)
+        sky = context["chart"]
+        assert sky["source"] == "RoxyAPI Western Astrology" and sky["precision"] == "estimated"
+        assert not sky["houses"] and not sky["aspects"] and "timing" not in context
+        assert {"moon", "ascendant", "midheaven"}.isdisjoint(p["id"] for p in sky["planets"])
+        assert all("house" not in p and "degree" not in p for p in sky["planets"])
+        if missing == "place":
+            assert context["birth"]["place"] is None and context["birth"]["timezone"] is None
+        else:
+            assert "12:00" not in context["birth"]["date_time"]
+        return {"sections": [{"key": "chart_overview"}, {"key": "core_configurations"}], "model": "gpt-preview"}
+    monkeypatch.setattr(OpenAIReports, "preview", preview)
+    with TestClient(create_app(config)) as http:
+        response = http.post("/api/life-reports", headers=HEADERS, json={
+            "report_kind": "fortune", "year": 2026, "profile": profile, "lunamu": ANSWERS})
+        assert response.status_code == 200 and response.json()["preview_state"] == "ready"
+        assert len(transport[0]) == 1
+
+
+def test_openai_revises_only_an_out_of_range_thai_opening(monkeypatch):
+    writer = OpenAIReports(Settings(), None, None)
     calls = []
     sky = {"brief": "ดวงอาทิตย์และดาวพุธอยู่ในราศีสิงห์", "rich": "ดวงอาทิตย์และดาวพุธอยู่ในราศีสิงห์"}
     traits = {"brief": "คุณจึงกล้าบอกความคิดของตัวเอง", "rich": "คุณเปล่งประกายเมื่อได้ถ่ายทอดสิ่งที่เชื่อให้คนใกล้ตัวฟัง"}
@@ -112,8 +220,8 @@ def test_gemini_revises_only_an_out_of_range_thai_opening(monkeypatch):
         calls.append(stage)
         if stage == "opening":
             assert min(context["measured_lengths"]) > 100 and "passages" not in context
-            return {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": sky, "character": traits}
-        draft = {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": dict.fromkeys(sky, sky["brief"] * 7), "character": traits}
+            return {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": sky, "trait": "กล้า", "character": traits}
+        draft = {"scene": "[birth] คือวันที่คุณลืมตาดูโลก", "sky": dict.fromkeys(sky, sky["brief"] * 7), "trait": "กล้า", "character": traits}
         return {"portrait": {"lead": draft, "title": "ดวงกำเนิด", "text": "เนื้อหาเดิม"}, "highlight": "ข้อความเดิม"}
     monkeypatch.setattr(writer, "write", write)
     birth = {"date_time": "วันที่ 19 สิงหาคม พ.ศ. 2535", "place": None}
@@ -122,6 +230,63 @@ def test_gemini_revises_only_an_out_of_range_thai_opening(monkeypatch):
     assert calls == ["preview", "opening"] and opening_length("กี้ กี้") == 2
     assert opening_length(lead) == 84 and birth["date_time"] in lead and lead.endswith(traits["brief"])
     assert out["highlight"] == "ข้อความเดิม" and out["portrait"]["text"] == "เนื้อหาเดิม"
+
+
+def test_free_opening_chooses_explicit_temperament_over_closer_length():
+    birth = {"date_time": "1994年10月19日午后3点41分", "place": "乌隆他尼"}
+    character = {"brief": "你待人温和，却很清楚哪些事值得坚持。", "rich": "你会照顾关系里的分寸，也有直接表达自己需要的勇气。"}
+    draft = {"scene": "[birth]，你在[place]出生。", "trait": "温和", "character": character,
+             "sky": {"brief": "太阳在天秤座，月亮在白羊座，一个顾着对方的感受，一个急着把真话说出口。"}}
+    lead = select_opening(opening_options(draft, birth, "zh"))
+    assert 80 <= opening_length(lead) <= 100 and lead.endswith(character["brief"])
+
+
+def test_preview_progress_counts_only_finished_fields_in_the_stream():
+    prefix = '{"portrait":{"lead":{"scene":"'
+    first = preview_writing_progress(prefix + "unfinished")
+    assert not any(first.values())
+    second = preview_writing_progress(prefix + 'done","sky":{"brief":"complete","rich":"unfinished')
+    assert second == {"lunamu_opening": 36, "lunamu_portrait": 0, "lunamu_focus": 0}
+
+
+@pytest.mark.parametrize("lang,birth,sign", [
+    ("zh", {"date_time": "1999年2月20日清晨7点15分", "place": "邯郸市"}, "双鱼座"),
+    ("th", {"date_time": "วันที่ 20 กุมภาพันธ์ พ.ศ. 2542 ช่วงเช้าตรู่ เวลา 07:15 น.", "place": "หานตาน"}, "มีน"),
+])
+def test_ready_report_survives_a_rejected_opening_revision(monkeypatch, lang, birth, sign):
+    writer = OpenAIReports(Settings(), None, None)
+    long_phrases = dict.fromkeys(("brief", "rich"), "x" * 300)
+    draft = {"scene": "placeholders missing", "sky": long_phrases, "trait": "★", "character": long_phrases}
+    async def write(stage, *args):
+        if stage == "opening":
+            if lang == "zh":
+                return draft
+            raise HTTPException(503, "lunamu_openai_unavailable")
+        return {"portrait": {"lead": draft, "title": "☼", "text": "original text"}, "highlight": "original guide"}
+    monkeypatch.setattr(writer, "write", write)
+    context = {"birth": birth, "chart": {"planets": [{"id": "sun", "sign_name": sign}]}, "answers": {}}
+    result = asyncio.run(writer.write_report("preview", context, "", {}, lang))
+    lead = result["portrait"]["lead"]
+    assert 80 <= opening_length(lead) <= 100 and "x" not in lead
+    assert ("细腻" if lang == "zh" else "ละเอียดอ่อน") in lead
+    assert birth["place"] in lead and lead.index(birth["place"]) < lead.index(sign)
+    assert result["portrait"]["text"] == "original text" and result["highlight"] == "original guide"
+
+
+@pytest.mark.parametrize("lang,scene,sky,trait,observation", [
+    ("zh", "你在邯郸市出生。", "水星落在双鱼座。", "你留意语气。", "朋友停顿时，你会等一等。"),
+    ("th", "คุณเกิดที่หานตาน", "ดาวพุธอยู่ราศีมีน", "คุณช่างสังเกต", "เพื่อนเงียบไป คุณก็รอฟัง"),
+])
+def test_saved_free_openings_return_to_the_birth_chart_order(lang, scene, sky, trait, observation):
+    joiner = "" if lang == "zh" else " "
+    original = joiner.join((scene, trait, observation, sky))
+    lead = joiner.join((scene, sky, observation, trait))
+    voice = {"lead": original, "title": "★", "text": "☉", "personality": trait, "reflection": "☆"}
+    sections = [{"lunamu_voice": voice, "paragraphs": [original, "☉", "☆"]}, {"key": "core_configurations"}]
+    first, second = preview_sections(sections, lang)
+    assert first == {"lunamu_voice": {"lead": lead, "title": "★", "text": "☉"}, "paragraphs": [lead, "☉"]}
+    assert second == sections[1] and sections[0]["paragraphs"] == [original, "☉", "☆"]
+    assert preview_sections([first, second], lang) == [first, second]
 
 
 @pytest.mark.parametrize("language, known", [("zh", True), ("th", False)])
@@ -141,7 +306,9 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
         profile.update(birth_date="1900-06-15", birth_time=None, latitude=None, longitude=None, country_code=None, birthplace="")
     payload = {"year": 2026, "report_kind": "fortune", "profile": profile, "lunamu": ANSWERS, "landing_visit": visit}
     headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
-    with TestClient(create_app(settings(postgres_url))) as http:
+    config = settings(postgres_url)
+    config.lunamu_report_provider = "roxy"
+    with TestClient(create_app(config)) as http:
         route = "/api/life-reports"
         response = http.post(route, headers=headers, json=payload)
         assert response.status_code == 200, response.text
@@ -326,7 +493,9 @@ def test_lunamu_provider_retry_keeps_claim(postgres_url, transport):
     mode["status"] = 503
     payload = {"year": 2026, "report_kind": "fortune", "profile": PROFILE, "lunamu": ANSWERS}
     headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
-    with TestClient(create_app(settings(postgres_url))) as http:
+    config = settings(postgres_url)
+    config.lunamu_report_provider = "roxy"
+    with TestClient(create_app(config)) as http:
         route = "/api/life-reports"
         queued = http.post(route + "?wait=false", headers=headers, json=payload).json()
         for _ in range(100):

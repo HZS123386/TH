@@ -12,29 +12,38 @@ export const DEFAULT_LANGUAGE: Language = 'th';
 const STORAGE_KEY = 'lunamu-language';
 
 export function loadLanguage(): Language {
-  const supported = (value: string | null | undefined) => LANGUAGE_OPTIONS.find(({ code }) => code === value)?.code;
+  // A restricted store can still return an old value after silently dropping a write.
+  const candidates: (string | null | undefined)[] = [];
   try {
-    const saved = supported(window.localStorage.getItem(STORAGE_KEY));
-    if (saved) return saved;
+    candidates.push(window.localStorage.getItem(STORAGE_KEY));
   } catch { /* Embedded browser storage */ }
   try {
-    const saved = supported(document.cookie.split('; ').find((c) => c.startsWith(STORAGE_KEY + '='))?.split('=')[1]);
-    if (saved) return saved;
+    candidates.push(document.cookie.split(/;\s*/).find((c) => c.startsWith(STORAGE_KEY + '='))?.split('=')[1]);
   } catch { /* Cookies are optional. */ }
-  const current = supported(readEntry<string>(STORAGE_KEY));
-  if (current) return current;
+  candidates.push(readEntry<string>(STORAGE_KEY));
+  let newest = -1;
+  let preference: Language | undefined;
+  for (const value of candidates) {
+    const match = typeof value === 'string' && /^(th|zh-CN)(?:\.(\d{1,13}))?$/.exec(value);
+    if (match && Number(match[2] ?? 0) > newest) {
+      newest = Number(match[2] ?? 0);
+      preference = match[1] as Language;
+    }
+  }
+  if (preference) return preference;
   if (typeof location === 'undefined') return DEFAULT_LANGUAGE;
   const campaign = new URLSearchParams(location.search).get('lang');
   return campaign === 'zh' || campaign === 'zh-CN' ? 'zh-CN' : DEFAULT_LANGUAGE;
 }
 
 export function saveLanguage(language: Language) {
-  saveEntry(STORAGE_KEY, language);
+  const preference = language + '.' + Date.now();
+  saveEntry(STORAGE_KEY, preference);
   try {
-    window.localStorage.setItem(STORAGE_KEY, language);
+    window.localStorage.setItem(STORAGE_KEY, preference);
   } catch { /* Current entry still works. */ }
   try {
-    document.cookie = STORAGE_KEY + '=' + language + '; Path=/; SameSite=Lax; Max-Age=31536000' +
+    document.cookie = STORAGE_KEY + '=' + preference + '; Path=/; SameSite=Lax; Max-Age=31536000' +
       (location.protocol === 'https:' ? '; Secure' : '');
   } catch { /* Current entry still works. */ }
 }
@@ -97,7 +106,7 @@ const thai = {
     retryGuide: 'ลองอ่านจุดเด่นอีกครั้ง',
     ready: 'รายงานดวงชะตาฉบับฟรีของคุณพร้อมแล้ว',
     approximate: 'ราศีจันทร์และราศีอาทิตย์เป็นค่าโดยประมาณ ต้องมีทั้งเวลาและสถานที่เกิดจึงจะหาลัคนาได้',
-    skip: 'ข้ามภาพเคลื่อนไหว', continue: 'ดูรายงาน',
+    progress: 'ความคืบหน้าในการจัดทำรายงาน', continue: 'ดูรายงาน',
   },
   report: {
     eyebrow: 'ผลการอ่านดวง',
@@ -185,7 +194,7 @@ export const COPY: Localized<typeof thai> = {
       retryGuide: '重新生成我的星盘寄语',
       ready: '你的免费占星报告已准备好',
       approximate: '日月星座为估算值。补全出生时间和地点后，即可计算上升星座。',
-      skip: '跳过动画', continue: '查看报告',
+      progress: '报告生成进度', continue: '查看报告',
     },
     report: {
       eyebrow: '个人占星报告',

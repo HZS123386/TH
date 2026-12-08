@@ -1,9 +1,9 @@
 import { Check, LoaderCircle, MapPin, Search } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { followCityKeyboard } from '../browser';
 import type { CSSProperties } from 'react';
-import { ASTRO_COPY, getCity, getSkyProfile, searchCities } from '../astrology';
-import type { CityId, SkyPreview } from '../astrology';
+import { ASTRO_COPY, getSkyProfile, searchCities } from '../astrology';
+import type { City, SkyPreview } from '../astrology';
 import { COLOR_PLANETS, type ColorPlanet } from '../colorPlanets';
 import { COPY } from '../language';
 import type { Language } from '../language';
@@ -12,7 +12,7 @@ import type { PlanetId } from '../reading';
 import { DateWheel } from './DateWheel';
 import { PlanetOrb } from './PlanetOrb';
 import { BirthGlobe } from './BirthGlobe';
-import { getRegionPath, loadRegions } from '../regions';
+import { getRegionPath, loadRegions, selectedBirthplace } from '../regions';
 
 type Navigation = { language: Language; onBack: () => void };
 const CLOCK_HOURS = Array.from({ length: 12 }, (_, index) => ({ value: index + 1, label: String(index + 1).padStart(2, '0') }));
@@ -64,19 +64,19 @@ export function TimeStep({ language, value, onTime, onBack }: Navigation & {
 }
 
 export function OriginStep({ language, value, onCity, onBack }: Navigation & {
-  value: CityId | null | undefined;
-  onCity: (city: CityId | null) => void;
+  value: City | null | undefined;
+  onCity: (city: City | null) => void;
 }) {
   const copy = COPY[language];
   const labels = ASTRO_COPY[language];
-  const [selected, setSelected] = useState(value ?? null);
+  const [city, setCity] = useState(value ?? null);
   const [query, setQuery] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [loadedSources, setLoadedSources] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [visibleCount, setVisibleCount] = useState(40);
-  useEffect(followCityKeyboard, []);
+  const step = useRef<HTMLElement>(null);
   useEffect(() => {
     let active = true;
     setCatalogStatus('loading');
@@ -84,12 +84,13 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
       .catch(() => { if (active) setCatalogStatus('error'); });
     return () => { active = false; };
   }, [attempt]);
-  const city = getCity(selected);
   const inputValue = query ?? (city ? `${getRegionPath(city, language)} · ${city.name[language]}` : '');
   const searchTerm = inputValue.trim();
+  const resultsOpen = searchOpen && !!searchTerm;
+  useEffect(() => { if (step.current) return followCityKeyboard(step.current); }, [resultsOpen, catalogStatus, loadedSources]);
   const results = useMemo(() => searchTerm ? searchCities(searchTerm) : [], [searchTerm, loadedSources]);
   return (
-    <section className="astro-instrument astro-origin-step mx-auto max-w-xl" aria-labelledby="page-title">
+    <section ref={step} className="astro-instrument astro-origin-step mx-auto max-w-xl" aria-labelledby="page-title">
       <div className="route-enter">
         <h1 id="page-title" tabIndex={-1} className="step-title">{labels.cityTitle}</h1>
         <p className="step-description">{labels.cityDescription}</p>
@@ -102,10 +103,10 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
               <Search size={19} aria-hidden="true" />
               <input type="search" className="input-control" placeholder={labels.cityPlaceholder}
                 value={inputValue} maxLength={120} autoComplete="off" onFocus={() => setSearchOpen(true)} onClick={() => setSearchOpen(true)}
-                onChange={(event) => { setQuery(event.target.value); setSelected(null); setVisibleCount(40); setSearchOpen(true); }} />
+                onChange={(event) => { setQuery(event.target.value); setCity(null); setVisibleCount(40); setSearchOpen(true); }} />
             </span>
           </label>
-          {searchOpen && searchTerm && <div className="astro-city-dropdown">
+          {resultsOpen && <div className="astro-city-dropdown">
             {catalogStatus === 'loading' && <p className="astro-catalog-status" role="status"><LoaderCircle size={15} className="animate-spin" aria-hidden="true" />{labels.regionsLoading}</p>}
             {catalogStatus === 'error' && <p className="astro-catalog-status" role="status">{labels.regionsError}
               <button type="button" className="underline underline-offset-4" onClick={() => setAttempt((previous) => previous + 1)}>{labels.regionsRetry}</button>
@@ -116,13 +117,13 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
                 {results.slice(0, visibleCount).map((option) => {
                   const fullName = `${getRegionPath(option, language)} · ${option.name[language]}`;
                   return (
-                    <button key={option.id} type="button" className="astro-region-option" data-region-id={option.id} aria-pressed={selected === option.id}
-                      title={fullName} onMouseDown={(event) => event.preventDefault()}
-                      onClick={() => { setSelected(option.id); setQuery(null); setSearchOpen(false);
+                    <button key={option.id} type="button" className="astro-region-option" data-region-id={option.id} aria-pressed={city?.id === option.id}
+                      title={fullName} onPointerDown={(event) => { if (event.isPrimary && event.button === 0) event.preventDefault(); }}
+                      onClick={() => { setCity(selectedBirthplace(option)); setQuery(null); setSearchOpen(false);
                         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur(); }}>
                       <MapPin size={17} aria-hidden="true" />
                       <span className="astro-region-name">{fullName}</span>
-                      {selected === option.id && <Check size={16} className="shrink-0" aria-hidden="true" />}
+                      {city?.id === option.id && <Check size={16} className="shrink-0" aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -132,12 +133,12 @@ export function OriginStep({ language, value, onCity, onBack }: Navigation & {
             </>}
           </div>}
         </div>
-        <BirthGlobe city={city} language={language} />
+        <BirthGlobe city={city ?? undefined} language={language} />
       </div>
       <div className="astro-origin-footer">
         <div className="journey-actions">
           <button className="button button--quiet" type="button" onClick={onBack}>{copy.back}</button>
-          <button className="button button--primary" type="button" disabled={!city || (catalogStatus === 'loading' && !loadedSources)} onClick={() => onCity(selected)}>{copy.next}</button>
+          <button className="button button--primary" type="button" disabled={!city} onClick={() => { if (city) onCity(city); }}>{copy.next}</button>
           <button className="button button--quiet astro-city-skip" type="button" onClick={() => onCity(null)}>{labels.cityUnknown}</button>
         </div>
       </div>

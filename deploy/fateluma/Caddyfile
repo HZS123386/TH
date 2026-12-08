@@ -1,0 +1,17 @@
+fateluma.top {
+	encode zstd gzip
+	route {
+		@landing path / /index.html
+		rewrite @landing /zx/index.html
+		@assets path /assets/* /favicon.webp /report-fonts/* /report-export.js /china-osm-centers.json /china-data-notice.txt /thailand-data-notice.txt /us-data-notice.txt
+		rewrite @assets /zx{path}
+		@versioned path_regexp versioned ^/zx/assets/[^/]+-[A-Za-z0-9_-]{8}\.(js|css|woff2|webp|jpg|svg|json)$
+		header @versioned Cache-Control "public, max-age=31536000, immutable" {
+			match status 200 206 304
+		}
+		redir /admin /admin/ 308
+		@site path /zx /zx/* /api/landing/* /api/life-reports /api/life-reports/* /health /admin/* /api/admin/* /thai-landing/privacy.html /thai-landing/fonts/* /thai-landing/runtime/*
+		reverse_proxy @site fateluma-zx:8000
+		respond 404
+	}
+}
