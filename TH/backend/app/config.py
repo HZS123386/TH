@@ -82,6 +82,7 @@ class Settings:
     tarot_full_report_test: bool = False
     tarot_staged_test: bool = False
     tarot_report_provider: str = ""
+    tarot_internal_visitor_hashes: tuple[str, ...] = ()
     tarot_sunlands_return_url: str = ""
     tarot_sunlands_dev_return_url: str = ""
     tarot_sunlands_item_no: str = ""
@@ -185,6 +186,8 @@ class Settings:
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
             tarot_staged_test=os.getenv("TAROT_STAGED_TEST", "false").lower() == "true",
             tarot_report_provider=os.getenv("TAROT_REPORT_PROVIDER", "").strip().lower(),
+            tarot_internal_visitor_hashes=tuple(token.strip().lower() for token in
+                                               os.getenv("TAROT_INTERNAL_VISITOR_HASHES", "").split(",") if token.strip()),
             tarot_sunlands_return_url=os.getenv("TAROT_SUNLANDS_RETURN_URL", ""),
             tarot_sunlands_dev_return_url=os.getenv("TAROT_SUNLANDS_DEV_RETURN_URL", ""),
             tarot_sunlands_item_no=os.getenv("TAROT_SUNLANDS_ITEM_NO", ""),

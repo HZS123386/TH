@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timedelta
+from ipaddress import ip_address, ip_network
 from math import ceil
 from zoneinfo import ZoneInfo
 
@@ -48,6 +49,7 @@ from h5_admin.service import H5Admin, admin_page_router, admin_router
 
 logger = logging.getLogger(__name__)
 H5_LOGIN_CODE_CLEANUP_INTERVAL = 60
+TAROT_ACTIVITY_NETWORK_LIMIT = 240
 
 
 async def prune_h5_login_codes(store: Storage, stop: asyncio.Event):
@@ -83,6 +85,7 @@ def create_app(settings: Settings | None = None):
         stop = asyncio.Event()
         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
         tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
+        formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled else None
         payment_reconciliation = None
         h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
         if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
@@ -96,6 +99,7 @@ def create_app(settings: Settings | None = None):
                 await payment_reconciliation
             if tarot_recovery is not None:
                 await tarot_recovery
+                await formal_recovery
                 await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
@@ -132,8 +136,10 @@ def create_app(settings: Settings | None = None):
     app.include_router(tarot_activity_router(
         store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
+        mode_for_origin=life_reports.card_payments.tarot_conversion_mode,
+        internal_visitors=frozenset(settings.tarot_internal_visitor_hashes),
     ))
-    app.state.h5_admin = H5Admin(store, settings, life_reports)
+    app.state.h5_admin = H5Admin(store, settings, life_reports, tarot_readings=tarot_readings)
     natal_admin = None
     if settings.admin_natal_database_url:
         natal_store = Storage(settings.admin_natal_database_url)
@@ -166,6 +172,7 @@ def create_app(settings: Settings | None = None):
 
     rates: dict[tuple[str, str], deque] = defaultdict(deque)
     tarot_rates: dict[tuple[str, str], deque] = defaultdict(deque)
+    tarot_network_rates: dict[str, deque] = defaultdict(deque)
 
     def error_response(code: str, status: int, request: Request):
         request.state.failure_code = code
@@ -214,6 +221,30 @@ def create_app(settings: Settings | None = None):
             request.state.tarot_request_started = (started, time.time())
         h5_request = request.url.path in ("/api/life-reports", "/api/thai-locations") or request.url.path.startswith(("/api/life-reports/", "/api/landing/"))
         if request.url.path.startswith("/api/"):
+            client_host = request.client.host if request.client else "unknown"
+            tarot_telemetry = request.method == "POST" and request.url.path == ACTIVITY_PATH
+            if tarot_telemetry:
+                network = client_host
+                try:
+                    address = ip_address(client_host)
+                    if address.version == 6:
+                        network = str(ip_network((address, 64), strict=False))
+                except ValueError:
+                    pass
+                for stale in [key for key, times in tarot_network_rates.items() if not times or times[-1] < started - 60]:
+                    del tarot_network_rates[stale]
+                if len(tarot_network_rates) >= 2000 and network not in tarot_network_rates:
+                    response = error_response("busy", 429, request)
+                    response.headers["Retry-After"] = "60"
+                    return response
+                network_bucket = tarot_network_rates[network]
+                while network_bucket and network_bucket[0] < started - 60:
+                    network_bucket.popleft()
+                if len(network_bucket) >= TAROT_ACTIVITY_NETWORK_LIMIT:
+                    response = error_response("too_many_requests", 429, request)
+                    response.headers["Retry-After"] = str(max(1, int(network_bucket[0] + 60 - started) + 1))
+                    return response
+                network_bucket.append(started)
             # Read a bounded body before validation, including chunked requests.
             body = bytearray()
             async for chunk in request.stream():
@@ -224,13 +255,12 @@ def create_app(settings: Settings | None = None):
                         await asyncio.to_thread(app.state.h5_admin.record_failure, request, 413, round((time.monotonic() - started) * 1000))
                     return response
             request._body = bytes(body)
-            key = (request.client.host if request.client else "unknown", request.url.path)
+            key = (client_host, request.url.path)
             telemetry = request.method == "POST" and request.url.path == "/api/landing/visits"
             report_key = request.headers.get("X-Report-Key", "")
             if telemetry and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", report_key):
                 # Visits batch many observations; shared networks must not share one visitor's quota.
                 key = (owner_for(report_key), request.url.path)
-            tarot_telemetry = request.method == "POST" and request.url.path == ACTIVITY_PATH
             if tarot_telemetry:
                 visitor = request.headers.get(VISITOR_HEADER, "")
                 if re.fullmatch(VISITOR_PATTERN, visitor):

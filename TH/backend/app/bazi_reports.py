@@ -1,9 +1,11 @@
 """Topic-specific Bazi writing from calculated evidence, with bounded paid calls."""
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
+from inspect import isawaitable
 import json
 import logging
 import re
@@ -229,8 +231,16 @@ def validate_story(raw, bundle):
 
 report_usage_context = ContextVar("report_usage_context", default=("", ""))
 report_timing_context = ContextVar("report_timing_context", default=None)
-report_progress_context = ContextVar("report_progress_context", default=None)
+ReportProgress = Callable[[str], Awaitable[None] | None]
+report_progress_context: ContextVar[ReportProgress | None] = ContextVar("report_progress_context", default=None)
 preview_review_deadline_context = ContextVar("preview_review_deadline_context", default=None)
+
+
+async def publish_report_progress(progress: ReportProgress, raw: str) -> None:
+    # Complete each progress update before the writer advances to the next fragment.
+    result = progress(raw)
+    if isawaitable(result):
+        await result
 
 
 def replace_report_fields(draft, paths, replacements, *, spans=None):
@@ -543,7 +553,7 @@ class BaziReports:
                                     if observe and first_text_ms is None:
                                         first_text_ms = round((time.monotonic() - started) * 1000, 2)
                                     if progress and not repair_fields and output_size - observed_size >= progress_interval:
-                                        progress("".join(fragments))
+                                        await publish_report_progress(progress, "".join(fragments))
                                         observed_size = output_size
                         raw = "".join(fragments)
                     else:
@@ -581,7 +591,7 @@ class BaziReports:
                     error.field_errors = correction.get("field_errors", [])
                     raise error from None
             if progress:
-                progress(raw)
+                await publish_report_progress(progress, raw)
             try:
                 story = self.validate(raw, bundle)
                 validated = True

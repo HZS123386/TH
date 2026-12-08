@@ -82,16 +82,16 @@ function header() {
   document.title=t('FATE · 从此刻的困惑，看清下一步','FATE · มองก้าวต่อไปจากเรื่องที่ค้างใจ');
   const identity=currentView==='spread'
     ? `<div class="spread-session">
-        <button type="button" class="icon-button spread-session-back" data-action="back" data-value="home" aria-label="${t('返回','กลับ')}">${icon('back')}</button>
+        <button data-tarot-button="nav_back" type="button" class="icon-button spread-session-back" data-action="back" data-value="home" aria-label="${t('返回','กลับ')}">${icon('back')}</button>
         <span class="spread-session-portrait"><img src="assets/mira-home-cutout.webp" width="32" height="32" alt=""></span>
         <span class="spread-session-name"><strong>${t('月光米拉','มิรา')}</strong><small>${t('塔罗咨询中','กำลังปรึกษาไพ่')}</small></span>
       </div>`
-    : `<a class="brand" href="#home" aria-label="FATE ${t('首页','หน้าแรก')}"><span>✦ FATE</span><small>TAROT STUDIO</small></a>`;
-  $('#site-header').innerHTML=`${identity}<div class="header-actions"><button class="icon-button" data-action="archive" aria-label="${t('我的报告','คำอ่านของฉัน')}" title="${t('我的报告','คำอ่านของฉัน')}">${icon('book')}</button><button class="lang-switch" data-action="language" aria-label="${t('切换为泰文','เปลี่ยนเป็นภาษาจีน')}">${lang==='zh'?'中文 / TH':'ไทย / 中文'}</button></div>`;
+    : `<a data-tarot-button="nav_home" class="brand" href="#home" aria-label="FATE ${t('首页','หน้าแรก')}"><span>✦ FATE</span><small>TAROT STUDIO</small></a>`;
+  $('#site-header').innerHTML=`${identity}<div class="header-actions"><button data-tarot-button="nav_archive" class="icon-button" data-action="archive" aria-label="${t('我的报告','คำอ่านของฉัน')}" title="${t('我的报告','คำอ่านของฉัน')}">${icon('book')}</button><button data-tarot-button="nav_language" class="lang-switch" data-action="language" aria-label="${t('切换为泰文','เปลี่ยนเป็นภาษาจีน')}">${lang==='zh'?'中文 / TH':'ไทย / 中文'}</button></div>`;
 }
 function toggleAvatarMotion(button){motionEnabled=!motionEnabled;window.TarotMotion?.setEnabled(motionEnabled);document.body.classList.toggle('motion-paused',!motionEnabled);button.setAttribute('aria-pressed',String(motionEnabled));button.setAttribute('aria-label',motionEnabled?t('暂停形象动态','หยุดภาพเคลื่อนไหวของมิรา'):t('开启形象动态','เปิดภาพเคลื่อนไหวของมิรา'));const mark=button.querySelector('.portrait-motion-icon');if(mark)mark.textContent=motionEnabled?'Ⅱ':'▷'}
 function cardHaptic(){try{if(typeof navigator.vibrate==='function')navigator.vibrate(22)}catch{}}
-function backButton(to='home'){return `<button class="back-button" data-action="back" data-value="${to}">${icon('back')}${t('返回','กลับ')}</button>`}
+function backButton(to='home'){return `<button data-tarot-button="${to==='report'?'chat_back':'nav_back'}" class="back-button" data-action="back" data-value="${to}">${icon('back')}${t('返回','กลับ')}</button>`}
 function flowNav(step){const first=(activeReport||draft)?.entryMode==='cards-first';const active=first?(currentView==='report'?3:currentView==='reflection'?2:1):(step>=4?3:step>=2?2:1);const labels=first?[t('选牌','เลือกไพ่'),t('亮牌','เปิดไพ่'),t('解读','คำอ่าน')]:[t('问题','คำถาม'),t('选牌','เลือกไพ่'),t('解读','คำอ่าน')];return `<div class="flow-nav">${backButton(currentView==='reflection'?'draw':'home')}<ol class="progress" aria-label="${t('测算进度','ขั้นตอน')}">${labels.map((s,i)=>`<li class="${i+1===active?'active':i+1<active?'done':''}" ${i+1===active?'aria-current="step"':''}><span>${i+1}</span>${s}</li>`).join('')}</ol></div>`}
 function topicButtons(){return `<div class="topic-grid">${C.questions.map((q,i)=>`<button type="button" class="topic-card ${currentView==='question'&&q.id===selectedTopic?'selected':''}" data-action="topic" data-value="${q.id}" ${currentView==='question'?`aria-pressed="${q.id===selectedTopic}"`:''}><span class="topic-icon">${['☾','♡','✧','❋'][i]}</span><strong>${esc(L(q.label))}</strong><small>${esc(L(q.question))}</small>${icon('arrow')}</button>`).join('')}</div>`}
 function cardBack(){return `<span class="tarot-back" aria-hidden="true"><span class="back-corner">✧</span><span class="back-moon">☾</span><span class="back-star">✦</span><span class="back-line"></span><small>FATE</small></span>`}
@@ -101,13 +101,13 @@ let suggestionBatch=0;
 const studioPrompts = C.studioPrompts;
 
 function studioSuggestions() {
-  return studioPrompts[suggestionBatch].map(prompt => {
+  return studioPrompts[suggestionBatch].map((prompt,i) => {
     const question = esc(L(prompt));
-    return `<button type="button" class="suggestion-row" data-action="consult-scenario" data-value="${question}"><span>${question}</span>${icon('arrow')}</button>`;
+    return `<button data-tarot-button="home_suggestion_${suggestionBatch+1}_${i+1}" type="button" class="suggestion-row" data-action="consult-scenario" data-value="${question}"><span>${question}</span>${icon('arrow')}</button>`;
   }).join('');
 }
-function drawDetails(){const first=draft?.entryMode==='cards-first',info=spreadOf(draft),plan=savedQuestionPlan(draft);openModal(t('本次问题与牌阵','คำถามและผังไพ่ครั้งนี้'),`<div class="draw-details-copy"><h3>${first?t('先抽三张，补题可选','เลือกสามใบก่อน แล้วค่อยเลือกว่าจะถามไหม'):t('你的问题','คำถามของคุณ')}</h3><p>${first?t('抽齐三张后可以亮牌。补问题或直接看通用解读，都用你抽到的三张牌。','เมื่อเลือกครบสามใบก็เปิดไพ่ได้ จะถามหรืออ่านแบบทั่วไปก็ใช้ไพ่สามใบเดิม'):esc(draft.question)}</p><h3>${esc(L(info.name))}</h3>${first?'':`<p>${esc(L(info.description))}</p>`}${plan?questionPlanPositions(plan):`<ol>${Core.cardPositions(draft).map(p=>`<li>${esc(L(p))}</li>`).join('')}</ol>`}<p>${t('22 张大阿卡那 · 随机洗牌 · 保留正逆位','ไพ่เมเจอร์อาร์คานา 22 ใบ · สุ่มไพ่ · มีตั้งตรงและกลับหัว')}</p>${!first&&!info.questionFirst?`<h3>${t('更换牌阵','เปลี่ยนผังไพ่')}</h3><div class="spread-options">${Object.values(Core.spreads).filter(x=>!x.questionFirst).map(x=>`<button type="button" class="${x.id===info.id?'selected':''}" data-action="spread-choice" data-value="${x.id}" aria-pressed="${x.id===info.id}"><strong>${esc(L(x.name))}</strong><span>${x.count} ${t('张','ใบ')}</span></button>`).join('')}</div>`:''}</div>`)}
-function home(){return `<div class="studio-shell"><div class="studio-welcome"><section class="studio-hero"><button type="button" class="studio-portrait" data-action="avatar-motion" aria-pressed="${motionEnabled}" aria-label="${motionEnabled?t('暂停形象动态','หยุดภาพเคลื่อนไหวของมิรา'):t('开启形象动态','เปิดภาพเคลื่อนไหวของมิรา')}"><img src="assets/mira-home-cutout.webp" alt="${t('神秘塔罗引导者米拉','มิรา ผู้นำทางไพ่ทาโรต์ลึกลับ')}" fetchpriority="high"><span class="portrait-motion-icon" aria-hidden="true">${motionEnabled?'Ⅱ':'▷'}</span></button><div class="studio-intro"><h1>${t('HI～我是咨询师月光米拉<br><em>你的疑惑，在这里会有答案</em>','เรื่องรักในใจ<br><em>ค่อย ๆ เล่าให้ฟัง</em>')}</h1></div></section><div class="studio-utility">${drawPresenceStatus()}</div><div class="studio-card"><p>${t('今天想聊什么？无论你有什么迷茫、纠结或者焦虑都可以开问我，让塔罗给你力量和指引。','วันนี้อยากคุยเรื่องอะไร? ไม่ว่าจะรู้สึกสับสน ลังเล หรือกังวล ก็ถามมิราได้เลย ให้ไพ่ทาโรต์ช่วยเติมกำลังใจและชี้แนวทางให้คุณ')}</p><div class="studio-guide-footer"><button type="button" class="small-info" data-action="tarot-guide">${icon('help')}${t('塔罗小知识','รู้จักไพ่')}<span aria-hidden="true">›</span></button></div></div></div><section class="studio-suggestions" aria-labelledby="studio-suggestion-title"><h2 class="sr-only" id="studio-suggestion-title">${t('不知道怎么问？','ยังไม่รู้จะถามอะไร?')}</h2><div class="suggestion-list" id="studio-suggestion-list" aria-live="polite">${studioSuggestions()}</div><button type="button" class="suggestion-swap" data-action="suggestion-refresh" aria-controls="studio-suggestion-list">${icon('refresh')}${t('换一换','เปลี่ยน')}</button></section><div class="studio-entry"><section class="studio-quick-actions"><button type="button" class="draw-first-entry" data-action="draw-first"><span class="draw-first-icon" aria-hidden="true">♧</span><strong>${t('先抽牌','เลือกไพ่ก่อน')}</strong></button><p>${t('选三张，亮牌后可补问题','เลือกสามใบ แล้วเลือกได้ว่าจะถามไหม')}</p></section><section class="studio-compose campaign-panel"><form id="question-form" novalidate><label class="sr-only" for="question-text">${t('和米拉说说，你在意的事','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง')}</label><div class="composer-box"><textarea id="question-text" required maxlength="180" rows="2" aria-describedby="question-error" placeholder="${t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}">${esc(questionDraft)}</textarea><button class="composer-submit" type="submit" aria-label="${t('提问抽牌','ถามแล้วเลือก')}"${questionDraft.trim() ? '' : ' hidden'}>${icon('send')}</button></div><div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${questionDraft.length}/180</span></div><div id="clarification-root">${clarificationMarkup()}</div><p class="studio-ai-note">${t('以上内容均由AI生成，仅供参考和借鉴','เนื้อหาข้างต้นสร้างโดย AI ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p></form></section></div><footer class="studio-footnote"><button data-action="privacy">${t('隐私与使用说明','ข้อมูลและการใช้งาน')}</button></footer></div>`}
+function drawDetails(){const first=draft?.entryMode==='cards-first',info=spreadOf(draft),plan=savedQuestionPlan(draft);openModal(t('本次问题与牌阵','คำถามและผังไพ่ครั้งนี้'),`<div class="draw-details-copy"><h3>${first?t('先抽三张，补题可选','เลือกสามใบก่อน แล้วค่อยเลือกว่าจะถามไหม'):t('你的问题','คำถามของคุณ')}</h3><p>${first?t('抽齐三张后可以亮牌。补问题或直接看通用解读，都用你抽到的三张牌。','เมื่อเลือกครบสามใบก็เปิดไพ่ได้ จะถามหรืออ่านแบบทั่วไปก็ใช้ไพ่สามใบเดิม'):esc(draft.question)}</p><h3>${esc(L(info.name))}</h3>${first?'':`<p>${esc(L(info.description))}</p>`}${plan?questionPlanPositions(plan):`<ol>${Core.cardPositions(draft).map(p=>`<li>${esc(L(p))}</li>`).join('')}</ol>`}<p>${t('22 张大阿卡那 · 随机洗牌 · 保留正逆位','ไพ่เมเจอร์อาร์คานา 22 ใบ · สุ่มไพ่ · มีตั้งตรงและกลับหัว')}</p>${!first&&!info.questionFirst?`<h3>${t('更换牌阵','เปลี่ยนผังไพ่')}</h3><div class="spread-options">${Object.values(Core.spreads).filter(x=>!x.questionFirst).map(x=>`<button data-tarot-button="spread_select_${x.id}" type="button" class="${x.id===info.id?'selected':''}" data-action="spread-choice" data-value="${x.id}" aria-pressed="${x.id===info.id}"><strong>${esc(L(x.name))}</strong><span>${x.count} ${t('张','ใบ')}</span></button>`).join('')}</div>`:''}</div>`)}
+function home(){return `<div class="studio-shell"><div class="studio-welcome"><section class="studio-hero"><button data-tarot-button="home_avatar_motion" type="button" class="studio-portrait" data-action="avatar-motion" aria-pressed="${motionEnabled}" aria-label="${motionEnabled?t('暂停形象动态','หยุดภาพเคลื่อนไหวของมิรา'):t('开启形象动态','เปิดภาพเคลื่อนไหวของมิรา')}"><img src="assets/mira-home-cutout.webp" alt="${t('神秘塔罗引导者米拉','มิรา ผู้นำทางไพ่ทาโรต์ลึกลับ')}" fetchpriority="high"><span class="portrait-motion-icon" aria-hidden="true">${motionEnabled?'Ⅱ':'▷'}</span></button><div class="studio-intro"><h1>${t('HI～我是咨询师月光米拉<br><em>你的疑惑，在这里会有答案</em>','เรื่องรักในใจ<br><em>ค่อย ๆ เล่าให้ฟัง</em>')}</h1></div></section><div class="studio-utility">${drawPresenceStatus()}</div><div class="studio-card"><p>${t('今天想聊什么？无论你有什么迷茫、纠结或者焦虑都可以开问我，让塔罗给你力量和指引。','วันนี้อยากคุยเรื่องอะไร? ไม่ว่าจะรู้สึกสับสน ลังเล หรือกังวล ก็ถามมิราได้เลย ให้ไพ่ทาโรต์ช่วยเติมกำลังใจและชี้แนวทางให้คุณ')}</p><div class="studio-guide-footer"><button data-tarot-button="home_guide" type="button" class="small-info" data-action="tarot-guide">${icon('help')}${t('塔罗小知识','รู้จักไพ่')}<span aria-hidden="true">›</span></button></div></div></div><section class="studio-suggestions" aria-labelledby="studio-suggestion-title"><h2 class="sr-only" id="studio-suggestion-title">${t('不知道怎么问？','ยังไม่รู้จะถามอะไร?')}</h2><div class="suggestion-list" id="studio-suggestion-list" aria-live="polite">${studioSuggestions()}</div><button data-tarot-button="home_suggestions_refresh" type="button" class="suggestion-swap" data-action="suggestion-refresh" aria-controls="studio-suggestion-list">${icon('refresh')}${t('换一换','เปลี่ยน')}</button></section><div class="studio-entry"><section class="studio-quick-actions"><button data-tarot-button="home_draw_first" type="button" class="draw-first-entry" data-action="draw-first"><span class="draw-first-icon" aria-hidden="true">♧</span><strong>${t('先抽牌','เลือกไพ่ก่อน')}</strong></button><p>${t('选三张，亮牌后可补问题','เลือกสามใบ แล้วเลือกได้ว่าจะถามไหม')}</p></section><section class="studio-compose campaign-panel"><form id="question-form" novalidate><label class="sr-only" for="question-text">${t('和米拉说说，你在意的事','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง')}</label><div class="composer-box"><textarea id="question-text" required maxlength="180" rows="2" aria-describedby="question-error" placeholder="${t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}">${esc(questionDraft)}</textarea><button data-tarot-button="home_question_submit" class="composer-submit" type="submit" aria-label="${t('提问抽牌','ถามแล้วเลือก')}"${questionDraft.trim() ? '' : ' hidden'}>${icon('send')}</button></div><div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${questionDraft.length}/180</span></div><div id="clarification-root">${clarificationMarkup()}</div><p class="studio-ai-note">${t('以上内容均由AI生成，仅供参考和借鉴','เนื้อหาข้างต้นสร้างโดย AI ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p></form></section></div><footer class="studio-footnote"><button data-tarot-button="home_privacy" data-action="privacy">${t('隐私与使用说明','ข้อมูลและการใช้งาน')}</button></footer></div>`}
 function tarotGuidePage() {
   const examples = [
     {
@@ -130,7 +130,7 @@ function tarotGuidePage() {
     }
   ];
   return `<article class="tarot-guide-copy">
-    <a class="back-button tarot-guide-back" href="#home">${icon('back')}${t('返回首页','กลับหน้าหลัก')}</a>
+    <a data-tarot-button="guide_back" class="back-button tarot-guide-back" href="#home">${icon('back')}${t('返回首页','กลับหน้าหลัก')}</a>
     <h1>${t('塔罗小知识','รู้จักไพ่ทาโรต์')}</h1>
     <div class="tarot-guide-lead">
       <p>${t('塔罗展现的不是注定的未来，而是此刻正在发生的事。','ไพ่ทาโรต์สะท้อนสิ่งที่เกิดขึ้นในตอนนี้ ไม่ใช่อนาคตที่ถูกกำหนดไว้แล้ว')}</p>
@@ -157,7 +157,7 @@ function tarotGuidePage() {
       <p>${t('同一件事，如果你的处境、心态没有发生变化，短时间内反复占卜，牌面信息反而会变得杂乱。等到事情出现新变化，或是你的想法有所转变之后再抽牌，才能拿到新的指引。','ถ้าสถานการณ์หรือความรู้สึกของคุณยังเหมือนเดิม การถามเรื่องเดิมซ้ำ ๆ ในเวลาสั้น ๆ อาจทำให้สับสน ลองรอให้เกิดความเปลี่ยนแปลงหรือให้มุมมองของคุณเปลี่ยนก่อน แล้วค่อยเปิดไพ่เพื่อมองหาแนวทางใหม่')}</p>
     </section>
     <div class="tarot-guide-actions">
-      <button type="button" class="text-button" data-action="privacy">${t('隐私与使用说明','ข้อมูลและการใช้งาน')}</button>
+      <button data-tarot-button="guide_privacy" type="button" class="text-button" data-action="privacy">${t('隐私与使用说明','ข้อมูลและการใช้งาน')}</button>
     </div>
   </article>`;
 }
@@ -235,7 +235,7 @@ function focusConsultation(text) {
   }
   ($('.campaign-panel')||$('.reflection-shell'))?.scrollIntoView({behavior:window.matchMedia?.('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'start'});
 }
-function clarificationMarkup(){if(!pendingClarification)return '';return `<section class="clarification-card" role="group" aria-labelledby="clarification-title" tabindex="-1"><p><span>${t('米拉','มิรา')}</span><strong id="clarification-title">${esc(L(pendingClarification.prompt))}</strong></p><div class="clarification-options">${pendingClarification.options.map((o,i)=>`<button type="button" data-action="clarify-choice" data-value="${i}"><strong>${esc(L(o.label))}</strong>${icon('arrow')}</button>`).join('')}</div><small>${t('选一个方向继续，也可以在输入框补充自己的问题。','เลือกหนึ่งเรื่องเพื่อไปต่อ หรือเขียนคำถามเพิ่มในช่องข้อความ')}</small></section>`}
+function clarificationMarkup(){if(!pendingClarification)return '';return `<section class="clarification-card" role="group" aria-labelledby="clarification-title" tabindex="-1"><p><span>${t('米拉','มิรา')}</span><strong id="clarification-title">${esc(L(pendingClarification.prompt))}</strong></p><div class="clarification-options">${pendingClarification.options.map((o,i)=>`<button data-tarot-button="question_clarify_${i+1}" type="button" data-action="clarify-choice" data-value="${i}"><strong>${esc(L(o.label))}</strong>${icon('arrow')}</button>`).join('')}</div><small>${t('选一个方向继续，也可以在输入框补充自己的问题。','เลือกหนึ่งเรื่องเพื่อไปต่อ หรือเขียนคำถามเพิ่มในช่องข้อความ')}</small></section>`}
 function clearClarification(){pendingClarification=null;const root=$('#clarification-root');if(root)root.innerHTML=''}
 function questionPage(){return home()}
 let visitTotal = Core.initialVisitTotal;
@@ -259,7 +259,7 @@ function drawSlotContent(index, filled) {
     : label;
   const slotLabel = spreadOf(draft).questionFirst ? '' : `<span class="slot-label">${esc(shortLabel)}</span>`;
   if (!filled) return slotLabel + '<span class="slot-empty" aria-hidden="true">◇</span>';
-  return slotLabel + `<button class="slot-remove" data-action="unselect" data-value="${index}" aria-label="${t('重新选择第','เลือกใหม่ใบที่ ')}${index + 1}${t('张牌','')} · ${esc(label)}">${cardBack()}</button>`;
+  return slotLabel + `<button data-tarot-button="draw_remove_${index+1}" class="slot-remove" data-action="unselect" data-value="${index}" aria-label="${t('重新选择第','เลือกใหม่ใบที่ ')}${index + 1}${t('张牌','')} · ${esc(label)}">${cardBack()}</button>`;
 }
 
 function drawSlots(count) {
@@ -294,20 +294,22 @@ function drawFan(count) {
   const deck = Core.deckFanRows().map(row => {
     const cards = row.map(({index,angle,drop}) => {
       const selected = draft.selected.indexOf(index);
-      return `<button class="deck-card${selected >= 0 ? ' selected' : ''}" data-action="pick" data-value="${index}" style="--fan-angle:${angle}deg;--fan-drop:${drop}px" ${selected >= 0 || draft.selected.length === count ? 'disabled' : ''} aria-label="${t('选择第','เลือกไพ่ใบที่ ')}${index + 1}${t('张牌','')}">${cardBack()}${selected >= 0 ? `<span class="deck-picked">${selected + 1}</span>` : ''}</button>`;
+      return `<button data-tarot-button="draw_card_${index+1}" class="deck-card${selected >= 0 ? ' selected' : ''}" data-action="pick" data-value="${index}" style="--fan-angle:${angle}deg;--fan-drop:${drop}px" ${selected >= 0 || draft.selected.length === count ? 'disabled' : ''} aria-label="${t('选择第','เลือกไพ่ใบที่ ')}${index + 1}${t('张牌','')}">${cardBack()}${selected >= 0 ? `<span class="deck-picked">${selected + 1}</span>` : ''}</button>`;
     }).join('');
     return `<div class="deck-fan-row">${cards}</div>`;
   }).join('');
   return `<div class="deck-grid" aria-label="${t('22张塔罗牌，选择','ไพ่ทาโรต์ 22 ใบ เลือก ')}${count}${t('张',' ใบ')}">${deck}</div>`;
 }
 
-function drawPage(){const count=countOf(draft),remaining=count-draft.selected.length;return `<div class="flow-shell draw-shell compact-draw"><div class="draw-topbar"><button class="back-button" data-action="back" data-value="${spreadOf(draft).questionFirst?'spread':'home'}" aria-label="${t('返回','กลับ')}">${icon('back')}</button><h1>${t('选','เลือกไพ่ ')} ${count} ${t('张牌','ใบ')}</h1><button class="draw-details-button" data-action="draw-details">${t('说明','รายละเอียด')}</button></div>${drawPresenceStatus()}<div class="draw-stage">${drawSlots(count)}<div class="deck-toolbar"><strong>${t('已选','เลือกแล้ว')} <b>${draft.selected.length}</b> / ${count}</strong><div class="deck-tools"><button class="text-button motion-toggle" data-action="motion-toggle" aria-pressed="${motionEnabled}">${motionEnabled?t('暂停动效','หยุดภาพ'):t('开启动效','เปิดภาพ')}</button><button class="text-button" data-action="shuffle">${icon('shuffle')}${t('洗牌','สับไพ่')}</button></div></div><p class="draw-motion-status" role="status" aria-live="polite">${drawStatus(remaining)}</p>${drawFan(count)}</div><div class="draw-footer"><button class="primary full" data-action="reveal" ${remaining?'disabled':''}>${drawRevealLabel(remaining)}</button><p class="payment-note">${payNote()}</p></div></div>`}
+function drawPage(){const count=countOf(draft),remaining=count-draft.selected.length;return `<div class="flow-shell draw-shell compact-draw"><div class="draw-topbar"><button data-tarot-button="draw_back" class="back-button" data-action="back" data-value="${spreadOf(draft).questionFirst?'spread':'home'}" aria-label="${t('返回','กลับ')}">${icon('back')}</button><h1>${t('选','เลือกไพ่ ')} ${count} ${t('张牌','ใบ')}</h1><button data-tarot-button="draw_details" class="draw-details-button" data-action="draw-details">${t('说明','รายละเอียด')}</button></div>${drawPresenceStatus()}<div class="draw-stage">${drawSlots(count)}<div class="deck-toolbar"><strong>${t('已选','เลือกแล้ว')} <b>${draft.selected.length}</b> / ${count}</strong><div class="deck-tools"><button data-tarot-button="draw_motion" class="text-button motion-toggle" data-action="motion-toggle" aria-pressed="${motionEnabled}">${motionEnabled?t('暂停动效','หยุดภาพ'):t('开启动效','เปิดภาพ')}</button><button data-tarot-button="draw_shuffle" class="text-button" data-action="shuffle">${icon('shuffle')}${t('洗牌','สับไพ่')}</button></div></div><p class="draw-motion-status" role="status" aria-live="polite">${drawStatus(remaining)}</p>${drawFan(count)}</div><div class="draw-footer"><button data-tarot-button="draw_reveal" class="primary full" data-action="reveal" ${remaining?'disabled':''}>${drawRevealLabel(remaining)}</button><p class="payment-note">${payNote()}</p></div></div>`}
 function spread(r,reading){return `<div class="report-spread" data-count="${r.cards.length}">${r.cards.map((c,i)=>`<article class="report-card"><span class="position-label">0${i+1} / ${esc(reading.cardReadings[i].position)}</span><div class="card-flip"><div class="flip-inner"><div class="flip-front">${cardFace(c,true)}</div><div class="flip-back" aria-hidden="true">${cardBack()}</div></div></div><span class="card-orientation">${c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง')}</span></article>`).join('')}</div>`}
 let reportAssetsPromise = null;
 let reportAssetsReady = false;
 const overviewStates = new WeakMap();
 const testReadings = new WeakMap();
 const partialReadings = new WeakMap();
+const reportRequestedAt = new WeakMap();
+const displayedReadings = new WeakMap();
 const writingDots = '<span class="tarot-card-writing" aria-hidden="true"><i></i><i></i><i></i></span>';
 
 function loadReportAssets() {
@@ -346,11 +348,11 @@ function showReportLoading(epoch) {
     if (epoch === motionEpoch) render();
   }, () => {
     if (epoch !== motionEpoch) return;
-    app.innerHTML = `<section class="flow-shell"><p role="alert">${t('解读资源暂时加载失败。','โหลดข้อมูลคำอ่านไม่สำเร็จ')}</p><button class="primary" data-action="retry-report-assets">${t('重新加载','ลองโหลดใหม่')}</button></section>`;
+    app.innerHTML = `<section class="flow-shell"><p role="alert">${t('解读资源暂时加载失败。','โหลดข้อมูลคำอ่านไม่สำเร็จ')}</p><button data-tarot-button="report_assets_retry" class="primary" data-action="retry-report-assets">${t('重新加载','ลองโหลดใหม่')}</button></section>`;
   });
 }
 
-const REPORT_OVERVIEW_VERSION = 17;
+const REPORT_OVERVIEW_VERSION = 18;
 const reportOverview = (report,language) => report?.overviewVersion === REPORT_OVERVIEW_VERSION
  ? report.overviews?.[language] : undefined;
 
@@ -370,8 +372,11 @@ function reportOverviewFeedback(report,language){
  const state=overviewStates.get(report)?.[language];
  if(fullReportTest&&testReadings.get(report)?.[language])return `<p class="fine-print">${t('本地完整报告测试','ทดสอบคำอ่านฉบับเต็มในเครื่อง')}</p>`;
  if(state==='loading')return `<p class="fine-print">${fullReportTest?t('正在生成完整报告…','กำลังสร้างคำอ่านฉบับเต็ม…'):t('正在生成逐张解读…','กำลังสร้างคำอ่านทีละใบ…')}</p>`;
+ if(state==='tarot_frozen_conflict'||state==='tarot_report_source_missing')return `<p role="alert" class="fine-print">${state==='tarot_frozen_conflict'
+  ?t('报告校验发现已展示的正文有冲突。已保留原文，暂不可付款。','พบความไม่สอดคล้องในคำอ่าน ระบบเก็บข้อความเดิมไว้ จึงยังชำระเงินไม่ได้')
+  :t('这份历史报告缺少原始正文，暂时无法恢复。','ไม่พบข้อความต้นฉบับของคำอ่านนี้ จึงยังเรียกคืนไม่ได้')}</p>`;
  if(state==='failed')return `<p class="fine-print">${fullReportTest?t('完整报告暂时无法生成。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ในขณะนี้'):t('逐张解读暂时无法生成。','ยังสร้างคำอ่านทีละใบไม่ได้ในขณะนี้')}</p>
-  <button type="button" class="text-button" data-action="retry-report-overview">${t('重试生成解读','ลองสร้างคำอ่านอีกครั้ง')}</button>`;
+  <button data-tarot-button="report_preview_retry" type="button" class="text-button" data-action="retry-report-overview">${t('重试生成解读','ลองสร้างคำอ่านอีกครั้ง')}</button>`;
  return '';
 }
 function updateReportOverview(report,language){
@@ -383,25 +388,43 @@ function updateReportOverview(report,language){
   if(chapters)chapters.outerHTML=reportChapters(report,readingOf(report));
  }
  if(status)status.innerHTML=reportOverviewFeedback(report,language);
+  recordReportPaint(report);
 }
+
+function recordReportPaint(report){
+ if(fullReportTest||!report.analyticsId)return;
+ const event=paymentStates.get(report)?.reading?'full_visible':reportOverview(report,lang)?'preview_visible':null;
+ if(!event)return;
+ const observed=displayedReadings.get(report)||new Set();
+ displayedReadings.set(report,observed);
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  if(observed.has(event)||currentView!=='report'||activeReport!==report||document.visibilityState!=='visible')return;
+  observed.add(event);
+  analytics?.reportVisible(event,report.id,performance.now()-(reportRequestedAt.get(report)??performance.now()));
+ }));
+}
+document.addEventListener('visibilitychange',()=>{
+ if(currentView==='report'&&activeReport&&document.visibilityState==='visible')recordReportPaint(activeReport);
+});
 async function improveReportOverview(report,language,retry=false){
- if(!report||(fullReportTest?testReadings.get(report)?.[language]:reportOverview(report,language)||paymentStates.get(report)?.reading))return;
+ if(!report||(fullReportTest?testReadings.get(report)?.[language]:reportOverview(report,language)?.readyForPayment||paymentStates.get(report)?.reading))return;
  const states=overviewStates.get(report)||{};
  const state=states[language];
  if(state&&!(state==='failed'&&retry))return;
  states[language]='loading';
+ reportRequestedAt.set(report,performance.now());
  overviewStates.set(report,states);
  const partials=partialReadings.get(report)||{};
- const pendingCards=partials[language]=[];
+ const pendingCards=partials[language]??=[...(reportOverview(report,language)?.previews||[])];
  partialReadings.set(report,partials);
  updateReportOverview(report,language);
  try{
   const overview=await window.TarotReading.requestOverview({...report,question:questionOf(report)},language,fullReportTest,(index,text)=>{
    if(!Number.isInteger(index)||index<0||index>=report.cards.length||typeof text!=='string'||!text.trim())return;
+   if(pendingCards[index]!==undefined)return;
    pendingCards[index]=text;
    updateReportOverview(report,language);
-  });
-  delete partials[language];
+  },pendingCards);
   if(fullReportTest){
    testReadings.set(report,{...testReadings.get(report),[language]:overview});
    states[language]='finished';
@@ -413,17 +436,24 @@ async function improveReportOverview(report,language,retry=false){
    report.overviews={...report.overviews,[language]:overview};
    report.overviewVersion=REPORT_OVERVIEW_VERSION;
    save();
+    if(lang===language)refreshDelivery(report);
   }
-  states[language]='finished';
- }catch{
-  states[language]='failed';
+  if(overview?.readyForPayment===false){
+   delete states[language];
+   if(activeReport===report&&lang===language)window.setTimeout(()=>void improveReportOverview(report,language),1500);
+  }else{
+   states[language]='finished';
+   delete partials[language];
+  }
+ }catch(error){
+  states[language]=['tarot_frozen_conflict','tarot_report_source_missing'].includes(error?.message)?error.message:'failed';
  }
  updateReportOverview(report,language);
 }
 function deepContent(r){return readingOf(r).deep}
 function reportPlan(r, reading) {
- const steps=reading.deep.plan.map((step,i)=>`<label><input type="checkbox" data-plan="${i}" ${r.plan?.[i]?'checked':''}><span><strong>${esc(step.title)}</strong><small>${esc(step.text)}</small></span></label>`).join('');
- return `<details class="report-free-details tarot-report-plan"><summary>${t('七天行动安排','สิ่งที่ลองทำในเจ็ดวัน')}</summary><div class="plan-list">${steps}</div></details>`;
+ const steps=reading.deep.plan.map((step,i)=>`<label><input data-tarot-button="report_plan_${i+1}" type="checkbox" data-plan="${i}" ${r.plan?.[i]?'checked':''}><span><strong>${esc(step.title)}</strong><small>${esc(step.text)}</small></span></label>`).join('');
+ return `<details class="report-free-details tarot-report-plan"><summary data-tarot-button="report_plan_toggle">${t('七天行动安排','สิ่งที่ลองทำในเจ็ดวัน')}</summary><div class="plan-list">${steps}</div></details>`;
 }
 
 function reportReadingMask(){
@@ -470,7 +500,7 @@ function reportChapters(r,reading){
 function lineReceiptContent(code){
  const label=t('客服编号','รหัสสำหรับติดต่อทีมงาน');
  return `<div class="line-receipt-code"><small>${label}</small><strong>${esc(code)}</strong></div>
-  <button type="button" class="text-button line-copy-button" data-action="copy-line-message">${t('复制编号','คัดลอกรหัส')}</button>
+  <button data-tarot-button="line_copy" type="button" class="text-button line-copy-button" data-action="copy-line-message">${t('复制编号','คัดลอกรหัส')}</button>
   <p id="line-copy-status" class="line-receipt-note" role="status" hidden></p>
   <div class="line-manual-copy" hidden><label for="request-message" class="sr-only">${label}</label><input id="request-message" readonly value="${esc(code)}"></div>`;
 }
@@ -486,27 +516,40 @@ function paidWithoutReading(state){
 
 function reportDelivery(r){
  if(fullReportTest)return '';
+ const lineMode=checkoutOptions? !checkoutOptions.enabled&&!checkoutOptions.reason : ['fatespread.top','www.fatespread.top'].includes(location.hostname);
+ if(lineMode&&!r.checkoutStarted){
+  return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
+   <h2 id="tarot-payment-title">${t('通过 LINE 领取完整报告','รับคำอ่านฉบับเต็มทาง LINE')}</h2>
+   <img class="line-receipt-qr" src="${LINE.qrPath}" loading="lazy" alt="${t('LINE 加好友二维码','คิวอาร์โค้ดสำหรับเพิ่มเพื่อนใน LINE')}">
+   <a data-tarot-button="line_open" class="primary full line-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('添加 LINE 好友领取报告','เพิ่มเพื่อน LINE เพื่อรับคำอ่าน')}</a>
+  </section>`;
+ }
  const state=paymentStates.get(r)||{};
+ const resolution=LINE.reportResolutionText(state.report_resolution,lang);
  const orderReference=state.order_reference?`<p class="line-receipt-note">${t('订单号','เลขที่คำสั่งซื้อ')} <strong>${esc(state.order_reference)}</strong></p>`:'';
  if(reportUnlocked(r))return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
   <h2 id="tarot-payment-title">${t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว')}</h2>
+  ${resolution?`<p role="status">${esc(resolution)}</p>`:''}
   <img class="line-receipt-qr" src="assets/line-friend-qr.jpg" width="900" height="900" loading="lazy" alt="${t('LINE 加好友二维码','คิวอาร์โค้ดสำหรับเพิ่มเพื่อนใน LINE')}">
-  <a class="primary full line-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('添加LINE好友客服解答疑惑','เพิ่มเพื่อนใน LINE')}</a>
+  <a data-tarot-button="line_open" class="primary full line-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('添加LINE好友客服解答疑惑','เพิ่มเพื่อนใน LINE')}</a>
   ${state.claim_code?lineReceiptContent(state.claim_code):''}
   ${orderReference}
  </section>`;
  if(paidWithoutReading(state.state)){
   const failed=state.state==='paid_report_failed', busy=paymentJobs.has(r);
+  const manual=['manual_review','refund_review'].includes(state.report_resolution);
   return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
    <h2 id="tarot-payment-title">${t('付款已确认','ยืนยันการชำระเงินแล้ว')}</h2>
-   <p class="line-receipt-note" role="status">${failed
+   <p class="line-receipt-note" role="status">${resolution?esc(resolution):failed
     ?t('完整报告暂时无法生成。可重试生成报告或联系 LINE 客服。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ ลองสร้างใหม่หรือติดต่อทีมงานทาง LINE')
     :t('完整报告正在生成，好了会在这一页自动解锁。','กำลังสร้างคำอ่านฉบับเต็ม เมื่อเสร็จแล้วจะปลดล็อกในหน้านี้')}</p>
-   <button type="button" class="text-button" data-action="${failed?'retry-paid-report':'check-payment'}" ${busy?'disabled':''}>${failed?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('刷新报告状态','อัปเดตสถานะคำอ่าน')}</button>
+   ${manual?'':`<button data-tarot-button="${failed?'payment_report_retry':'payment_status'}" type="button" class="text-button" data-action="${failed?'retry-paid-report':'check-payment'}" ${busy?'disabled':''}>${failed?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('刷新报告状态','อัปเดตสถานะคำอ่าน')}</button>`}
    ${orderReference}
-   <a class="text-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
+   <a data-tarot-button="line_support" class="text-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
   </section>`;
  }
+  const previewReady=reportOverview(r,lang)?.readyForPayment===true;
+  if(!previewReady&&!r.checkoutStarted)return '';
  const amount=state.amount||checkoutOptions?.amount;
  const busy=paymentJobs.has(r);
  const displayAmount=amount?new Intl.NumberFormat(lang==='th'?'th-TH':'zh-CN',{
@@ -541,24 +584,24 @@ function reportDelivery(r){
  const method=selectedPaymentMethod(r);
  const choices=Object.entries(paymentMethods).map(([code,{label,icon}])=>`
   <label class="tarot-payment-choice">
-   <input type="radio" name="tarot-payment-method" value="${code}" ${code===method?'checked':''}>
+   <input data-tarot-button="payment_method_${code==='FM_ANTOM_TRUEMONEY'?'truemoney':'linepay'}" type="radio" name="tarot-payment-method" value="${code}" ${code===method?'checked':''}>
    <span class="tarot-payment-brand"><img src="${icon}" width="28" height="28" alt=""><span>${label}</span></span>
   </label>`).join('');
- return `<div class="report-purchase-bar"><button type="button" class="primary full" data-action="open-payment-picker" aria-haspopup="dialog" aria-controls="tarot-payment-dialog">${needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ'):t(`支付${unlockAmount}泰铢 解锁完整报告`,`ชำระ ${unlockAmount} บาท ปลดล็อกคำอ่านฉบับเต็ม`)}</button></div>
+  return `<div class="report-purchase-bar"><button data-tarot-button="${previewReady?'payment_open':'payment_status_open'}" type="button" class="primary full" data-action="open-payment-picker" aria-haspopup="dialog" aria-controls="tarot-payment-dialog">${needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ'):!previewReady?t('查看付款状态','ตรวจสอบสถานะการชำระเงิน'):t(`支付${unlockAmount}泰铢 解锁完整报告`,`ชำระ ${unlockAmount} บาท ปลดล็อกคำอ่านฉบับเต็ม`)}</button></div>
  <dialog id="tarot-payment-dialog" class="tarot-payment-dialog" aria-labelledby="tarot-payment-title">
- <button type="button" class="tarot-payment-close" data-action="close-payment-picker" aria-label="${t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}">×</button>
+ <button data-tarot-button="payment_close" type="button" class="tarot-payment-close" data-action="close-payment-picker" aria-label="${t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}">×</button>
  <section class="line-receipt-panel">
   <h2 id="tarot-payment-title">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
    ${price?`<p class="tarot-payment-price">${esc(price)}</p>`:''}
    <fieldset class="tarot-payment-options" ${busy||lockedWallet||needsReview||creating?'disabled':''}>
     <legend>${t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>${choices}
    </fieldset>
-   ${needsReview||creating||state.wallet_state==='check_only'?'':`<button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${state.state==='retryable'?t('重试建单','ลองสร้างคำสั่งซื้ออีกครั้ง'):retryWallet?t('重新付款','ชำระเงินอีกครั้ง'):state.wallet_state==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}</button>`}
-   ${r.checkoutStarted&&state.state!=='none'?`<button type="button" class="text-button" data-action="check-payment" ${busy?'disabled':''}>${t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>`:''}
-   ${checkoutOptions===false?`<button type="button" class="text-button" data-action="retry-checkout-options">${t('重新加载','โหลดอีกครั้ง')}</button>`:''}
+   ${needsReview||creating||state.wallet_state==='check_only'?'':`<button data-tarot-button="${state.state==='retryable'?'payment_retry_order':retryWallet?'payment_retry':state.wallet_state==='resume'?'payment_resume':'payment_submit'}" type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled||!previewReady?'disabled':''}>${state.state==='retryable'?t('重试建单','ลองสร้างคำสั่งซื้ออีกครั้ง'):retryWallet?t('重新付款','ชำระเงินอีกครั้ง'):state.wallet_state==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}</button>`}
+   ${r.checkoutStarted&&state.state!=='none'?`<button data-tarot-button="payment_verify" type="button" class="text-button" data-action="check-payment" ${busy?'disabled':''}>${t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>`:''}
+   ${checkoutOptions===false?`<button data-tarot-button="payment_options_retry" type="button" class="text-button" data-action="retry-checkout-options">${t('重新加载','โหลดอีกครั้ง')}</button>`:''}
    <p class="line-receipt-note" role="status">${status}</p>
   ${orderReference}
-  <a class="text-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
+  <a data-tarot-button="line_support" class="text-button" href="${LINE.addFriendUrl}" data-action="open-line">${t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
  </section></dialog>`;
 }
 
@@ -619,7 +662,7 @@ function savePaymentReport(r){
 async function createPayment(r){
  const method=selectedPaymentMethod(r);
  const state=paymentStates.get(r);
- if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||!checkoutOptions?.enabled||
+ if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||!checkoutOptions?.enabled||!reportOverview(r,lang)?.readyForPayment||
     paidWithoutReading(state?.state)||['review','creating'].includes(state?.state)||state?.wallet_state==='check_only')return;
  const payload=savePaymentReport(r);
  if(!payload){
@@ -636,10 +679,13 @@ async function createPayment(r){
  let shouldCheck=false;
  let redirected=false;
  try{
+  const linkStarted=performance.now();
   const result=await requestPayment('',{...payload,method},130000);
+  if(result.redirect_url)analytics?.journey('wallet_link_ready',{duration_ms:Math.round(performance.now()-linkStarted),channel:method},r);
   applyPaymentResult(r,result);
   if(currentView==='report'&&activeReport===r){
    if(result.redirect_url){
+    analytics?.journey('wallet_navigation',{channel:method},r);
     rememberPaymentHandoff(r.id);
     location.assign(result.redirect_url);
     redirected=true;
@@ -672,8 +718,8 @@ function choosePaymentStatus(r){
  $('#tarot-payment-dialog')?.close();
  openModal(t('你已完成付款了吗？','คุณชำระเงินเรียบร้อยแล้วหรือยัง?'),
   `<p>${t('如果你已在钱包中完成付款，可以查询到账结果。','หากชำระเงินในแอปเรียบร้อยแล้ว คุณสามารถตรวจสอบสถานะได้')}</p>`,
-  `<button type="button" class="primary full" data-action="confirm-paid">${t('我已付款，查询结果','ชำระเงินแล้ว ตรวจสอบสถานะ')}</button>
-   <button type="button" class="text-button" data-action="close">${t('暂未付款','ยังไม่ได้ชำระเงิน')}</button>`);
+  `<button data-tarot-button="payment_confirm_paid" type="button" class="primary full" data-action="confirm-paid">${t('我已付款，查询结果','ชำระเงินแล้ว ตรวจสอบสถานะ')}</button>
+   <button data-tarot-button="payment_not_paid" type="button" class="text-button" data-action="close">${t('暂未付款','ยังไม่ได้ชำระเงิน')}</button>`);
 }
 
 async function restorePayment(r,returned=false){
@@ -757,10 +803,11 @@ async function copyLineMessage(){
 function markLineOpened(){const r=activeReport;if(!r)return;r.lineReceipt={...r.lineReceipt,openedAt:Date.now()};save();track('line_open_clicked')}
 function reportPage(r){const reading=readingOf(r),unlocked=reportUnlocked(r);return `<div class="report-shell report-v5-shell report-story-shell ${unlocked?'is-unlocked':''}">${flowNav(4)}<section class="report-cover"><small class="eyebrow">${unlocked?t('MIRA · 你的完整塔罗解读','MIRA · คำอ่านไพ่ฉบับเต็มของคุณ'):t('MIRA · 你的塔罗报告','MIRA · คำอ่านไพ่ของคุณ')}</small><h1>${esc(reportTitle(r))}</h1><p class="reading-meta">${esc(L(spreadOf(r).name))} · ${new Date(r.created).toLocaleDateString(lang==='th'?'th-TH-u-ca-gregory':'zh-CN')}</p><div class="report-mira-note"><span class="report-mira-portrait"><img src="assets/mira-home-cutout.webp" alt="${t('米拉','มิรา')}"></span><div><strong>${questionOf(r)?t('关于这件心事，米拉想对你说','เรื่องที่ค้างใจนี้ มิราอยากบอกคุณว่า'):t('米拉的三牌提示','ข้อคิดจากไพ่สามใบของมิรา')}</strong><p id="report-overview-text">${esc(reading.overallIntro)}</p><div id="report-overview-status" aria-live="polite">${reportOverviewFeedback(r,lang)}</div></div></div><div class="report-spread-stage">${spread(r,reading)}</div><p class="report-cover-caption">${t('你亲手选出的牌 · 正逆位已保留','ไพ่ที่คุณเลือกเอง · คงตำแหน่งตั้งตรงและกลับหัว')}</p></section>${reportChapters(r,reading)}<div id="report-delivery">${reportDelivery(r)}</div></div>`}
 
-function chatPage(r){const messages=Array.isArray(r.messages)?r.messages:[];return `<div class="chat-shell">${backButton('report')}<div class="chat-heading"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><span class="eyebrow">MIRA / ${t('塔罗陪伴','เพื่อนคุยผ่านไพ่ทาโรต์')}</span><h1>${t('想说的话，慢慢说。','ค่อย ๆ เล่าได้เลย')}</h1><small>${t('APP 承接体验 · 本地示例对话','ทดลองคุยต่อในแอป · บทสนทนาตัวอย่างในเครื่อง')}</small></div></div><button class="chat-context" data-action="back" data-value="report">${icon('book')}<span><small>${t('带着原牌阵，继续聊','คุยต่อจากไพ่ชุดเดิม')}</small><strong>${esc(reportTitle(r))}</strong></span>${icon('arrow')}</button><div class="chat-messages" role="log" aria-live="polite"><div class="message assistant"><p>${t('我是米拉。你这次抽到的是：','ฉันมิรา ไพ่ที่คุณเลือกครั้งนี้คือ ')}${r.cards.map(c=>esc(L(cardAt(c).name))+' · '+(c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง'))).join(' / ')}。<br>${t('关于这件心事，哪一点最让你在意？我们从那里慢慢聊。','เรื่องนี้ มีจุดไหนที่คุณใส่ใจที่สุด? เราค่อย ๆ เริ่มตรงนั้นกัน')}</p></div>${messages.map(m=>`<div class="message ${m.who==='user'?'user':'assistant'}"><p>${esc(m.text)}</p></div>`).join('')}</div><div class="chat-prompts">${[t('我该怎么开口？','ฉันควรเริ่มพูดอย่างไร?'),t('这张牌怎么理解？','ควรมองไพ่ใบนี้อย่างไร?'),t('下一步可以做什么？','ลองทำอะไรต่อได้บ้าง?')].map(p=>`<button data-action="prompt" data-value="${esc(p)}">${p}</button>`).join('')}</div><form id="chat-form" class="chat-composer"><label class="sr-only" for="chat-input">${t('给米拉的消息','ข้อความถึงมิรา')}</label><input id="chat-input" maxlength="400" autocomplete="off" placeholder="${t('说说你的感受…','เล่าความรู้สึกของคุณ…')}"><button type="submit" aria-label="${t('发送','ส่ง')}">${icon('send')}</button></form><div class="chat-voice-button"><button class="text-button" data-action="voice-input">${icon('mic')}${t('语音输入','พูดแทนพิมพ์')}</button><button class="text-button" data-action="listen">${icon('volume')}${t('听米拉的回复','ฟังคำตอบของมิรา')}</button></div><p class="fine-print">${t('语音由浏览器提供，需允许麦克风；不支持时可继续文字聊天。','เสียงใช้ความสามารถของเบราว์เซอร์และต้องอนุญาตไมโครโฟน หากไม่รองรับ สามารถพิมพ์คุยต่อได้')}</p></div>`}
+function chatPage(r){const messages=Array.isArray(r.messages)?r.messages:[];return `<div class="chat-shell">${backButton('report')}<div class="chat-heading"><img src="assets/mira-mystic-v20.webp?v=23.4" alt="${t('米拉','มิรา')}"><div><span class="eyebrow">MIRA / ${t('塔罗陪伴','เพื่อนคุยผ่านไพ่ทาโรต์')}</span><h1>${t('想说的话，慢慢说。','ค่อย ๆ เล่าได้เลย')}</h1><small>${t('APP 承接体验 · 本地示例对话','ทดลองคุยต่อในแอป · บทสนทนาตัวอย่างในเครื่อง')}</small></div></div><button data-tarot-button="chat_report" class="chat-context" data-action="back" data-value="report">${icon('book')}<span><small>${t('带着原牌阵，继续聊','คุยต่อจากไพ่ชุดเดิม')}</small><strong>${esc(reportTitle(r))}</strong></span>${icon('arrow')}</button><div class="chat-messages" role="log" aria-live="polite"><div class="message assistant"><p>${t('我是米拉。你这次抽到的是：','ฉันมิรา ไพ่ที่คุณเลือกครั้งนี้คือ ')}${r.cards.map(c=>esc(L(cardAt(c).name))+' · '+(c.reversed?t('逆位','กลับหัว'):t('正位','ตั้งตรง'))).join(' / ')}。<br>${t('关于这件心事，哪一点最让你在意？我们从那里慢慢聊。','เรื่องนี้ มีจุดไหนที่คุณใส่ใจที่สุด? เราค่อย ๆ เริ่มตรงนั้นกัน')}</p></div>${messages.map(m=>`<div class="message ${m.who==='user'?'user':'assistant'}"><p>${esc(m.text)}</p></div>`).join('')}</div><div class="chat-prompts">${[t('我该怎么开口？','ฉันควรเริ่มพูดอย่างไร?'),t('这张牌怎么理解？','ควรมองไพ่ใบนี้อย่างไร?'),t('下一步可以做什么？','ลองทำอะไรต่อได้บ้าง?')].map((p,i)=>`<button data-tarot-button="chat_prompt_${i+1}" data-action="prompt" data-value="${esc(p)}">${p}</button>`).join('')}</div><form id="chat-form" class="chat-composer"><label class="sr-only" for="chat-input">${t('给米拉的消息','ข้อความถึงมิรา')}</label><input id="chat-input" maxlength="400" autocomplete="off" placeholder="${t('说说你的感受…','เล่าความรู้สึกของคุณ…')}"><button data-tarot-button="chat_send" type="submit" aria-label="${t('发送','ส่ง')}">${icon('send')}</button></form><div class="chat-voice-button"><button data-tarot-button="chat_voice" class="text-button" data-action="voice-input">${icon('mic')}${t('语音输入','พูดแทนพิมพ์')}</button><button data-tarot-button="chat_listen" class="text-button" data-action="listen">${icon('volume')}${t('听米拉的回复','ฟังคำตอบของมิรา')}</button></div><p class="fine-print">${t('语音由浏览器提供，需允许麦克风；不支持时可继续文字聊天。','เสียงใช้ความสามารถของเบราว์เซอร์และต้องอนุญาตไมโครโฟน หากไม่รองรับ สามารถพิมพ์คุยต่อได้')}</p></div>`}
 function render(){stopQuestionViewportFollow?.();const previousView=currentView, previousReport=activeReport;motionEpoch++;window.TarotMotion?.cancel();motionBusy=false;const [view,rawId]=location.hash.slice(1).split('/');let id='';try{id=decodeURIComponent(rawId||'')}catch{}currentView=['question','spread','draw','reflection','report','chat','guide'].includes(view)?view:'home';activeReport=reports.find(r=>r.id===id)||null;if(['spread','draw','reflection'].includes(currentView)&&!draft){currentView='home'}if(currentView==='spread'&&(!draft.question||draft.entryMode==='cards-first')){currentView='draw'}if(currentView==='reflection'&&(draft.entryMode!=='cards-first'||draft.selected.length!==countOf(draft))){currentView='draw'}if(['report','chat'].includes(currentView)&&!activeReport){currentView='home';toast(t('未找到这份本机报告，可以从右上角查看已保存的报告。','ไม่พบคำอ่านนี้ในเครื่อง ลองดูคำอ่านที่บันทึกไว้จากมุมขวาบน'))}document.body.dataset.view=currentView;header();
  if (['report', 'chat'].includes(currentView) && !reportAssetsReady) {
    showReportLoading(motionEpoch);
+   analytics?.scope(activeReport.analyticsId,activeReport.id);
    analytics?.page('report_loading',activeReport.id);
    return;
  }
@@ -773,11 +820,14 @@ function render(){stopQuestionViewportFollow?.();const previousView=currentView,
    return;
  }
  $('#app').innerHTML=currentView==='home'?home():currentView==='question'?questionPage():currentView==='guide'?tarotGuidePage():currentView==='spread'?spreadAnalysisPage():currentView==='draw'?drawPage():currentView==='reflection'?reflectionPage():currentView==='report'?reportPage(activeReport):chatPage(activeReport);
- analytics?.page(['question','guide'].includes(currentView)?'home':currentView, ['report','chat'].includes(currentView)?activeReport.id:undefined);
+ analytics?.scope(activeReport?.analyticsId??(['spread','draw','reflection'].includes(currentView)?draft?.analyticsId:undefined),activeReport?.id);
+ analytics?.page(['question','guide'].includes(currentView)?'home':currentView,activeReport?.id??draft?.analyticsId);
  if(currentView==='spread')void loadQuestionAnalysis(draft);
  if(currentView==='report'){
+  recordReportPaint(activeReport);
   if(!fullReportTest&&activeReport.checkoutStarted&&!paymentStates.has(activeReport)){
    const report=activeReport, returned=report.id===cashierReturnId||report.id===paymentHandoffId;
+   if(returned)analytics?.journey('wallet_returned',{},report);
    if(report.id===cashierReturnId)cashierReturnId=null;
    if(report.id===paymentHandoffId)rememberPaymentHandoff();
    void restorePayment(report,returned);
@@ -835,7 +885,9 @@ function beginDrawFirst() {
   clearClarification();
   questionDraft = '';
   selectedTopic = 'general';
-  draft = { entryMode: 'cards-first', topic: selectedTopic, question: '', spreadId: 'universal', deck: Core.shuffle(), selected: [] };
+  const analyticsId = fullReportTest ? undefined : analytics?.begin('draw_first');
+  draft = { entryMode: 'cards-first', topic: selectedTopic, question: '', spreadId: 'universal', deck: Core.shuffle(), selected: [], analyticsId };
+  if (analyticsId) analytics.journey('draw_start');
   drawNeedsShuffle = true;
   save();
   track('draw_first_started');
@@ -852,8 +904,8 @@ function startDrawFirst() {
   openModal(
     t('要重新抽牌吗？', 'ต้องการเลือกไพ่ใหม่ไหม?'),
     `<p>${t(`上次选的 ${count} 张牌还在。重新抽牌会替换上次的草稿。`, `ไพ่ ${count} ใบที่เลือกไว้ครั้งก่อนยังอยู่ หากเลือกใหม่จะใช้แทนฉบับร่างเดิม`)}</p>`,
-    `<button class="primary full" data-action="draw-first-new">${t('重新抽牌', 'เลือกไพ่ใหม่')}</button>
-     <button class="text-button" data-action="draw-first-resume">${t('继续上次', 'ทำต่อจากครั้งก่อน')}</button>`
+    `<button data-tarot-button="draw_restart" class="primary full" data-action="draw-first-new">${t('重新抽牌', 'เลือกไพ่ใหม่')}</button>
+     <button data-tarot-button="draw_resume" class="text-button" data-action="draw-first-resume">${t('继续上次', 'ทำต่อจากครั้งก่อน')}</button>`
   );
 }
 
@@ -924,8 +976,8 @@ function drawDraftReady(reading) {
   $('#app').innerHTML=`<section class="flow-shell">
     ${backButton(spreadOf(reading).questionFirst&&reading.entryMode!=='cards-first'?'spread':'home')}
     <p role="${failed||conflict?'alert':'status'}">${message}</p>
-    ${failed?`<button class="primary" type="button" data-action="retry-draw-draft">${t('重试','ลองใหม่')}</button>`:''}
-    ${conflict?`<button class="primary" type="button" data-action="start">${t('重新开始','เริ่มใหม่')}</button>`:''}
+    ${failed?`<button data-tarot-button="draw_draft_retry" class="primary" type="button" data-action="retry-draw-draft">${t('重试','ลองใหม่')}</button>`:''}
+    ${conflict?`<button data-tarot-button="start_new" class="primary" type="button" data-action="start">${t('重新开始','เริ่มใหม่')}</button>`:''}
   </section>`;
   return false;
 }
@@ -952,8 +1004,8 @@ function reflectionPage() {
       <div class="field-meta"><span id="question-error" class="inline-error" role="status"></span><span id="character-count">${draft.question.length}/180</span></div>
       <div id="clarification-root">${clarificationMarkup()}</div>
       <div class="reflection-actions">
-        <button type="submit" class="primary full">${t('带问题解读','อ่านไพ่ตามคำถาม')}</button>
-        <button type="button" class="secondary full" data-action="skip-reflection">${t('直接看通用解读','อ่านแบบทั่วไป')}</button>
+        <button data-tarot-button="reflection_submit" type="submit" class="primary full">${t('带问题解读','อ่านไพ่ตามคำถาม')}</button>
+        <button data-tarot-button="reflection_skip" type="button" class="secondary full" data-action="skip-reflection">${t('直接看通用解读','อ่านแบบทั่วไป')}</button>
       </div>
       <p class="payment-note">${payNote()}</p>
     </form>
@@ -963,6 +1015,10 @@ function reflectionPage() {
 async function finishDrawFirst(question, originalQuestion=question) {
   const reading = draft;
   if (reflectionRequest === reading || reading?.entryMode !== 'cards-first' || reading.selected.length !== 3) return;
+  if (reading.analyticsId) {
+    analytics?.scope(reading.analyticsId);
+    analytics?.question(originalQuestion, reading.topic);
+  }
   const pickedCards = reading.selected.map(slot=>reading.deck[slot]);
   const cards = Core.payloadCards({cards:pickedCards,spreadId:'universal'});
   const drawSignature = JSON.stringify(cards);
@@ -1021,6 +1077,7 @@ function finishReport() {
   const cards=draft.selected.map((slot,index)=>focus?{...draft.deck[slot],focus:focus[index]}:draft.deck[slot]);
   const report=Core.makeReport(draft.topic,question,cards,draft.spreadId);
   report.entryMode=draft.entryMode||'question-first';
+  report.analyticsId=draft.analyticsId;
   const record=draft.drawDraftRecord;
   if(record?.question_plan){
     report.id=record.report_id;
@@ -1030,6 +1087,7 @@ function finishReport() {
   }
   const background=question&&normalizeSpreadBackground(draft.background);
   if(background)report.background=background;
+  if(report.analyticsId)analytics?.scope(report.analyticsId,report.id);
   report.checkoutReceipt={key:LINE.newRequestKey()};
   freshReportId=report.id;
   reports.unshift(report);
@@ -1054,8 +1112,10 @@ function prepareDraw(text, originalQuestion=text) {
     track('draw_resumed');
     return go(spreadOf(draft).questionFirst?'spread':'draw');
   }
+  const analyticsId=fullReportTest?undefined:analytics?.begin('question_first');
+  if(analyticsId)analytics.question(originalQuestion,selectedTopic);
   draft={entryMode:'question-first',topic:selectedTopic,question:text,originalQuestion,spreadId:'universal',
-    spreadChosen:false,deck:Core.shuffle(),selected:[]};
+    spreadChosen:false,deck:Core.shuffle(),selected:[],analyticsId};
   save();
   track('question_confirmed');
   go('spread');
@@ -1144,7 +1204,7 @@ function spreadSheet(id, title, content) {
   return `<dialog class="spread-sheet" id="${id}" aria-labelledby="${id}-title">
     <header class="spread-sheet-heading">
       <h2 id="${id}-title">${title}</h2>
-      <form method="dialog"><button class="icon-button" aria-label="${t('关闭','ปิด')}" autofocus>${icon('close')}</button></form>
+      <form method="dialog"><button data-tarot-button="${id}-close" class="icon-button" aria-label="${t('关闭','ปิด')}" autofocus>${icon('close')}</button></form>
     </header>
     ${content}
   </dialog>`;
@@ -1161,7 +1221,7 @@ function spreadAnalysisPage() {
   const originalQuestion = esc(draft.originalQuestion || draft.question);
   const hasBackground = Boolean(normalizeSpreadBackground(draft.background));
   const choices = Core.questionSpreads.map(spread => `
-    <button type="button" class="${spread.id===info.id?'selected':''}" data-action="spread-choice"
+    <button data-tarot-button="spread_select_${spread.id}" type="button" class="${spread.id===info.id?'selected':''}" data-action="spread-choice"
       data-value="${spread.id}" aria-pressed="${spread.id===info.id}">
       <span><strong>${esc(L(spread.name))}</strong><small>${esc(L(spread.description))}</small></span>
       <span class="spread-mini-cards" data-spread-layout="${spread.layout}" aria-label="${spread.count} ${t('张牌','ใบ')}">${'<i aria-hidden="true">✦</i>'.repeat(spread.count)}</span>
@@ -1175,7 +1235,7 @@ function spreadAnalysisPage() {
         <h1 id="spread-analysis-title">${t('问题分析','ทำความเข้าใจคำถาม')}</h1>
         <p class="spread-analysis-reason">${esc(plan?Core.localizeSpreadReferences(L(plan.analysis),lang)
           :t('按这个牌阵来看你的问题。','มาดูคำถามของคุณด้วยผังไพ่นี้'))}</p>
-        <button class="spread-analysis-choice" type="button" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker"
+        <button data-tarot-button="spread_open_picker" class="spread-analysis-choice" type="button" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker"
           aria-labelledby="spread-choice-label spread-choice-value">
           <span class="spread-analysis-label" id="spread-choice-label">${t('当前牌阵','ผังไพ่ที่เลือก')}</span>
           <span class="spread-analysis-change" id="spread-choice-value">
@@ -1192,24 +1252,24 @@ function spreadAnalysisPage() {
       </section>
       </div>`:failed?`<div class="spread-analysis-error">
         <p>${t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')}</p>
-        <button type="button" class="text-button spread-analysis-retry" data-action="retry-question-plan">${t('重试','ลองใหม่')}</button>
-        <button type="button" class="text-button spread-analysis-retry" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker">${t('选择牌阵','เลือกผังไพ่')}</button>
+        <button data-tarot-button="spread_retry" type="button" class="text-button spread-analysis-retry" data-action="retry-question-plan">${t('重试','ลองใหม่')}</button>
+        <button data-tarot-button="spread_error_picker" type="button" class="text-button spread-analysis-retry" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker">${t('选择牌阵','เลือกผังไพ่')}</button>
       </div>`:`<p class="spread-analysis-status" role="status">${writingDots}${t('正在分析问题…','กำลังวิเคราะห์คำถาม…')}</p>`}
       </div>
     </div>
     ${ready?`<footer class="spread-analysis-actions">
       <p class="spread-background-hint" id="spread-background-hint" ${hasBackground?'hidden':''}>${t('有哪段经过想让米拉一起考虑？','มีรายละเอียดอะไรที่อยากให้มิราช่วยพิจารณาไหม?')}</p>
-      <button class="text-button spread-background-button" type="button" data-action="spread-background" aria-haspopup="dialog" aria-controls="spread-background"${hasBackground?'':' aria-describedby="spread-background-hint"'}>
+      <button data-tarot-button="spread_open_background" class="text-button spread-background-button" type="button" data-action="spread-background" aria-haspopup="dialog" aria-controls="spread-background"${hasBackground?'':' aria-describedby="spread-background-hint"'}>
         ${icon('chat')}${t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')}
         <small ${hasBackground?'':'hidden'}>${t('已填写','เพิ่มแล้ว')}</small>
       </button>
-      <button class="primary full" type="button" data-action="begin-draw">${t('开始抽牌','เริ่มเลือกไพ่')}</button>
+      <button data-tarot-button="spread_begin_draw" class="primary full" type="button" data-action="begin-draw">${t('开始抽牌','เริ่มเลือกไพ่')}</button>
     </footer>`:''}
     ${spreadSheet('spread-picker',t('选择牌阵','เลือกผังไพ่'),`<div class="spread-picker-list">${choices}</div>`)}
     ${spreadSheet('spread-background',t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)'),`<form id="spread-background-form">
       <label class="field-label" for="spread-background-text">${t('有什么和问题有关的细节，可以补在这里。','เล่ารายละเอียดที่เกี่ยวข้องกับคำถามได้ที่นี่')}</label>
       <textarea id="spread-background-text" rows="3" maxlength="${SPREAD_BACKGROUND_LIMIT}" placeholder="${t('例如，这件事是什么时候开始的？','เช่น เรื่องนี้เริ่มขึ้นเมื่อไหร่?')}"></textarea>
-      <button class="primary full" type="submit">${t('保存背景','บันทึกบริบท')}</button>
+      <button data-tarot-button="spread_save_background" class="primary full" type="submit">${t('保存背景','บันทึกบริบท')}</button>
     </form>`)}
   </div>`;
 }
@@ -1220,12 +1280,18 @@ function beginDraw(){
   if(!draft)return go('home');
   if(!savedQuestionPlan(draft)&&!draft.selected.length)return;
   track('spread_confirmed');
+  if(draft.analyticsId)analytics?.journey('draw_start');
   go('draw');
 }
-function reveal(){if(!draft||draft.selected.length!==countOf(draft))return;if(draft.entryMode==='cards-first'){questionDraft=draft.question;return go('reflection')}analytics?.trackReveal?.();finishReport()}
-function openModal(title,body,footer='',analyticsPage=null){modalFocus=document.activeElement;$('#modal-root').innerHTML=`<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button class="modal-close icon-button" data-action="close" aria-label="${t('关闭','ปิด')}">${icon('close')}</button><h2 id="modal-title">${title}</h2><div class="modal-body">${body}</div>${footer?`<div class="modal-footer">${footer}</div>`:''}</section></div>`;document.body.classList.add('modal-open');analytics?.overlay(analyticsPage);$('.modal-close').focus()}
+function reveal(){
+  if(!draft||draft.selected.length!==countOf(draft))return;
+  if(draft.analyticsId)analytics?.journey('draw_complete',{cards:draft.selected.map(slot=>({id:draft.deck[slot].id,reversed:draft.deck[slot].reversed}))});
+  if(draft.entryMode==='cards-first'){questionDraft=draft.question;return go('reflection')}
+  analytics?.trackReveal?.();finishReport();
+}
+function openModal(title,body,footer='',analyticsPage=null){modalFocus=document.activeElement;$('#modal-root').innerHTML=`<div class="modal-backdrop"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title"><button data-tarot-button="${analyticsPage==='archive'?'archive_close':'modal_close'}" class="modal-close icon-button" data-action="close" aria-label="${t('关闭','ปิด')}">${icon('close')}</button><h2 id="modal-title">${title}</h2><div class="modal-body">${body}</div>${footer?`<div class="modal-footer">${footer}</div>`:''}</section></div>`;document.body.classList.add('modal-open');analytics?.overlay(analyticsPage);$('.modal-close').focus()}
 function closeModal(){if(!$('#modal-root').innerHTML)return;$('#modal-root').innerHTML='';document.body.classList.remove('modal-open');analytics?.overlay(null);if(modalFocus?.isConnected)modalFocus.focus()}
-function archive(){openModal(t('我的塔罗报告','คำอ่านไพ่ของฉัน'),`<p class="muted">${t('显示此浏览器最近的 12 份报告及付款记录。','แสดงคำอ่านล่าสุด 12 รายการและรายการที่เริ่มชำระเงินในเบราว์เซอร์นี้')}</p><div class="archive-list">${reports.length?reports.map(r=>`<button data-action="open-report" data-value="${r.id}"><small>${new Date(r.created).toLocaleDateString(lang==='th'?'th-TH-u-ca-gregory':'zh-CN')} · ${reportUnlocked(r)?t('完整报告','คำอ่านฉบับเต็ม'):r.checkoutStarted?t('有付款记录','มีรายการชำระเงิน'):t('基础报告','คำอ่านเบื้องต้น')}</small><strong>${esc(reportTitle(r))}</strong><span>${esc(r.id)}</span>${icon('arrow')}</button>`).join(''):`<div class="empty-state"><span>☾</span><p>${t('这里还没有报告。写下一个问题，开启一次塔罗解读。','ยังไม่มีคำอ่าน เขียนคำถามหนึ่งข้อ แล้วเริ่มอ่านไพ่ของคุณ')}</p></div>`}</div>`,!reports.length?`<button class="primary full" data-action="start">${t('开始免费抽牌','เริ่มเลือกไพ่ฟรี')}</button>`:'','archive')}
+function archive(){openModal(t('我的塔罗报告','คำอ่านไพ่ของฉัน'),`<p class="muted">${t('显示此浏览器最近的 12 份报告及付款记录。','แสดงคำอ่านล่าสุด 12 รายการและรายการที่เริ่มชำระเงินในเบราว์เซอร์นี้')}</p><div class="archive-list">${reports.length?reports.map(r=>`<button data-tarot-button="archive_report_open" data-action="open-report" data-value="${r.id}"><small>${new Date(r.created).toLocaleDateString(lang==='th'?'th-TH-u-ca-gregory':'zh-CN')} · ${reportUnlocked(r)?t('完整报告','คำอ่านฉบับเต็ม'):r.checkoutStarted?t('有付款记录','มีรายการชำระเงิน'):t('基础报告','คำอ่านเบื้องต้น')}</small><strong>${esc(reportTitle(r))}</strong><span>${esc(r.id)}</span>${icon('arrow')}</button>`).join(''):`<div class="empty-state"><span>☾</span><p>${t('这里还没有报告。写下一个问题，开启一次塔罗解读。','ยังไม่มีคำอ่าน เขียนคำถามหนึ่งข้อ แล้วเริ่มอ่านไพ่ของคุณ')}</p></div>`}</div>`,!reports.length?`<button data-tarot-button="start_new" class="primary full" data-action="start">${t('开始免费抽牌','เริ่มเลือกไพ่ฟรี')}</button>`:'','archive')}
 function reply(text,r){const d=deepContent(r),count=(r.messages||[]).filter(m=>m.who==='user').length;let answer;if(/再|详细|具体|然后|接着|ยังไง|เพิ่ม|ต่ออีก/.test(text)&&count>1)answer=t('接着刚才的沟通，我们先缩小一点：你最希望对方听见哪一个需要？把「你总是……」换成「这件事让我感到……，我希望……」。如果对方此刻不愿意听，也可以先暂停，约一个双方都愿意的时间。','จากที่คุยกัน ลองเริ่มจากความต้องการข้อเดียวที่อยากให้อีกฝ่ายได้ยิน เปลี่ยนจาก “คุณทำแบบนี้เสมอ” เป็น “เรื่องนี้ทำให้ฉันรู้สึก… และฉันอยาก…” ถ้าอีกฝ่ายยังไม่พร้อมฟัง พักก่อนแล้วตกลงเวลาใหม่ได้');else if(/牌|ไพ่/.test(text))answer=t('我们先从「','เริ่มจากตำแหน่ง “')+readingOf(r).cardReadings[r.cards.length-1].position+t('」的牌「','” ไพ่ “')+L(cardAt(lastCard(r)).name)+t('」看起：','”: ')+readingOf(r).cardReadings[r.cards.length-1].meaning+' '+t('哪一句最接近你现在的感受？','ประโยคไหนใกล้กับความรู้สึกของคุณตอนนี้?');else if(/开口|沟通|说|พูด|คุย/.test(text))answer=d.speech;else if(/行动|做什么|下一步|ทำอะไร|ต่อไป/.test(text))answer=d.plan[0].text+' '+t('这件事对你来说，什么时候做最合适？','สำหรับคุณ เวลาไหนเหมาะที่จะลองทำ?');else answer=[t('先分清已经发生的事，和你担心会发生的事。你最希望被对方理解的一点是什么？','ลองแยกสิ่งที่เกิดขึ้นจริงออกจากสิ่งที่กลัวว่าจะเกิด มีเรื่องไหนที่คุณอยากให้อีกฝ่ายเข้าใจที่สุด?'),t('你可以把刚才的感受写成一句话：「当……发生时，我感到……，我希望……。」不用一次说完所有委屈，先表达一个具体需要。','ลองเขียนว่า “เมื่อ…เกิดขึ้น ฉันรู้สึก… และฉันอยาก…” ไม่ต้องเล่าความเสียใจทั้งหมดในครั้งเดียว เริ่มจากความต้องการหนึ่งเรื่อง'),t('也留一点空间照顾自己。选一个你能决定的小行动，过几天看看真实变化，再决定要不要继续。你愿意先试哪一步？','อย่าลืมเผื่อพื้นที่ดูแลตัวเอง เลือกก้าวเล็ก ๆ ที่คุณตัดสินใจได้ แล้วกลับมาดูสิ่งที่เปลี่ยนไป คุณอยากเริ่มจากอะไร?')][(count-1)%3];return answer}
 function send(text){text=String(text||'').trim().slice(0,400);if(!text||!activeReport)return;activeReport.messages||=[];activeReport.messages.push({who:'user',text});activeReport.messages.push({who:'assistant',text:reply(text,activeReport)});activeReport.messages=activeReport.messages.slice(-40);save();track('companion_message');render();$('#chat-input').focus()}
 function listen(){if(!('speechSynthesis'in window)){toast(t('当前浏览器不支持朗读，请使用文字。','เบราว์เซอร์นี้ไม่รองรับการอ่านเสียง โปรดใช้ข้อความ'));return}speechSynthesis.cancel();const last=activeReport.messages?.filter(m=>m.who==='assistant').at(-1)?.text||t('我是米拉。关于这件心事，你最想从哪里开始聊？','ฉันมิรา เรื่องนี้คุณอยากเริ่มคุยจากตรงไหน?');const u=new SpeechSynthesisUtterance(last);u.lang=lang==='th'?'th-TH':'zh-CN';u.rate=.92;u.onerror=()=>toast(t('暂时无法朗读，可以继续文字聊天。','ยังอ่านเสียงไม่ได้ คุยผ่านข้อความต่อได้'));speechSynthesis.speak(u)}
@@ -1302,11 +1368,11 @@ if(a==='tarot-guide'){go('guide');return}if(a==='suggestion-refresh'){suggestion
 if(a==='consult-scenario'){focusConsultation(v);track('consultation_example_selected');return}if(a==='consult-focus'){focusConsultation();track('consultation_cta');return}
 if(a==='motion-toggle'){motionEnabled=!motionEnabled;window.TarotMotion?.setEnabled(motionEnabled);document.body.classList.toggle('motion-paused',!motionEnabled);b.setAttribute('aria-pressed',String(motionEnabled));b.textContent=motionEnabled?t('暂停动效','หยุดภาพเคลื่อนไหว'):t('开启动效','เปิดภาพเคลื่อนไหว');return}
 if(a==='language'){if(['home','question','reflection'].includes(currentView))questionDraft=$('#question-text').value;lang=lang==='zh'?'th':'zh';save();const u=new URL(location.href);u.searchParams.set('lang',lang);history.replaceState(null,'',u);closeModal();render()}
-else if(a==='start')start();else if(a==='begin-draw')beginDraw();else if(a==='clarify-choice')chooseClarification(Number(v));else if(a==='spread-choice'&&draft&&draft.entryMode!=='cards-first'&&Object.hasOwn(Core.spreads,v)&&v!==draft.spreadId){if(draft.selected.length)openModal(t('更换牌阵？','เปลี่ยนผังไพ่ไหม?'),`<p>${t('更换后，已选的牌会放回牌堆，需要重新选','เมื่อเปลี่ยน ไพ่ที่เลือกจะกลับเข้ากอง แล้วต้องเลือกใหม่ ')}${Core.spreads[v].count}${t('张。',' ใบ')}</p>`,`<button class="primary full" data-action="spread-confirm" data-value="${v}">${t('更换并重新选牌','เปลี่ยนและเลือกไพ่ใหม่')}</button><button class="text-button" data-action="close">${t('保留当前牌阵','ใช้ผังเดิม')}</button>`);else switchSpread(v)}else if(a==='spread-confirm')switchSpread(v); else if(a==='topic'){if(currentView==='question'){questionDraft=$('#question-text').value;selectedTopic=v;render()}else start(v)}
+else if(a==='start')start();else if(a==='begin-draw')beginDraw();else if(a==='clarify-choice')chooseClarification(Number(v));else if(a==='spread-choice'&&draft&&draft.entryMode!=='cards-first'&&Object.hasOwn(Core.spreads,v)&&v!==draft.spreadId){if(draft.selected.length)openModal(t('更换牌阵？','เปลี่ยนผังไพ่ไหม?'),`<p>${t('更换后，已选的牌会放回牌堆，需要重新选','เมื่อเปลี่ยน ไพ่ที่เลือกจะกลับเข้ากอง แล้วต้องเลือกใหม่ ')}${Core.spreads[v].count}${t('张。',' ใบ')}</p>`,`<button data-tarot-button="draw_spread_confirm" class="primary full" data-action="spread-confirm" data-value="${v}">${t('更换并重新选牌','เปลี่ยนและเลือกไพ่ใหม่')}</button><button data-tarot-button="draw_spread_cancel" class="text-button" data-action="close">${t('保留当前牌阵','ใช้ผังเดิม')}</button>`);else switchSpread(v)}else if(a==='spread-confirm')switchSpread(v); else if(a==='topic'){if(currentView==='question'){questionDraft=$('#question-text').value;selectedTopic=v;render()}else start(v)}
 else if(a==='back')go(v==='report'?'report':v,v==='report'?activeReport?.id:undefined);
 else if(a==='pick'&&draft)pickCard(Number(v),b)
 else if(a==='unselect'&&draft){draft.selected.splice(Number(v),1);save();render()}
-else if(a==='shuffle'){if(draft.selected.length)openModal(t('重新洗牌？','สับไพ่ใหม่ไหม?'),`<p>${t('已选的牌会放回牌堆，需要重新选','ไพ่ที่เลือกจะกลับเข้ากอง แล้วเลือกใหม่ ')+countOf(draft)+t('张。',' ใบ')}</p>`,`<button class="primary full" data-action="shuffle-confirm">${t('放回并重新洗牌','คืนไพ่และสับใหม่')}</button><button class="text-button" data-action="close">${t('保留已选的牌','เก็บไพ่ที่เลือกไว้')}</button>`);else{draft.deck=Core.shuffle();drawNeedsShuffle=true;save();render()}}
+else if(a==='shuffle'){if(draft.selected.length)openModal(t('重新洗牌？','สับไพ่ใหม่ไหม?'),`<p>${t('已选的牌会放回牌堆，需要重新选','ไพ่ที่เลือกจะกลับเข้ากอง แล้วเลือกใหม่ ')+countOf(draft)+t('张。',' ใบ')}</p>`,`<button data-tarot-button="draw_shuffle_confirm" class="primary full" data-action="shuffle-confirm">${t('放回并重新洗牌','คืนไพ่และสับใหม่')}</button><button data-tarot-button="draw_shuffle_cancel" class="text-button" data-action="close">${t('保留已选的牌','เก็บไพ่ที่เลือกไว้')}</button>`);else{draft.deck=Core.shuffle();drawNeedsShuffle=true;save();render()}}
 else if(a==='shuffle-confirm'){draft.deck=Core.shuffle();draft.selected=[];drawNeedsShuffle=true;save();closeModal();render()}
 else if(a==='reveal')reveal();else if(a==='copy-line-message'&&activeReport)copyLineMessage();else if(a==='open-line'&&activeReport)markLineOpened();
 else if(a==='open-payment-picker')openPaymentPicker();
@@ -1329,8 +1395,8 @@ else if(a==='retry-report-overview'&&currentView==='report')void improveReportOv
 else if(a==='close')closeModal();
 else if(a==='chat'||a==='chat-voice'){track('app_handoff');go('chat',activeReport.id);if(a==='chat-voice')setTimeout(()=>toast(t('进入后点「语音输入」，即可开始说话。','กด “พูดแทนพิมพ์” เพื่อเริ่มพูด')),80)}
 else if(a==='prompt')send(v);else if(a==='listen')listen();else if(a==='voice-input')voiceInput();
-else if(a==='privacy')openModal(t('数据与使用说明','ข้อมูลและข้อควรรู้'),`<p>${t('此浏览器保存最近的报告和付款记录。创建订单时，服务器会保存问题、牌阵、正逆位与报告语言。','เบราว์เซอร์นี้เก็บคำอ่านล่าสุดและรายการชำระเงิน เมื่อสร้างคำสั่งซื้อ เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ด้านไพ่ และภาษาของคำอ่าน')}</p><p>${t('完整报告将在到账后解锁，请用原浏览器打开。需要帮助时，可联系 LINE 客服。','คำอ่านฉบับเต็มจะปลดล็อกเมื่อยืนยันยอดแล้ว โปรดเปิดในเบราว์เซอร์เดิม หากต้องการความช่วยเหลือ ติดต่อทีมงานทาง LINE')}</p><p>${t('塔罗会上传匿名的页面访问、设备类型、操作与前台停留时间，用来改善体验。统计不包含问题、牌阵或聊天正文。','ระบบส่งข้อมูลการเปิดหน้า ประเภทอุปกรณ์ การกด และเวลาที่หน้าเว็บแสดงแบบไม่ระบุตัวตนเพื่อปรับปรุงการใช้งาน โดยไม่ส่งคำถาม ผังไพ่ หรือข้อความแชตไปยังระบบสถิติ')}</p>`,`<button class="secondary full" data-action="clear-data">${t('清除此设备的体验记录','ลบข้อมูลการใช้งานในอุปกรณ์นี้')}</button>`);
-else if(a==='clear-data')openModal(t('清除本机记录？','ลบข้อมูลในเครื่องไหม?'),`<p>${t('此浏览器保存的报告、聊天和计划将被清除，也会失去网页打开已购报告的凭据。请先保留客服编号。','คำอ่าน แชต และแผนในเบราว์เซอร์นี้จะถูกลบ รวมถึงสิทธิ์เปิดคำอ่านที่ซื้อไว้ โปรดเก็บรหัสสำหรับติดต่อทีมงานก่อน')}</p>`,`<button class="secondary full" data-action="clear-confirm">${t('确认清除','ยืนยันการลบ')}</button><button class="text-button" data-action="close">${t('取消','ยกเลิก')}</button>`);
+else if(a==='privacy')openModal(t('数据与使用说明','ข้อมูลและข้อควรรู้'),`<p>${t('此浏览器保存最近的报告和付款记录。创建订单时，服务器会保存问题、牌阵、正逆位与报告语言。','เบราว์เซอร์นี้เก็บคำอ่านล่าสุดและรายการชำระเงิน เมื่อสร้างคำสั่งซื้อ เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ด้านไพ่ และภาษาของคำอ่าน')}</p><p>${t('完整报告将在到账后解锁，请用原浏览器打开。需要帮助时，可联系 LINE 客服。','คำอ่านฉบับเต็มจะปลดล็อกเมื่อยืนยันยอดแล้ว โปรดเปิดในเบราว์เซอร์เดิม หากต้องการความช่วยเหลือ ติดต่อทีมงานทาง LINE')}</p><p>${t('塔罗会上传匿名的页面访问、设备类型、操作与前台停留时间，用来改善体验。统计不包含问题、牌阵或聊天正文。','ระบบส่งข้อมูลการเปิดหน้า ประเภทอุปกรณ์ การกด และเวลาที่หน้าเว็บแสดงแบบไม่ระบุตัวตนเพื่อปรับปรุงการใช้งาน โดยไม่ส่งคำถาม ผังไพ่ หรือข้อความแชตไปยังระบบสถิติ')}</p>`,`<button data-tarot-button="privacy_clear" class="secondary full" data-action="clear-data">${t('清除此设备的体验记录','ลบข้อมูลการใช้งานในอุปกรณ์นี้')}</button>`);
+else if(a==='clear-data')openModal(t('清除本机记录？','ลบข้อมูลในเครื่องไหม?'),`<p>${t('此浏览器保存的报告、聊天和计划将被清除，也会失去网页打开已购报告的凭据。请先保留客服编号。','คำอ่าน แชต และแผนในเบราว์เซอร์นี้จะถูกลบ รวมถึงสิทธิ์เปิดคำอ่านที่ซื้อไว้ โปรดเก็บรหัสสำหรับติดต่อทีมงานก่อน')}</p>`,`<button data-tarot-button="privacy_clear_confirm" class="secondary full" data-action="clear-confirm">${t('确认清除','ยืนยันการลบ')}</button><button data-tarot-button="privacy_clear_cancel" class="text-button" data-action="close">${t('取消','ยกเลิก')}</button>`);
 else if(a==='clear-confirm'){reports=[];draft=null;questionDraft='';rememberPaymentHandoff();try{localStorage.removeItem(KEY);localStorage.removeItem('fate-mira-events-v1')}catch{}go('home');toast(t('已清除本机体验记录。','ลบข้อมูลเดโมแล้ว'))}
 });
 document.addEventListener('keydown',e=>{if(!$('.modal'))return;if(e.key==='Escape')closeModal();if(e.key==='Tab'){const focusable=[...$('.modal').querySelectorAll('button,input,a[href],textarea')].filter(x=>!x.disabled&&x.getClientRects().length&&!x.closest('[hidden]'));const first=focusable[0],last=focusable.at(-1);if(!first)return;if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}});

@@ -1,4 +1,5 @@
 """Administrator boundaries and business metrics use isolated, synthetic records."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import time
@@ -669,6 +670,100 @@ def test_tarot_registration_persists_cards_and_support_delivery(postgres_url):
         assert [row["action"] for row in audit] == [
             "tarot_receipt_lookup", "tarot_receipt_accept", "tarot_receipt_mark_sent",
         ]
+
+
+@pytest.mark.parametrize("decision", ["replacement_consent", "refund_review", "original_pending"])
+def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_url, monkeypatch, decision):
+    from psycopg.types.json import Jsonb
+    from backend.app.tarot_readings import TarotOverviewRequest, TarotReadings
+
+    app = create_app(Settings(database_url=postgres_url, report_support_username="support-test",
+                              report_support_password_hash=HASH))
+    report_id, code, reference = "MIRA-ORIGINAL-MISSING", "T29416", "100000029416"
+    key = {"request_key": uuid4().hex, "report_id": report_id}
+    request_hash = app.state.store.hash(key["request_key"])
+    gateway, number = "https://api-test.sunlands.com", "fixture-bank-order"
+    reading = {"summary": "Synthetic replacement", "language": "zh"}
+    writes = []
+
+    async def generate(_readings, body, _network, _plan, **kwargs):
+        writes.append((body.question, kwargs["report_id"]))
+        return reading
+
+    monkeypatch.setattr(TarotReadings, "enabled", property(lambda _: decision != "original_pending"))
+    monkeypatch.setattr(TarotReadings, "read", generate)
+    if decision == "original_pending":
+        service = app.state.h5_admin.tarot_readings
+        body = TarotOverviewRequest(question="fixture question", topic="general", spread_id="single", language="zh",
+                                    cards=[{"id": 0, "reversed": False}])
+        service.formal_report((report_id, service.preview_input_hash(body)), body=body, recovery_network="fixture")
+    with app.state.store.connect() as db:
+        db.execute("""INSERT INTO tarot_receipts
+                      (request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested)
+                      VALUES (%s,%s,%s,'fixture question','general','single','zh',%s,true)""",
+                   (request_hash, code, report_id, Jsonb([{"id": 0, "reversed": False}])))
+        db.execute("""INSERT INTO life_card_payments(reference,network,merchant,amount,provider_order,sunlands_order,
+                      sunlands_gateway,sunlands_order_number,tarot_receipt_hash)
+                      VALUES (%s,'fixture','sunlands:fixture',3200,%s,%s,%s,%s,%s)""",
+                   (reference, f"{gateway}/{number}", json.dumps({"state": "CREATED", "paymentStatus": "PAID"}),
+                    gateway, number, request_hash))
+
+    status = "/api/tarot/payment/status"
+    staff = "/api/admin/line-contacts/tarot-status"
+    lookup = "/api/admin/line-contacts/tarot-lookup"
+    with TestClient(app) as http:
+        if decision == "original_pending":
+            for query in ("", "?retry_report=true"):
+                result = http.post(status + query, json=key).json()
+                assert result["state"] == "paid_generating" and "report_resolution" not in result
+            csrf = login(http, "support-test")
+            assert http.post(staff, headers=csrf, json={
+                "code": code, "action": "replacement_consent", "note": "Fixture customer reply REF-28",
+            }).status_code == 409
+            assert not writes
+            return
+        for query in ("", "?retry_report=true"):
+            result = http.post(status + query, json=key).json()
+            assert result["state"] == "paid_report_failed" and result["report_resolution"] == "manual_review"
+            assert result["order_reference"] == reference and "reading" not in result
+        assert not writes
+        payload = {"code": code, "action": decision, "note": "Fixture customer reply REF-28"}
+        assert http.post(staff, json=payload).status_code == 401
+        csrf = login(http, "support-test")
+        assert http.post(lookup, headers=csrf, json={"code": reference}).json()["payment"]["report_resolution"] == "manual_review"
+        assert http.post(staff, headers=csrf, json={**payload, "note": ""}).status_code == 422
+        assert http.post(staff, headers=csrf, json=payload).status_code == 200
+        assert http.post(staff, headers=csrf, json=payload).status_code == 200
+        other = "refund_review" if decision == "replacement_consent" else "replacement_consent"
+        assert http.post(staff, headers=csrf, json={**payload, "action": other}).status_code == 409
+
+        if decision == "replacement_consent":
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                results = list(pool.map(lambda _: http.post(status, json=key).json(), range(3)))
+            assert all(result["state"] in ("paid", "paid_generating") for result in results)
+
+            async def complete():
+                service = app.state.h5_admin.tarot_readings
+                await asyncio.wait_for(asyncio.gather(*tuple(service.checkout_tasks.values())), 5)
+
+            http.portal.call(complete)
+            paid = http.post(status, json=key).json()
+            assert paid["state"] == "paid" and paid["reading"] == reading
+            assert paid["report_resolution"] == "replacement"
+            assert http.post(status + "?retry_report=true", json=key).json() == paid
+            assert writes == [("fixture question", report_id)]
+        else:
+            assert http.post(status + "?retry_report=true", json=key).json()["report_resolution"] == "refund_review"
+            assert not writes
+
+    with app.state.store.connect() as db:
+        actions = db.execute("SELECT action FROM admin_audit WHERE report_id=%s AND note=%s",
+                             (code, payload["note"])).fetchall()
+        assert actions == [{"action": f"tarot_report_{decision}"}]
+        order = db.execute("SELECT amount,provider_order FROM life_card_payments WHERE tarot_receipt_hash=%s",
+                           (request_hash,)).fetchall()
+        assert order == [{"amount": 3200, "provider_order": f"{gateway}/{number}"}]
 
 
 def test_support_can_deliver_full_report_without_unlocking_h5(client):
@@ -1452,3 +1547,293 @@ def test_admin_settlement_runs_original_server_validation_and_preserves_receipts
     detail = http.get(f"/api/admin/reports/{report['id']}").json()
     assert detail["report"]["full_state"] == "ready" and detail["report"]["unlocked"] == 1
     assert detail["audit"][0]["code"] == "payment_verified"
+
+
+def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):
+    http, app = admin
+    assert http.get("/api/admin/tarot-journeys?mode=line_friend").status_code == 401
+    login(http)
+    payments = app.state.life_reports.card_payments
+    payments.settings.tarot_checkout_enabled = True
+    payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    assert http.get("https://testserver/api/tarot/payment").json()["enabled"] is True
+    assert http.get("https://fatespread.top/api/tarot/payment").json() == {"enabled": False, "amount": 0}
+    receipt_input = {"report_id": "MIRA-LINE-SYNTHETIC", "request_key": uuid4().hex,"question": "测试问题",
+                     "language": "zh", "topic": "general", "spread_id": "universal",
+                     "cards": [{"id": i, "reversed": False} for i in range(3)]}
+    assert http.post("https://testserver/api/tarot/receipts", json=receipt_input).status_code == 403
+    assert http.post("https://fatespread.top/api/tarot/receipts", json=receipt_input).status_code == 200
+    for host, origin in (("testserver", "https://fatespread.top"), ("fatespread.top", "https://testserver")):
+        cross_site = http.post(f"https://{host}/api/tarot/activity", headers={
+            "Origin": origin, "Sec-Fetch-Site": "cross-site", "X-Tarot-Visitor": uuid4().hex,
+        }, json={"observations": [{"id": str(uuid4()), "event": "visit"}]})
+        assert cross_site.status_code == 403
+        assert "access-control-allow-origin" not in cross_site.headers
+    now = time.time()
+    visits = {}
+    for mode, origin, visitor in [
+        ("h5_payment", "https://testserver", uuid4().hex),
+        ("line_friend", "https://fatespread.top", uuid4().hex),
+    ]:
+        for path in ("draw_first", "question_first"):
+            session, measurement = uuid4(), uuid4()
+            report_id = "MIRA-" + uuid4().hex.upper()
+            ids = [uuid4() for _ in range(9)]
+            events = [
+                {"id": str(ids[0]), "event": "visit"},
+                {"id": str(ids[1]), "event": "measurement_start", "path": path},
+                {"id": str(ids[2]), "event": "draw_start"},
+                {"id": str(ids[3]), "event": "draw_complete",
+                 "cards": [{"id": i, "reversed": False} for i in range(3)]},
+                {"id": str(ids[4]), "event": "question_submitted", "question": "未来感情会怎样？", "topic": "love"},
+                {"id": str(ids[5]), "event": "report_requested"},
+                {"id": str(ids[6]), "event": "preview_visible", "report_id": report_id, "duration_ms": 1250},
+                {"id": str(ids[7]), "event": "button:payment_open" if mode == "h5_payment" else "button:line_open"},
+                {"id": str(ids[8]), "event": "wallet_link_ready" if mode == "h5_payment" else "button:line_open"},
+            ]
+            if mode == "h5_payment" and path == "draw_first":
+                events.insert(6, {"id": uuid4().hex, "event": "button:payment_open"})
+                events.append({"id": uuid4().hex, "event": "preview_visible", "report_id": report_id, "duration_ms": 120})
+            if mode == "line_friend":
+                events.insert(6, events.pop(7))
+            if path == "question_first":
+                events.insert(2, events.pop(4))
+            request = {
+                "session_id": str(session),
+                "observations": events,
+                "attribution": {"entry": "ad", "source": "fb"},
+                "event_context": {
+                    event["id"]: {"measurement_id": str(measurement), "report_id": report_id,
+                                  "timestamp_ms": round((now - 60 + pos) * 1000), "page": "report"}
+                    for pos, event in enumerate(events[1:])
+                },
+            }
+            h = {"X-Tarot-Visitor": visitor, "Origin": origin, "User-Agent": "Mozilla/5.0 (iPhone) Safari"}
+            assert http.post(origin + "/api/tarot/activity", headers=h, json=request).status_code == 204
+            assert http.post(origin + "/api/tarot/activity", headers=h, json=request).status_code == 204
+            visits[mode, path] = session, report_id
+
+    with app.state.store.connect() as db:
+        for _, report in visits.values():
+            db.execute("""
+                INSERT INTO tarot_activity(id,visitor_hash,event,report_id,context)
+                VALUES(%s,'server','generation_succeeded',%s,%s::jsonb)
+            """, (uuid4(), report, json.dumps({"phase": "preview", "duration_ms": 840})))
+        report = visits["h5_payment", "draw_first"][1]
+        db.execute("""
+            INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested)
+            VALUES('synthetic-payment','T48203',%s,'测试','general','universal','zh','[]',true)
+        """, (report,))
+        db.execute("""
+            INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,provider_order,sunlands_order)
+            VALUES('012345678912','synthetic-payment','synthetic','sunlands:test',3200,'verified:synthetic',%s)
+        """, (json.dumps({"state": "CREATED", "paymentStatus": "PAID", "paidAt": now}),))
+    legacy = http.post("/api/tarot/activity", headers={"X-Tarot-Visitor": uuid4().hex}, json={
+        "observations": [{"id": str(uuid4()), "event": "visit"}],
+    })
+    assert legacy.status_code == 204
+
+    h5 = http.get("/api/admin/tarot-journeys", params={"mode": "h5_payment", "source": "ad"})
+    assert h5.status_code == 200, h5.text
+    assert h5.json()["summary"]["visits"] == 2
+    assert h5.json()["summary"]["visitors"] == 1
+    assert h5.json()["summary"]["paid"] == 1
+    assert h5.json()["summary"]["paid_amount"] == 3200
+    h5_draw = next(row for row in h5.json()["items"] if row["path"] == "draw_first")
+    assert h5_draw["payment_clicks"] == 2 and h5_draw["waiting_ms"] == 1250
+    assert {stage["step"]: stage["reached"] for stage in h5.json()["funnel"]}["paid"] == 1
+    assert h5.json()["unknown_visits"] == 1
+    assert len(h5.json()["paths"]) == 2
+
+    line = http.get("/api/admin/tarot-journeys", params={"mode": "line_friend", "path": "draw_first", "device": "mobile"})
+    assert line.status_code == 200, line.text
+    assert line.json()["summary"]["line_clicked"] == 1
+    assert line.json()["summary"]["paid"] == 0
+    assert line.json()["items"][0]["line_clicks"] == 2
+    assert {stage["step"]: stage["reached"] for stage in line.json()["funnel"]}["line"] == 1
+    assert [step["step"] for step in line.json()["funnel"]][2:4] == ["draw", "question"]
+    visit = visits["line_friend", "draw_first"][0]
+    assert http.get(f"/api/admin/tarot-journeys/{visit}?mode=h5_payment").status_code == 404
+    detail = http.get(f"/api/admin/tarot-journeys/{visit}?mode=line_friend")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["visits"][0]["question"] == "未来感情会怎样？"
+    assert len([e for e in detail.json()["timeline"] if e["event"] == "button:line_open"]) == 2
+    excel = http.get("/api/admin/tarot-journeys/export?mode=line_friend&path=draw_first")
+    assert excel.status_code == 200 and excel.content.startswith(b"PK")
+    assert "spreadsheetml" in excel.headers["content-type"]
+    login(http, "support-test")
+    for tail in ("?mode=line_friend", "/export?mode=line_friend", f"/{visit}?mode=line_friend"):
+        assert http.get("/api/admin/tarot-journeys" + tail).status_code == 403
+
+
+def test_tarot_domains_keep_their_analytics_mode_when_checkout_is_disabled(admin):
+    http, app = admin
+    payments = app.state.life_reports.card_payments
+    h5 = "https://fatehoro.top"
+    receipts = {"report_id": "MIRA-DISABLED-CHECKOUT", "request_key": uuid4().hex, "question": "测试",
+                "language": "zh", "topic": "general", "spread_id": "universal",
+                "cards": [{"id": index, "reversed": False} for index in range(3)]}
+    assert not payments.settings.tarot_checkout_enabled
+    assert http.post(h5 + "/api/tarot/payment", json={**receipts, "method": "FM_ANTOM_TRUEMONEY"}).status_code == 404
+    assert http.post(h5 + "/api/tarot/receipts", json=receipts).status_code == 403
+    for enabled in (False, True):
+        payments.settings.tarot_checkout_enabled = enabled
+        if enabled:
+            payments.tarot_return_pages[h5] = h5 + "/tarot/"
+        for host, mode in (("fatehoro.top", "h5_payment"), ("www.fatehoro.top", "h5_payment"),
+                           ("fatespread.top", "line_friend"), ("www.fatespread.top", "line_friend")):
+            origin = "https://" + host
+            options = http.get(origin + "/api/tarot/payment").json()
+            assert options["enabled"] == (enabled and origin == h5)
+            if not enabled and mode == "h5_payment":
+                assert options["reason"] == "checkout_disabled"
+            if mode == "line_friend":
+                assert options == {"enabled": False, "amount": 0}
+            visit = uuid4()
+            response = http.post(origin + "/api/tarot/activity", headers={"Origin": origin, "X-Tarot-Visitor": uuid4().hex},
+                                 json={"session_id": visit.hex, "observations": [{"event": "visit", "id": uuid4().hex}]})
+            assert response.status_code == 204, response.text
+            with app.state.store.connect() as db:
+                row = db.execute("SELECT conversion_mode FROM tarot_activity WHERE id=%s", (visit,)).fetchone()
+            assert row["conversion_mode"] == mode
+
+
+def test_tarot_activity_network_budget_is_separate_from_visitor_ids(admin, monkeypatch):
+    from backend.app import main as backend_main
+
+    http, app = admin
+    monkeypatch.setattr(backend_main, "TAROT_ACTIVITY_NETWORK_LIMIT", 2)
+
+    def visit(client):
+        return client.post("/api/tarot/activity", headers={"X-Tarot-Visitor": uuid4().hex},
+                           json={"observations": [{"id": uuid4().hex, "event": "visit"}]})
+
+    assert visit(http).status_code == 204
+    assert visit(http).status_code == 204
+    limited = visit(http)
+    assert limited.status_code == 429
+    assert 1 <= int(limited.headers["Retry-After"]) <= 60
+    assert http.get("/api/tarot/payment").status_code == 200
+    independent = TestClient(app, base_url="https://testserver", client=("127.0.0.2", 50000))
+    assert visit(independent).status_code == 204
+
+
+def test_tarot_attribution_uses_ad_evidence_and_preserves_the_first_source(admin):
+    http, app = admin
+    login(http)
+    cases = [
+        ({"medium": "organic", "content": "โปรไฟล์", "click_tag": "fbclid"}, "organic"),
+        ({"referrer_origin": "https://www.facebook.com", "click_tag": "fbclid"}, "organic"),
+        ({"referrer_origin": "https://www.google.co.th"}, "organic"),
+        ({"source": "facebook", "medium": "paid-social", "content": "variant-a"}, "ad"),
+        ({"click_tag": "gclid"}, "ad"),
+        ({}, "direct"),
+        ({"campaign": "shared-link", "click_tag": "fbclid"}, "unknown"),
+    ]
+    visits = {}
+    for raw, classification in cases:
+        session = uuid4()
+        headers = {"X-Tarot-Visitor": uuid4().hex}
+        attribution = {"referrer_origin": "", **raw}
+        for data in (attribution, {"referrer_origin": "", "medium": "cpc"}):
+            response = http.post("/api/tarot/activity", headers=headers, json={
+                "session_id": str(session), "attribution": data,
+                "observations": [{"id": str(uuid4()), "event": "visit"}],
+            })
+            assert response.status_code == 204, response.text
+        visits[session] = classification, attribution
+    with app.state.store.connect() as db:
+        rows = db.execute("SELECT id,context->'attribution' AS tags FROM tarot_activity "
+                          "WHERE event='session_opened'").fetchall()
+    assert len(rows) == len(cases)
+    for row in rows:
+        classification, original = visits[row["id"]]
+        assert row["tags"]["entry"] == classification
+        assert {key: row["tags"][key] for key in original} == original
+    for source, expected in (("organic", 3), ("ad", 2), ("direct", 1), ("unknown", 1)):
+        result = http.get("/api/admin/tarot-journeys", params={"mode": "line_friend", "source": source})
+        assert result.status_code == 200, result.text
+        assert result.json()["summary"]["visits"] == expected
+
+
+def test_tarot_checkpoints_correct_loss_without_becoming_user_actions(admin):
+    http, app = admin
+    login(http)
+    payments = app.state.life_reports.card_payments
+    payments.settings.tarot_checkout_enabled = True
+    payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    origin = "https://testserver"
+    session, measurement, page = uuid4(), uuid4(), uuid4()
+    report = "MIRA-" + uuid4().hex.upper()
+    visitor = uuid4().hex
+    now = round(time.time() * 1000)
+    started = now - 41 * 60000
+    params = {"mode": "h5_payment", "path": "draw_first"}
+
+    def post(entries):
+        response = http.post(origin + "/api/tarot/activity", headers={"X-Tarot-Visitor": visitor, "Origin": origin},
+                             json={"session_id": str(session), "observations": [entry for entry, _ in entries],
+                                   "event_context": {entry["id"]: context for entry, context in entries}})
+        assert response.status_code == 204, response.text
+
+    def event(name, timestamp, *, event_id=None, checkpoint=None, **fields):
+        context = {"timestamp_ms": timestamp, "measurement_id": str(measurement),
+                   "report_id": report, "page": "report"}
+        if checkpoint is not None:
+            context["checkpoint_ms"] = checkpoint
+        return {"id": str(event_id or uuid4()), "event": name, **fields}, context
+
+    def detail():
+        result = http.get(f"/api/admin/tarot-journeys/{session}", params=params)
+        assert result.status_code == 200, result.text
+        return result.json()["visits"][0], result.json()["timeline"]
+
+    def lost_at_view():
+        response = http.get("/api/admin/tarot-journeys", params=params)
+        assert response.status_code == 200, response.text
+        return next(row["lost"] for row in response.json()["funnel"] if row["step"] == "view")
+
+    post([event("visit", started - 1), event("measurement_start", started, path="draw_first"),
+          event("draw_complete", started + 1), event("question_skipped", started + 2),
+          event("report_requested", started + 3),
+          event("preview_visible", started + 5, duration_ms=5, report_id=report),
+          event("report", started + 5, event_id=page, checkpoint=started + 10, visible_ms=3000, active=False)])
+    with app.state.store.connect() as db:
+        db.execute("INSERT INTO tarot_activity(id,visitor_hash,event,report_id,occurred_at,context) "
+                   "VALUES(%s,'server','generation_succeeded',%s,to_timestamp(%s),%s::jsonb)",
+                   (uuid4(), report, (started + 4) / 1000, json.dumps({"phase": "preview", "duration_ms": 5})))
+        db.execute("INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested) "
+                   "VALUES('visibility-receipt','T48500',%s,'测试','general','universal','zh','[]',true)", (report,))
+        db.execute("INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,sunlands_order) "
+                   "VALUES('012345678910','visibility-receipt','synthetic','sunlands:test',3200,%s)",
+                   (json.dumps({"paymentStatus": "PENDING", "paymentChecks": [
+                       {"source": "reconciliation", "status": "PENDING", "checkedAt": now / 1000}]}),))
+    row, timeline = detail()
+    assert row["visit_state"] == "lost" and row["lost_after"] == "view"
+    assert row["last_action"] == "preview_visible" and lost_at_view() == 1
+    assert timeline[-1]["event"] == "payment_check" and timeline[-1]["context"]["source"] == "reconciliation"
+    assert row["last_action_at"] == (started + 5) / 1000
+    assert row["visible_ms"] == 3000
+
+    post([event("report", started + 5, event_id=page, checkpoint=now - 500, visible_ms=18000, active=True)])
+    post([event("report", started + 5, event_id=page, checkpoint=now - 1000, visible_ms=10000, active=False)])
+    row, _ = detail()
+    assert row["visit_state"] == "reading" and row["lost_after"] is None and lost_at_view() == 0
+    assert row["visible_ms"] == 18000 and row["last_action"] == "preview_visible"
+    post([event("report", started + 5, event_id=page, checkpoint=now - 250, visible_ms=18000, active=False)])
+    assert detail()[0]["visit_state"] == "away"
+    post([event("report", started + 5, event_id=page, checkpoint=now, visible_ms=18000, active=True)])
+    assert detail()[0]["visit_state"] == "reading"
+
+    clicks = [event("button:payment_open", now + ms) for ms in (2, 3)]
+    post(clicks)
+    post(clicks)
+    row, _ = detail()
+    assert row["last_action"] == "button:payment_open"
+    assert row["payment_clicks"] == 2 and row["payment_state"] == "pending" and row["paid_amount"] is None
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT event,visible_ms,context->>'active' AS active FROM tarot_activity WHERE id=%s", (page,)).fetchone() == {
+            "event": "report", "visible_ms": 18000, "active": "true",
+        }
+        assert db.execute("SELECT COUNT(*) AS total FROM tarot_activity WHERE session_id=%s AND event='button:payment_open'",
+                          (session,)).fetchone()["total"] == row["payment_clicks"]

@@ -6,7 +6,8 @@ import json
 import logging
 import re
 from collections import OrderedDict
-from dataclasses import replace
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, time
 from typing import Annotated, Literal
@@ -14,6 +15,7 @@ from unicodedata import category
 from uuid import uuid4
 
 import httpx
+import psycopg
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from psycopg.errors import UniqueViolation
@@ -27,10 +29,33 @@ from .schemas import Input
 from .tarot_analytics import log_tarot_timing, tarot_origin
 
 CHECKOUT_JOB_PREFIX = "tarot-checkout:"
+TAROT_REPLACEMENT_CONSENT = "tarot_report_replacement_consent"
+TAROT_REFUND_REVIEW = "tarot_report_refund_review"
+TAROT_REPLACEMENT_SAVED = "tarot_report_replacement_saved"
+FORMAL_REPORT_JOB_PREFIX = "tarot-formal:"
+FORMAL_OWNER_PREFIX = "formal:"
 STAGED_PREVIEW_JOB_PREFIX = "tarot-staged-preview:"
 STAGED_CONTINUATION_JOB_PREFIX = "tarot-staged-continuation:"
 CHECKOUT_LOG = logging.getLogger("uvicorn.error").getChild("tarot_checkout")
 READING_LOG = logging.getLogger("uvicorn.error").getChild("tarot_reading")
+
+
+@dataclass(frozen=True)
+class FormalReportOwner:
+    job_key: str
+    lease: str
+    pid: int
+    lock_key: int
+    connection: psycopg.Connection
+
+
+class FormalReportOwnershipLost(RuntimeError):
+    pass
+
+
+def formal_report_job_key(key):
+    return FORMAL_REPORT_JOB_PREFIX + key[1] + ":" + key[0]
+
 
 CARD_SLUGS = (
     "fool", "magician", "high-priestess", "empress", "emperor", "hierophant", "lovers",
@@ -108,22 +133,46 @@ TIMEFRAME_POSITIONS = {"timeline": 2, "reunion": 3, "short-term": 1}
 # Full-question matches keep mixed concerns and loosely related keywords on the model path.
 QUICK_SPREAD_PATTERNS = (
     ("timeline", re.compile(
-        r"(?:我的)?(?:感情|爱情|恋爱|关系)(?:会)?(?:有(?:什么|哪些)变化|怎么变(?:化)?|如何变化)"
-        r"|ความ(?:รัก|สัมพันธ์)(?:ของ(?:ฉัน|เรา|ผม))?จะเปลี่ยน(?:แปลง)?(?:ไป)?(?:อย่างไร|ยังไง)"
+        r"(?:我的)?(?:感情|爱情|恋爱|关系|工作|事业)(?:会)?(?:有(?:什么|哪些)变化|怎么(?:变(?:化)?|发展)|如何(?:变化|发展))"
+        r"|(?:ความ(?:รัก|สัมพันธ์)|การงาน)(?:ของ(?:ฉัน|เรา|ผม))?จะเปลี่ยน(?:แปลง)?(?:ไป)?(?:อย่างไร|ยังไง)"
     )),
     ("reunion", re.compile(
-        r"我(?:和|跟|与)前任(?:还)?(?:有(?:复合机会|机会复合|可能复合)|能复合)吗"
+        r"我(?:和|跟|与)前任(?:还)?(?:有(?:复合机会|机会复合|可能(?:复合)?)|能复合)吗"
+        r"|我们(?:还)?(?:能复合|有机会复合)吗"
         r"|(?:ฉัน|ผม)กับแฟนเก่า(?:ยัง)?มีโอกาสกลับมาคบกัน(?:ไหม|หรือไม่)"
     )),
-    ("relationship-assessment", re.compile(r"我们(?:现在|目前)(?:到底|究竟)?算(?:是)?什么关系")),
+    ("breakup-choice", re.compile(
+        r"我(?:要不要|该不该)(?:和(?:他|她|对方))?分手|我该继续这段关系[，,]?还是分手"
+        r"|(?:ฉัน|ผม)ควรคบต่อหรือเลิกกัน(?:ดี)?"
+    )),
+    ("two-options", re.compile(
+        r"我该(?:先开口[，,]?还是(?:继续等|再等等)|继续主动[，,]?还是先退一步)"
+        r"|我该继续(?:目前|现在)的工作[，,]?还是(?:考虑)?换工作"
+        r"|ฉันควรเป็นฝ่าย(?:เริ่มพูดก่อน[，,]?หรือรอต่อไป|เข้าหาต่อ[，,]?หรือถอยออกมาหนึ่งก้าว)"
+        r"|ฉันควรลาออกไปหางานใหม่[，,]?หรืออยู่ที่งานเดิม"
+    )),
+    ("relationship-assessment", re.compile(
+        r"我们(?:现在|目前)(?:到底|究竟)?算(?:是)?什么关系|我们适合长期在一起吗"
+        r"|เราเหมาะจะคบกันในระยะยาวไหม"
+    )),
     ("other-perspective", re.compile(
         r"(?:他|她|对方)是真的忙[，,]?(?:还是)(?:在)?躲我|(?:他|她|对方)(?:现在)?对我是什么态度"
+        r"|เขายุ่งจริงๆหรือกำลังหลบหน้าฉัน"
     )),
-    ("short-term", re.compile(r"(?:我的)?(?:整体)?运势(?:怎么样|怎样|如何)")),
-    ("exam", re.compile(r"(?:这次|这场|下次)考试我(?:还)?能(?:顺利)?(?:通过|考过)吗")),
+    ("triangle", re.compile(
+        r"我在这份工作里为什么会这么累|为什么这份工作(?:会)?让我这么累"
+        r"|ทำไมฉันถึงรู้สึกเหนื่อยกับงานนี้ขนาดนี้"
+    )),
+    ("short-term", re.compile(
+        r"(?:我的)?(?:整体)?运势(?:怎么样|怎样|如何)|ดวง(?:ของ(?:ฉัน|ผม))?จะเป็น(?:อย่างไร|ยังไง)"
+    )),
+    ("exam", re.compile(
+        r"(?:这次|这场|下次)考试我(?:还)?能(?:顺利)?(?:通过|考过)吗|我能通过这次考试吗"
+        r"|(?:การสอบครั้งนี้)?(?:ฉัน|ผม)จะสอบผ่าน(?:ไหม|หรือไม่)"
+    )),
 )
 QUICK_SHORT_TERM_WINDOW = re.compile(
-    r"明天|(?:本|这个?|下个?)(?:周|星期|月)|(?:未来|接下来)?"
+    r"明天|พรุ่งนี้|(?:สัปดาห์|อาทิตย์|เดือน)หน้า|(?:本|这个?|下个?)(?:周|星期|月)|(?:未来|接下来)?"
     r"(?:(?:[1-9]|[一二两三四五六七八九十])(?:天|日)|[1-4一二两三四](?:个)?(?:周|星期))(?:之?内)?"
 )
 CAUSAL_QUESTION = re.compile(r"为什么|为何|什么原因|原因是?什么|怎么会|是什么导致|ทำไม|เพราะอะไร|สาเหตุอะไร")
@@ -696,10 +745,39 @@ def tarot_public_text(reading, *, excerpts=False, frozen=None):
         boundary = opening.get("public_end", len(opening["interpretation"]))
         if (type(boundary) is not int or boundary != len(opening["interpretation"])
                 or (card["id"], card["reversed"]) != (opening["id"], opening["reversed"])
-                or boundary > len(card["interpretation"])):
+                or card["interpretation"][:boundary] != opening["interpretation"]):
             raise InvalidBaziReport("tarot_frozen_projection")
         texts.append(card["interpretation"][:boundary])
     return {"summary": summary, "card_previews": texts}
+
+
+def freeze_card(card, text=None):
+    text = public_card_excerpt(card["interpretation"]) if text is None else text
+    return {"card": card, "text": text, "public_end": len(text)}
+
+
+def check_frozen_cards(cards, frozen):
+    for index, saved in frozen.items():
+        index = int(index)
+        if index >= len(cards):
+            raise InvalidBaziReport("tarot_frozen_conflict")
+        card = cards[index]
+        original = saved["card"]
+        if ((card["id"], card["reversed"]) != (original["id"], original["reversed"])
+                or card["interpretation"][:saved["public_end"]] != saved["text"]):
+            raise InvalidBaziReport("tarot_frozen_conflict")
+
+
+def resume_card_draft(frozen, count):
+    draft = {key: None for key in ("headline", "summary", "next_step", "synthesis")}
+    fields = {key: (key,) for key in draft}
+    draft["cards"] = []
+    for index in range(count):
+        saved = frozen.get(str(index))
+        draft["cards"].append(saved["card"] if saved else None)
+        if saved is None:
+            fields[f"card_{index + 1}"] = ("cards", index)
+    return {"draft": json.dumps(draft, ensure_ascii=False), "fields": fields}
 
 
 def continuation_capacity(opening, language):
@@ -809,14 +887,16 @@ def future_timeframes(text, language=None):
 
 def quick_tarot_spread(question):
     text = re.sub(r"\s+", "", question).rstrip("。？！.!?")
-    prefix = TAROT_FUTURE_TIMEFRAME.match(text)
-    has_timeframe = prefix is not None and prefix.lastgroup in ("zh", "th")
-    if has_timeframe:
-        text = text[prefix.end():].lstrip("，,：:")
+    text = re.sub(r"(?:นะ)?(?:ครับ|ค่ะ|คะ)$", "", text).rstrip("。？！.!?")
+    timeframe = next((match for match in TAROT_FUTURE_TIMEFRAME.finditer(text)
+                      if match.lastgroup in ("zh", "th") and (match.start() == 0 or match.end() == len(text))), None)
+    if timeframe is not None:
+        text = (text[timeframe.end():].lstrip("，,：:") if timeframe.start() == 0
+                else text[:timeframe.start()].rstrip("，,：:"))
     for spread_id, pattern in QUICK_SPREAD_PATTERNS:
-        if spread_id in ("timeline", "short-term") and not has_timeframe:
+        if spread_id in ("timeline", "short-term") and timeframe is None:
             continue
-        if spread_id == "short-term" and not QUICK_SHORT_TERM_WINDOW.fullmatch(prefix[0]):
+        if spread_id == "short-term" and not QUICK_SHORT_TERM_WINDOW.fullmatch(timeframe[0]):
             continue
         if pattern.fullmatch(text):
             return spread_id
@@ -1068,12 +1148,6 @@ class TarotWriter(BaziReports):
 
     @staticmethod
     def validate_full(story, bundle, *, repairing_field=None, public_only=False):
-        observe = report_timing_context.get()
-        started = monotonic()
-        language = bundle["language"]
-        sources = tuple(bundle.get(key) or "" for key in ("question", "clarified_question", "background"))
-        user_context = " ".join(sources)
-        literal_terms = {term.casefold() for term in TAROT_LITERAL_TERM.findall(user_context)}
         paragraphs = [("headline", ("headline",), story.headline),
                       *((f"card_{index + 1}", ("cards", index, "interpretation"), card.interpretation)
                         for index, card in enumerate(story.cards))]
@@ -1082,6 +1156,17 @@ class TarotWriter(BaziReports):
             paragraphs.extend((f"synthesis_{index + 1}", ("synthesis", index), text)
                               for index, text in enumerate(story.synthesis))
             paragraphs.append(("next_step", ("next_step",), story.next_step))
+        TarotWriter.validate_full_sections(paragraphs, zip(story.cards, bundle["cards"], strict=True), bundle,
+                                           headline=story.headline, repairing_field=repairing_field)
+
+    @staticmethod
+    def validate_full_sections(paragraphs, cards, bundle, *, headline=None, repairing_field=None):
+        observe = report_timing_context.get() if headline is not None else None
+        started = monotonic()
+        language = bundle["language"]
+        sources = tuple(bundle.get(key) or "" for key in ("question", "clarified_question", "background"))
+        user_context = " ".join(sources)
+        literal_terms = {term.casefold() for term in TAROT_LITERAL_TERM.findall(user_context)}
         errors = []
         language_error = "Write the reading entirely in the requested language except for terms supplied by the reader."
         language_fields = {}
@@ -1130,14 +1215,14 @@ class TarotWriter(BaziReports):
             seen.add(fingerprint)
 
         timeframe = bundle.get("required_timeframe")
-        if repairing_field != "headline" and timeframe and not retains_timeframe(story.headline, timeframe):
+        if headline is not None and repairing_field != "headline" and timeframe and not retains_timeframe(headline, timeframe):
             duration_pattern = ZH_DURATION if language == "zh" else TH_DURATION
             duration = re.search(duration_pattern, timeframe)
-            stated = re.findall(duration_pattern, story.headline)
+            stated = re.findall(duration_pattern, headline)
             if duration is None or not any(comparable_tarot_duration(text, language) == comparable_tarot_duration(duration[0], language)
                                            for text in stated):
                 errors.append("Keep the same duration or calendar window as the reader gave in the opening.")
-        for card, drawn in zip(story.cards, bundle["cards"], strict=True):
+        for card, drawn in cards:
             sentences = re.split(r"(?<=[。.!！？?])\s*", card.interpretation.strip())
             if all(sentence.endswith(("？", "?")) for sentence in sentences if sentence):
                 errors.append("Read each card in a complete explanatory paragraph, beyond a question to the reader.")
@@ -1559,6 +1644,60 @@ def publish_card_interpretations(raw, bundle, published, on_card):
             on_card(index, text)
 
 
+def complete_report_cards(raw):
+    decoder = json.JSONDecoder()
+    whitespace = re.compile(r"[ \t\r\n]*").match
+    start = whitespace(raw).end()
+    if raw[start:start + 1] != "{":
+        return
+    index = whitespace(raw, start + 1).end()
+    try:
+        while True:
+            key, index = decoder.raw_decode(raw, index)
+            index = whitespace(raw, index).end()
+            if not isinstance(key, str) or raw[index:index + 1] != ":":
+                return
+            index = whitespace(raw, index + 1).end()
+            if key == "cards":
+                if raw[index:index + 1] != "[":
+                    return
+                index = whitespace(raw, index + 1).end()
+                while True:
+                    card, index = decoder.raw_decode(raw, index)
+                    yield card
+                    index = whitespace(raw, index).end()
+                    if raw[index:index + 1] != ",":
+                        return
+                    index = whitespace(raw, index + 1).end()
+            _, index = decoder.raw_decode(raw, index)
+            index = whitespace(raw, index).end()
+            if raw[index:index + 1] != ",":
+                return
+            index = whitespace(raw, index + 1).end()
+    except (ValueError, RecursionError):
+        # An incomplete fragment ends the scan without publishing the open card object.
+        return
+
+
+def publish_full_card_excerpts(raw, bundle, checked, on_card, *, on_validated=None):
+    for index, (entry, drawn) in enumerate(zip(complete_report_cards(raw), bundle["cards"])):
+        if index in checked:
+            continue
+        checked.add(index)
+        try:
+            card = CardReading.model_validate(entry)
+            if (card.id, card.reversed) != (drawn["id"], drawn["reversed"]):
+                continue
+            paragraphs = [(f"card_{index + 1}", ("cards", index, "interpretation"), card.interpretation)]
+            TarotWriter.validate_full_sections(paragraphs, [(card, drawn)], bundle)
+        except (ValidationError, InvalidBaziReport):
+            continue
+        if on_validated is None:
+            on_card(index, public_card_excerpt(card.interpretation))
+        else:
+            on_validated(index, card.model_dump())
+
+
 class TarotReadings:
     def __init__(self, store, settings, model_slots):
         self.store, self.settings, self.model_slots = store, settings, model_slots
@@ -1573,6 +1712,9 @@ class TarotReadings:
         self.inflight = {}
         self.cache = OrderedDict()
         self.checkout_tasks = {}
+        self.formal_recovery_tasks = {}
+        self.detached_previews = {}
+        self.generation_observations = set()
 
     @property
     def enabled(self):
@@ -1610,36 +1752,58 @@ class TarotReadings:
             raise
         if state != "claimed":
             return
+        generation_report = None
+        replacement = False
         try:
             row = await asyncio.to_thread(self.staged_input if staged else self.checkout_input, request_hash)
             reading = None
             if row:
                 network = "tarot:" + row.pop("network")
                 report_id = row.pop("report_id")
+                generation_report = report_id
+                generation_start = monotonic()
+                self.observe_generation(report_id, "full", "generation_started", time())
                 trace_id = uuid4().hex
                 log_tarot_timing("checkout_worker_started", report_id=report_id, trace_id=trace_id, timestamp=time())
                 preview = row.pop("staged_preview", None)
+                resolution = row.pop("resolution", None)
                 body = TarotRequest.model_validate(row)
                 plan = await asyncio.to_thread(self.bind_draw_plan, body, report_id)
-                if plan:
+                if staged and plan:
                     reading = await self.read(body, network, plan, report_id=report_id, trace_id=trace_id,
-                                              phase="tarot_continuation" if staged else "checkout",
-                                              staged=("continuation", preview) if staged else None)
+                                              phase="tarot_continuation", staged=("continuation", preview))
                 elif not staged:
-                    reading = await self.read(body, network)
+                    formal = await asyncio.to_thread(self.formal_for_receipt, request_hash)
+                    if formal and not formal["failure_code"]:
+                        reading = formal["reading"]
+                        if reading is None and (formal["payload"] or formal["frozen_cards"]):
+                            result = await self.read(body, network, plan, report_id=report_id, trace_id=trace_id,
+                                                     phase="checkout", formal_key=(report_id, formal["input_hash"]))
+                            reading = result["reading"]
+                    if (reading is None and resolution == TAROT_REPLACEMENT_CONSENT
+                            and self.formal_review_reason(formal)):
+                        reading = await self.read(body, network, plan, report_id=report_id, trace_id=trace_id,
+                                                  phase="checkout")
+                        replacement = True
             writing = monotonic()
             if staged:
                 saved = await asyncio.to_thread(self.save_staged, key, lease, request_hash, reading,
                                                 preview=preview if row else None)
             else:
-                saved = await asyncio.to_thread(self.save_checkout, key, lease, request_hash, reading)
+                saved = await asyncio.to_thread(self.save_checkout, key, lease, request_hash, reading,
+                                                replacement=replacement)
             if row and saved:
                 log_tarot_timing("report_saved", report_id=report_id, trace_id=trace_id,
                                  duration_ms=round((monotonic() - writing) * 1000, 2))
+                self.observe_generation(report_id, "full", "generation_succeeded" if reading is not None else "generation_failed",
+                                        time(), elapsed=round((monotonic() - generation_start) * 1000),
+                                        code="generation_failed" if reading is None else None)
         except asyncio.CancelledError:
             await asyncio.to_thread(self.release_checkout, key, lease)
             raise
         except Exception as error:
+            if generation_report:
+                self.observe_generation(generation_report, "full", "generation_failed", time(), code="generation_failed")
             if staged:
                 await asyncio.to_thread(self.save_staged, key, lease, request_hash, None, failed=True)
             else:
@@ -1689,6 +1853,402 @@ class TarotReadings:
             row = db.execute("SELECT staged_preview FROM tarot_draw_drafts WHERE report_id=%s", (report_id,)).fetchone()
         return row["staged_preview"] if row else None
 
+    def staged_complete(self, report_id):
+        with self.store.connect() as db:
+            row = db.execute("SELECT staged_reading IS NOT NULL AS ready, staged_failed FROM tarot_draw_drafts WHERE report_id=%s",
+                             (report_id,)).fetchone()
+        return bool(row and row["ready"]), bool(row and row["staged_failed"])
+
+    def preview_input_hash(self, body):
+        # A planned draw gets its background from the frozen server-side plan.
+        excluded = {"background"} if body.draw_reference else set()
+        return self.store.hash(body.model_dump_json(exclude=excluded, exclude_none=True))
+
+    def formal_report(self, key, *, body=None, recovery_network=None):
+        report_id, input_hash = key
+        with self.store.connect() as db:
+            if body is not None:
+                if body.draw_reference is None and db.execute(
+                    "SELECT 1 FROM tarot_draw_drafts WHERE report_id=%s", (report_id,)
+                ).fetchone():
+                    raise HTTPException(409, "tarot_draw_plan_conflict")
+                context = body.model_dump(include=set(TarotRequest.model_fields))
+                missing = db.execute("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM tarot_activity WHERE report_id=%s AND visitor_hash='server'
+                          AND event IN ('generation_succeeded','report_response_succeeded')
+                        UNION ALL
+                        SELECT 1 FROM tarot_receipts WHERE report_id=%s AND language=%s AND checkout_requested
+                    ) AND NOT EXISTS (SELECT 1 FROM tarot_report_previews WHERE report_id=%s) AS missing
+                """, (report_id, report_id, body.language, report_id)).fetchone()["missing"]
+                if recovery_network is not None and not missing:
+                    self.enqueue_formal(db, key, recovery_network, body.background if not body.draw_reference else None)
+                db.execute("""
+                    INSERT INTO tarot_report_previews(report_id,input_hash,report_context,failure_code)
+                    VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (report_id,input_hash) DO UPDATE SET
+                      report_context=COALESCE(tarot_report_previews.report_context,excluded.report_context)
+                """, (*key, Jsonb(context), "tarot_report_source_missing" if missing else None))
+            return db.execute("""
+                SELECT payload,reading,frozen_cards,failure_code,report_context
+                FROM tarot_report_previews WHERE report_id=%s AND input_hash=%s
+            """, key).fetchone()
+
+    def previous_paid_reading(self, report_id, body):
+        with self.store.connect() as db:
+            row = db.execute("""
+                SELECT paid_reading FROM tarot_receipts
+                WHERE report_id=%s AND checkout_requested AND paid_reading IS NOT NULL
+                  AND question=%s AND spread_id=%s AND language=%s AND topic=%s AND cards=%s
+            """, (report_id, body.question, body.spread_id, body.language, body.topic,
+                  Jsonb(body.model_dump()["cards"]))).fetchone()
+        return row["paid_reading"] if row else None
+
+    @staticmethod
+    def enqueue_formal(db, key, network, background, *, public_only=False):
+        # This job namespace stores replay metadata rather than a cached model result.
+        expires = time() + 86400
+        db.execute("""
+            INSERT INTO bazi_reports(cache_key, expires, pending_until, lease, payload)
+            SELECT %s, %s, %s, %s, %s WHERE NOT EXISTS (
+                SELECT 1 FROM tarot_report_previews WHERE report_id=%s AND input_hash=%s
+                AND (reading IS NOT NULL OR failure_code IS NOT NULL OR (payload IS NOT NULL AND NOT %s))
+            )
+            ON CONFLICT (cache_key) DO UPDATE SET payload=EXCLUDED.payload, expires=EXCLUDED.expires
+            WHERE bazi_reports.payload IS NULL
+        """, (formal_report_job_key(key), expires, expires, FORMAL_OWNER_PREFIX + "queued",
+              json.dumps({"network": network, "background": background}, ensure_ascii=False), *key, public_only))
+
+    def enqueue_public_only_formal(self, key, network, background):
+        with self.store.connect() as db:
+            self.enqueue_formal(db, key, network, background, public_only=True)
+
+    def lock_formal(self, job_key):
+        connection = psycopg.connect(self.settings.database_url, connect_timeout=5, prepare_threshold=None)
+        try:
+            connection.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+            connection.execute("SET LOCAL statement_timeout = '2s'")
+            lock, pid, lock_key = connection.execute("""
+                SELECT pg_try_advisory_xact_lock(key), pg_backend_pid(), key
+                FROM (SELECT hashtextextended(current_schema() || ':' || %s, 0) AS key) report_lock
+            """, (job_key,)).fetchone()
+            if lock:
+                return connection, FormalReportOwner(job_key, FORMAL_OWNER_PREFIX + uuid4().hex, pid, lock_key, connection)
+        except BaseException:
+            connection.close()
+            raise
+        connection.close()
+        return None, None
+
+    def claim_formal(self, owner):
+        now = time()
+        expires = now + 86400
+        with self.store.connect() as db:
+            claimed = db.execute("""
+                INSERT INTO bazi_reports(cache_key, expires, pending_until, lease) VALUES (%s,%s,%s,%s)
+                ON CONFLICT(cache_key) DO UPDATE SET expires=EXCLUDED.expires,
+                    pending_until=EXCLUDED.pending_until, lease=EXCLUDED.lease, retry_after=0
+                WHERE bazi_reports.lease LIKE %s OR bazi_reports.pending_until<=%s
+                RETURNING lease
+            """, (owner.job_key, expires, expires,
+                  owner.lease, FORMAL_OWNER_PREFIX + "%", now)).fetchone()
+            if claimed is not None:
+                self.require_formal_owner(db, owner)
+            return claimed is not None
+
+    @staticmethod
+    def require_formal_owner(db, owner):
+        # Serialize the write with takeover and verify that the owning transaction still holds its lock.
+        held = db.execute("SELECT payload FROM bazi_reports WHERE cache_key=%s AND lease=%s FOR UPDATE",
+                          (owner.job_key, owner.lease)).fetchone()
+        if held is None or not db.execute("""
+            SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=%s AND granted AND objsubid=1
+              AND ((classid::bigint << 32) | objid::bigint)=%s
+        """, (owner.pid, owner.lock_key)).fetchone():
+            raise FormalReportOwnershipLost
+        return held["payload"]
+
+    def check_formal_owner(self, owner):
+        if not owner.connection.execute("""
+            SELECT 1 FROM bazi_reports WHERE cache_key=%s AND lease=%s AND EXISTS (
+                SELECT 1 FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid() AND granted AND objsubid=1
+                  AND ((classid::bigint << 32) | objid::bigint)=%s
+            )
+        """, (owner.job_key, owner.lease, owner.lock_key)).fetchone():
+            raise FormalReportOwnershipLost
+
+    def admit_formal(self, owner, network):
+        with self.store.connect() as db:
+            payload = self.require_formal_owner(db, owner)
+            recovery = json.loads(payload) if payload is not None else None
+            if recovery and recovery.get("admitted"):
+                return True
+            if not self.store.reserve_roxy([network], self.settings.fortune_per_minute,
+                                           self.settings.fortune_network_per_day, db=db):
+                return False
+            if recovery is not None:
+                recovery["admitted"] = True
+                db.execute("UPDATE bazi_reports SET payload=%s WHERE cache_key=%s AND lease=%s",
+                           (json.dumps(recovery, ensure_ascii=False), owner.job_key, owner.lease))
+            return True
+
+    def save_frozen_card(self, key, index, card, *, owner):
+        index = str(index)
+        with self.store.connect() as db:
+            self.require_formal_owner(db, owner)
+            row = db.execute("""
+                UPDATE tarot_report_previews SET frozen_cards=frozen_cards || %s
+                WHERE report_id=%s AND input_hash=%s AND reading IS NULL AND failure_code IS NULL
+                  AND NOT (frozen_cards ? %s)
+                RETURNING frozen_cards->%s AS frozen
+            """, (Jsonb({index: freeze_card(card)}), *key, index, index)).fetchone()
+        if row is None:
+            raise InvalidBaziReport("tarot_frozen_conflict")
+        return row["frozen"]
+
+    def save_formal_failure(self, key, code, *, owner=None):
+        with self.store.connect() as db:
+            if owner is not None:
+                self.require_formal_owner(db, owner)
+            db.execute("""
+                UPDATE tarot_report_previews SET failure_code=%s
+                WHERE report_id=%s AND input_hash=%s AND reading IS NULL AND failure_code IS NULL
+            """, (code, *key))
+
+    def complete_formal(self, key, reading, *, retain_legacy=None, owner=None):
+        with self.store.connect() as db:
+            if owner is not None:
+                self.require_formal_owner(db, owner)
+            row = db.execute("""
+                SELECT frozen_cards,payload,reading,failure_code FROM tarot_report_previews
+                WHERE report_id=%s AND input_hash=%s FOR UPDATE
+            """, key).fetchone()
+            if row["reading"] is not None:
+                return row
+            if row["failure_code"] and row["failure_code"] != "tarot_report_source_missing":
+                raise InvalidBaziReport(row["failure_code"])
+            cards = reading["cards"]
+            frozen = row["frozen_cards"]
+            check_frozen_cards(cards, frozen)
+            public = {
+                "source": reading["source"], "language": reading["language"],
+                "base_meanings": [card["meaning"] for card in cards],
+                **tarot_public_text(reading, excerpts=True),
+            }
+            for index, saved in frozen.items():
+                public["card_previews"][int(index)] = saved["text"]
+            if retain_legacy is not None:
+                texts = retain_legacy["card_previews"]
+                if (len(texts) != len(cards) or not all(
+                        card["interpretation"].startswith(text) for card, text in zip(cards, texts, strict=True))
+                        or public["summary"] != retain_legacy["summary"] or public["language"] != retain_legacy["language"]
+                        or frozen and public["card_previews"] != texts):
+                    raise InvalidBaziReport("tarot_frozen_conflict")
+                public = retain_legacy
+            frozen = {str(index): frozen[str(index)] if str(index) in frozen else freeze_card(
+                {name: value for name, value in card.items() if name != "meaning"}, public["card_previews"][index]
+            ) for index, card in enumerate(cards)}
+            db.execute("""
+                UPDATE tarot_report_previews SET payload=%s,reading=%s,frozen_cards=%s,failure_code=NULL
+                WHERE report_id=%s AND input_hash=%s
+            """, (Jsonb(public), Jsonb(reading), Jsonb(frozen), *key))
+            return {"payload": public, "reading": reading}
+
+    def formal_for_receipt(self, request_hash, *, db=None):
+        with self.store.connect() if db is None else nullcontext(db) as db:
+            # Only existing reports and persisted jobs are eligible for original recovery.
+            receipt = db.execute("""
+                SELECT report_id,preview_input_hash,question,spread_id,language,topic,cards
+                FROM tarot_receipts WHERE request_hash=%s AND checkout_requested
+            """, (request_hash,)).fetchone()
+            if receipt is None:
+                return None
+            report_id = receipt.pop("report_id")
+            input_hash = receipt.pop("preview_input_hash")
+            if input_hash:
+                row = db.execute("""
+                    SELECT input_hash,payload,reading,frozen_cards,failure_code,report_context IS NOT NULL AS context_saved
+                    FROM tarot_report_previews
+                    WHERE report_id=%s AND input_hash=%s
+                """, (report_id, input_hash)).fetchone()
+            else:
+                # Historical receipts can only bind to a single compatible saved preview.
+                candidates = db.execute("""
+                    SELECT v.input_hash,v.payload,v.reading,v.frozen_cards,v.failure_code,v.report_context IS NOT NULL AS context_saved
+                    FROM tarot_report_previews v LEFT JOIN tarot_draw_drafts d ON d.report_id=v.report_id
+                    WHERE v.report_id=%s AND (v.report_context=%s OR (
+                        v.report_context IS NULL AND v.payload->>'language'=%s AND d.reading_question=%s
+                        AND d.spread_id=%s AND d.drawn_cards=%s))
+                    LIMIT 2
+                """, (report_id, Jsonb(receipt), receipt["language"], receipt["question"], receipt["spread_id"],
+                      Jsonb(ordered_draws(TarotRequest.model_validate(receipt).cards)))).fetchall()
+                if len(candidates) != 1:
+                    return None
+                row, = candidates
+                db.execute("""
+                    UPDATE tarot_receipts SET preview_input_hash=%s
+                    WHERE request_hash=%s AND preview_input_hash IS NULL
+                """, (row["input_hash"], request_hash))
+            if row and row.pop("context_saved") and not (row["reading"] or row["payload"] or row["frozen_cards"] or row["failure_code"]):
+                row["recovery_pending"] = db.execute("""
+                    SELECT 1 FROM bazi_reports WHERE cache_key=%s AND payload IS NOT NULL AND expires>%s
+                """, (formal_report_job_key((report_id, row["input_hash"])), time())).fetchone() is not None
+            return row
+
+    @staticmethod
+    def formal_review_reason(formal):
+        if formal and formal["reading"] is not None:
+            return None
+        if formal and formal["failure_code"]:
+            return formal["failure_code"]
+        if not formal or not (formal["payload"] or formal["frozen_cards"] or formal.get("recovery_pending")):
+            return "tarot_report_source_missing"
+        return None
+
+    @staticmethod
+    def report_review_action(db, code):
+        row = db.execute("""
+            SELECT action FROM admin_audit WHERE report_id=%s AND status='succeeded' AND action=ANY(%s)
+            ORDER BY created DESC LIMIT 1
+        """, (code, [TAROT_REPLACEMENT_CONSENT, TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_SAVED])).fetchone()
+        return row["action"] if row else None
+
+    @staticmethod
+    def replay_frozen(row, on_card):
+        if on_card is None:
+            return
+        if row["payload"] is not None:
+            for index, text in enumerate(row["payload"]["card_previews"]):
+                on_card(index, text)
+        else:
+            for index, saved in sorted(row["frozen_cards"].items(), key=lambda item: int(item[0])):
+                on_card(int(index), saved["text"])
+
+    async def read_formal(self, body, report_id, network, *, on_card=None, trace_id=None):
+        reference = body.draw_reference
+        key = (report_id, self.preview_input_hash(body))
+        try:
+            plan = await asyncio.to_thread(self.bind_draw_plan, body, report_id, reference) if reference else None
+            row = await asyncio.to_thread(self.formal_report, key, body=body, recovery_network=network)
+            if row["reading"] is not None:
+                return row
+            if row["failure_code"] == "tarot_report_source_missing" or row["payload"] is not None:
+                stored = await asyncio.to_thread(self.previous_paid_reading, report_id, body)
+                if stored is not None:
+                    try:
+                        return await asyncio.to_thread(self.complete_formal, key, stored, retain_legacy=row["payload"])
+                    except InvalidBaziReport:
+                        self.replay_frozen(row, on_card)
+                        await asyncio.to_thread(self.save_formal_failure, key, "tarot_frozen_conflict")
+                        raise
+            self.replay_frozen(row, on_card)
+            if row["failure_code"]:
+                raise InvalidBaziReport(row["failure_code"])
+            if row["payload"] is not None:
+                await asyncio.to_thread(self.enqueue_public_only_formal, key, network, body.background if not reference else None)
+            if reference:
+                body = TarotRequest.model_validate(body.model_dump(exclude={"draw_reference", "background"}))
+            return await self.read(body, network, plan, on_card=on_card, report_id=report_id,
+                                   trace_id=trace_id, formal_key=key)
+        except InvalidBaziReport as error:
+            code = str(error)
+            if code in ("tarot_frozen_conflict", "tarot_report_source_missing"):
+                raise HTTPException(409, code) from None
+            raise HTTPException(503, "upstream_unavailable") from None
+        except psycopg.OperationalError:
+            raise HTTPException(503, "tarot_report_recovering") from None
+        except (TimeoutError, httpx.HTTPError):
+            raise HTTPException(503, "upstream_unavailable") from None
+
+    async def generate_formal(self, body, network, key, plan, formal_key, publish):
+        job_key = formal_report_job_key(formal_key)
+        async with asyncio.timeout(95):
+            while True:
+                acquiring = asyncio.create_task(asyncio.to_thread(self.lock_formal, job_key))
+                try:
+                    connection, owner = await asyncio.shield(acquiring)
+                except asyncio.CancelledError:
+                    connection, _ = await acquiring
+                    if connection is not None:
+                        await asyncio.to_thread(connection.close)
+                    raise
+                if connection is not None:
+                    try:
+                        if await asyncio.to_thread(self.claim_formal, owner):
+                            return await self.run_formal_owner(connection, owner, body, network, key, plan, formal_key, publish)
+                    except (FormalReportOwnershipLost, psycopg.OperationalError):
+                        pass
+                    finally:
+                        await asyncio.to_thread(connection.close)
+                row = await asyncio.to_thread(self.formal_report, formal_key)
+                if row["reading"] is not None:
+                    return row
+                self.replay_frozen(row, publish)
+                if row["failure_code"]:
+                    raise InvalidBaziReport(row["failure_code"])
+                await asyncio.sleep(0.25)
+
+    @staticmethod
+    async def watch_formal_connection(connection):
+        try:
+            while True:
+                await asyncio.sleep(1)
+                async with asyncio.timeout(2):
+                    await asyncio.to_thread(connection.execute, "SELECT 1")
+        except (psycopg.Error, TimeoutError):
+            raise FormalReportOwnershipLost from None
+
+    async def run_formal_owner(self, connection, owner, body, network, key, plan, formal_key, publish):
+        work = asyncio.create_task(self.finish_formal(body, network, key, plan, formal_key, publish, owner))
+        watch = asyncio.create_task(self.watch_formal_connection(connection))
+        release = False
+        try:
+            done, _ = await asyncio.wait((work, watch), return_when=asyncio.FIRST_COMPLETED)
+            if watch in done:
+                watch.result()
+            release = True
+            return work.result()
+        except (FormalReportOwnershipLost, psycopg.Error):
+            release = False
+            raise
+        finally:
+            work.cancel()
+            watch.cancel()
+            await asyncio.gather(work, watch, return_exceptions=True)
+            if release:
+                await asyncio.to_thread(self.release_checkout, owner.job_key, owner.lease)
+
+    async def finish_formal(self, body, network, key, plan, formal_key, publish, owner):
+        try:
+            # Re-read under ownership in case the preceding worker already finished.
+            row = await asyncio.to_thread(self.formal_report, formal_key)
+            if row["reading"] is not None:
+                return row
+            if row["failure_code"]:
+                raise InvalidBaziReport(row["failure_code"])
+            self.replay_frozen(row, publish)
+            historical = row["payload"]
+            if historical is not None:
+                texts = historical["card_previews"]
+                if (len(texts) != len(body.cards) or historical["language"] != body.language
+                        or not 3 <= len(historical["summary"]) <= 160
+                        or any(not text or continuation_capacity(text, body.language) < CARD_INTERPRETATION_MIN
+                               for text in texts)):
+                    raise InvalidBaziReport("tarot_frozen_conflict")
+                opening = {"source": "word", "language": body.language, "headline": historical["summary"],
+                           "cards": [{**card.model_dump(include={"id", "reversed"}), "interpretation": text,
+                                      "public_end": len(text)} for card, text in zip(body.cards, texts, strict=True)]}
+                reading = await self.generate(body, network, key, plan, staged=("continuation", opening), formal_owner=owner)
+            else:
+                reading = await self.generate(body, network, key, plan, on_card=publish,
+                                              formal_key=formal_key, frozen=row["frozen_cards"], formal_owner=owner)
+            return await asyncio.to_thread(self.complete_formal, formal_key, reading, retain_legacy=historical, owner=owner)
+        except InvalidBaziReport as error:
+            if str(error) in ("tarot_frozen_conflict", "tarot_frozen_projection"):
+                await asyncio.to_thread(self.save_formal_failure, formal_key, "tarot_frozen_conflict", owner=owner)
+                raise InvalidBaziReport("tarot_frozen_conflict") from None
+            raise
+
     async def generate_staged_preview(self, body, network, key, plan, report_id):
         job_key = STAGED_PREVIEW_JOB_PREFIX + report_id
         async with asyncio.timeout(80):
@@ -1717,16 +2277,19 @@ class TarotReadings:
 
     def checkout_input(self, request_hash):
         with self.store.connect() as db:
-            return db.execute("""
-                SELECT t.question,t.spread_id,t.language,t.topic,t.cards,t.report_id,p.network
+            row = db.execute("""
+                SELECT t.question,t.spread_id,t.language,t.topic,t.cards,t.report_id,p.network,t.claim_code
                 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
                 WHERE t.request_hash=%s AND t.checkout_requested AND t.paid_reading IS NULL AND t.staged_draft_hash IS NULL
                   AND p.sunlands_order_number IS NOT NULL AND p.sunlands_order::jsonb->>'state'='CREATED'
             """, (request_hash,)).fetchone()
+            if row:
+                row["resolution"] = self.report_review_action(db, row.pop("claim_code"))
+            return row
 
     def staged_checkout_reference(self, body):
         with self.store.connect() as db:
-            draft = db.execute("SELECT draft_hash, staged_preview FROM tarot_draw_drafts WHERE report_id=%s",
+            draft = db.execute("SELECT draft_hash, staged_preview, staged_reading FROM tarot_draw_drafts WHERE report_id=%s",
                                (body.report_id,)).fetchone()
         if draft is None:
             return None
@@ -1734,7 +2297,7 @@ class TarotReadings:
             raise HTTPException(409, "tarot_draw_plan_conflict")
         self.bind_draw_plan(body, body.report_id, body.draw_reference)
         preview = draft["staged_preview"]
-        if preview is None:
+        if preview is None or draft["staged_reading"] is None:
             raise HTTPException(409, "tarot_preview_pending")
         if preview["topic"] != body.topic or preview["language"] != body.language:
             raise HTTPException(409, "tarot_draw_plan_conflict")
@@ -1758,18 +2321,38 @@ class TarotReadings:
                 row["staged_failed"] = False
             return row
 
+    def unlock_formal(self, request_hash, reading):
+        with self.store.connect() as db:
+            db.execute("""
+                UPDATE tarot_receipts t SET paid_reading=%s
+                WHERE t.request_hash=%s AND t.paid_reading IS NULL AND EXISTS (
+                    SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash
+                      AND p.provider_order IS NOT NULL)
+            """, (Jsonb(reading), request_hash))
+            row = db.execute("SELECT paid_reading FROM tarot_receipts WHERE request_hash=%s",
+                             (request_hash,)).fetchone()
+        return row["paid_reading"]
+
     def release_checkout(self, key, lease):
         with self.store.connect() as db:
             db.execute("DELETE FROM bazi_reports WHERE cache_key=%s AND lease=%s", (key, lease))
 
-    def save_checkout(self, key, lease, request_hash, reading):
+    def save_checkout(self, key, lease, request_hash, reading, *, replacement=False):
         with self.store.connect() as db:
             # Consume the active lease and save the report in the same transaction.
             active = db.execute("DELETE FROM bazi_reports WHERE cache_key=%s AND lease=%s AND pending_until>%s RETURNING 1",
                                 (key, lease, time())).fetchone()
             if active and reading is not None:
-                return db.execute("UPDATE tarot_receipts SET paid_reading=%s WHERE request_hash=%s AND paid_reading IS NULL",
-                                  (Jsonb(reading), request_hash)).rowcount == 1
+                receipt = db.execute("""
+                    UPDATE tarot_receipts SET paid_reading=%s WHERE request_hash=%s AND paid_reading IS NULL
+                    RETURNING claim_code
+                """, (Jsonb(reading), request_hash)).fetchone()
+                if receipt and replacement:
+                    db.execute("""
+                        INSERT INTO admin_audit(id,report_id,created,actor,action,status,code,note)
+                        VALUES(%s,%s,%s,'system',%s,'succeeded','','')
+                    """, (str(uuid4()), receipt["claim_code"], time(), TAROT_REPLACEMENT_SAVED))
+                return receipt is not None
         return False
 
     def checkout_failed(self, request_hash):
@@ -1782,6 +2365,69 @@ class TarotReadings:
                              (CHECKOUT_JOB_PREFIX + request_hash,)).fetchone()
         return bool(row and row["retry_after"])
 
+    def due_formal_jobs(self, active, available):
+        now = time()
+        with self.store.connect() as db:
+            return db.execute("""
+                SELECT v.report_id, v.input_hash, v.report_context, j.payload AS recovery,
+                       d.report_id IS NOT NULL AS planned
+                FROM bazi_reports j
+                JOIN tarot_report_previews v ON v.report_id=split_part(j.cache_key, ':', 3)
+                    AND v.input_hash=split_part(j.cache_key, ':', 2)
+                LEFT JOIN tarot_draw_drafts d ON d.report_id=v.report_id
+                WHERE j.cache_key LIKE %s AND j.payload IS NOT NULL AND j.expires>%s
+                  AND (j.lease LIKE %s OR j.pending_until<=%s) AND j.cache_key<>ALL(%s)
+                  AND v.reading IS NULL AND v.failure_code IS NULL AND v.report_context IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM pg_locks l WHERE l.locktype='advisory' AND l.granted AND l.objsubid=1
+                         AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                         AND ((l.classid::bigint << 32) | l.objid::bigint)=
+                             hashtextextended(current_schema() || ':' || j.cache_key, 0)
+                  )
+                ORDER BY j.expires LIMIT %s
+            """, (FORMAL_REPORT_JOB_PREFIX + "%", now, FORMAL_OWNER_PREFIX + "%", now, active, available)).fetchall()
+
+    async def resume_formal(self, row):
+        report_id = row["report_id"]
+        recovery = json.loads(row["recovery"])
+        if row["planned"]:
+            body = TarotRequest.model_validate(row["report_context"])
+            plan = await asyncio.to_thread(self.bind_draw_plan, body, report_id)
+        else:
+            body = TarotOverviewRequest.model_validate({**row["report_context"], "background": recovery["background"]})
+            plan = None
+        await self.read(body, recovery["network"], plan, report_id=report_id, trace_id=uuid4().hex,
+                        formal_key=(report_id, row["input_hash"]))
+
+    async def recover_formal_jobs(self, stop):
+        try:
+            while not stop.is_set():
+                for key, task in tuple(self.formal_recovery_tasks.items()):
+                    if task.done():
+                        del self.formal_recovery_tasks[key]
+                        if not task.cancelled() and (error := task.exception()):
+                            READING_LOG.warning("Tarot report recovery failed: %s", type(error).__name__)
+                try:
+                    active = set(self.formal_recovery_tasks)
+                    active.update(task.get_name() for task, _, _ in self.inflight.values()
+                                  if task.get_name().startswith(FORMAL_REPORT_JOB_PREFIX))
+                    available = self.settings.life_generation_concurrency - len(active)
+                    if available > 0 and not self.model_slots.locked():
+                        rows = await asyncio.to_thread(self.due_formal_jobs, list(active), available)
+                        for row in rows:
+                            key = formal_report_job_key((row["report_id"], row["input_hash"]))
+                            self.formal_recovery_tasks[key] = asyncio.create_task(self.resume_formal(row))
+                except psycopg.Error as error:
+                    READING_LOG.warning("Tarot report recovery scan failed: %s", type(error).__name__)
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=1)
+                except TimeoutError:
+                    pass
+        finally:
+            for task in self.formal_recovery_tasks.values():
+                task.cancel()
+            await asyncio.gather(*self.formal_recovery_tasks.values(), return_exceptions=True)
+
     async def recover_checkout_jobs(self, stop):
         while not stop.is_set():
             try:
@@ -1790,7 +2436,7 @@ class TarotReadings:
                     rows = await asyncio.to_thread(self.due_checkout_jobs, list(self.checkout_tasks), available)
                     for row in rows:
                         self.queue_checkout(row["request_hash"])
-                    if self.staged_enabled and not self.model_slots.locked():
+                    if not self.model_slots.locked():
                         for row in await asyncio.to_thread(self.due_staged_jobs, list(self.checkout_tasks), available):
                             self.queue_checkout(row["report_id"], staged=True)
             except Exception as error:
@@ -1809,13 +2455,19 @@ class TarotReadings:
                 LEFT JOIN bazi_reports j ON j.cache_key=%s || t.request_hash
                 WHERE t.checkout_requested AND t.paid_reading IS NULL AND t.staged_draft_hash IS NULL
                   AND p.sunlands_order_number IS NOT NULL
+                  AND (EXISTS (SELECT 1 FROM tarot_report_previews v WHERE v.report_id=t.report_id
+                        AND (t.preview_input_hash IS NULL OR t.preview_input_hash=v.input_hash)
+                        AND v.reading IS NULL AND v.failure_code IS NULL AND (v.payload IS NOT NULL OR v.frozen_cards<>'{}'))
+                    OR (p.provider_order IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM admin_audit a WHERE a.report_id=t.claim_code AND a.status='succeeded' AND a.action=%s)))
                   AND p.sunlands_order::jsonb->>'state'='CREATED'
                   AND (p.provider_order IS NOT NULL OR (%s AND t.created_at>%s
                        AND p.sunlands_order::jsonb->>'tarotPreparationOnly' IS DISTINCT FROM 'true'))
                   AND COALESCE(j.pending_until,0)<=%s AND COALESCE(j.retry_after,0)=0
                   AND t.request_hash<>ALL(%s)
                 ORDER BY (p.provider_order IS NOT NULL) DESC,t.created_at LIMIT %s
-            """, (CHECKOUT_JOB_PREFIX, self.settings.tarot_checkout_enabled, now - 86400, now, active, available)).fetchall()
+            """, (CHECKOUT_JOB_PREFIX, TAROT_REPLACEMENT_CONSENT, self.settings.tarot_checkout_enabled,
+                  now - 86400, now, active, available)).fetchall()
 
     def due_staged_jobs(self, active, available):
         with self.store.connect() as db:
@@ -1824,12 +2476,20 @@ class TarotReadings:
                 LEFT JOIN bazi_reports j ON j.cache_key=%s || d.report_id
                 WHERE d.staged_preview IS NOT NULL AND d.staged_reading IS NULL AND NOT d.staged_failed
                   AND COALESCE(j.pending_until,0)<=%s AND (%s || d.report_id)<>ALL(%s)
+                  AND (%s OR EXISTS (
+                      SELECT 1 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                      WHERE t.staged_draft_hash=d.draft_hash AND t.report_id=d.report_id AND t.checkout_requested
+                        AND p.provider_order=p.sunlands_gateway || '/' || p.sunlands_order_number
+                        AND p.sunlands_order::jsonb->>'paymentStatus'='PAID'
+                  ))
                 ORDER BY d.updated_at LIMIT %s
-            """, (STAGED_CONTINUATION_JOB_PREFIX, time(), STAGED_CONTINUATION_JOB_PREFIX, active, available)).fetchall()
+            """, (STAGED_CONTINUATION_JOB_PREFIX, time(), STAGED_CONTINUATION_JOB_PREFIX,
+                  active, self.staged_enabled, available)).fetchall()
 
     async def stop_checkout_jobs(self):
-        tasks = [*self.checkout_tasks.values(),
-                 *(job[0] for job in self.inflight.values() if job[0].get_name().startswith(STAGED_PREVIEW_JOB_PREFIX))]
+        tasks = [*self.checkout_tasks.values(), *self.detached_previews.values(),
+                 *(job[0] for job in self.inflight.values() if job[0].get_name().startswith(
+                     (STAGED_PREVIEW_JOB_PREFIX, FORMAL_REPORT_JOB_PREFIX)))]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1851,7 +2511,11 @@ class TarotReadings:
                     if preview["language"] != body.language or preview["topic"] != body.topic:
                         raise HTTPException(409, "tarot_draw_plan_conflict")
                     return preview
-                return await self.read(full_request, network, plan, report_id=reference.report_id, trace_id=trace_id)
+                return await self.read(full_request, network, plan, on_card=on_card,
+                                       report_id=reference.report_id, trace_id=trace_id)
+            measurement = request.headers.get("x-tarot-report", "")
+            if re.fullmatch(r"MIRA-[A-Z0-9-]{1,43}", measurement):
+                return await self.read(body, network, on_card=on_card, observed_report=measurement)
             return await self.read(body, network, on_card=on_card)
         except (InvalidBaziReport, TimeoutError, httpx.HTTPError):
             raise HTTPException(503, "upstream_unavailable") from None
@@ -1876,7 +2540,8 @@ class TarotReadings:
                 db.execute("UPDATE tarot_draw_drafts SET drawn_cards=%s WHERE report_id=%s", (Jsonb(draws), report_id))
             return {"question_plan": row["question_plan"], "question": row["original_question"], "background": row["background"]}
 
-    async def read(self, body, network, plan=None, *, on_card=None, report_id=None, trace_id=None, phase="preview", staged=None):
+    async def read(self, body, network, plan=None, *, on_card=None, report_id=None, trace_id=None, phase="preview", staged=None,
+                   observed_report=None, formal_key=None):
         if not self.enabled:
             raise HTTPException(503, "provider_unconfigured")
         # An already verified draw can reuse the reading across preview and checkout, even after a network change.
@@ -1884,6 +2549,8 @@ class TarotReadings:
         key_material = f"{scope}\n{type(body).__name__}\n{body.model_dump_json(exclude_none=True)}\n{json.dumps(plan, sort_keys=True)}"
         if staged:
             key_material += f"\n{staged[0]}"
+        if formal_key:
+            key_material += f"\nformal:{formal_key[1]}"
         key = hashlib.sha256(key_material.encode()).hexdigest()
         cached = self.cache.get(key)
         if cached and cached[0] > monotonic():
@@ -1898,12 +2565,14 @@ class TarotReadings:
             card_texts, listeners = {}, set()
 
             def publish(index, text):
+                if formal_key and index in card_texts:
+                    return
                 card_texts[index] = text
                 for listener in listeners:
                     listener(index, text)
 
             # A refresh can join the same generation and see the sentences already streamed.
-            stream = isinstance(body, TarotOverviewRequest) or on_card is not None
+            stream = isinstance(body, TarotOverviewRequest) or report_id is not None or on_card is not None
             if report_id:
                 task_id = uuid4().hex
                 def observe(event, **data):
@@ -1912,7 +2581,10 @@ class TarotReadings:
                 timing = report_timing_context.set(observe)
                 usage = report_usage_context.set((report_id, phase))
                 try:
-                    if staged and staged[0] == "preview":
+                    if formal_key:
+                        task = asyncio.create_task(self.generate_formal(body, network, key, plan, formal_key, publish),
+                                                   name=formal_report_job_key(formal_key))
+                    elif staged and staged[0] == "preview":
                         task = asyncio.create_task(self.generate_staged_preview(body, network, key, plan, report_id),
                                                    name=STAGED_PREVIEW_JOB_PREFIX + report_id)
                     elif staged:
@@ -1926,6 +2598,22 @@ class TarotReadings:
                 task = asyncio.create_task(self.generate(body, network, key, plan, on_card=publish if stream else None))
             job = self.inflight[key] = task, card_texts, listeners
             task.add_done_callback(lambda completed: self.finish(key, completed))
+            observed_report = report_id or observed_report
+            if observed_report and phase not in ("checkout", "tarot_continuation"):
+                started = monotonic()
+                stage = "preview"
+                self.observe_generation(observed_report, stage, "generation_started", time())
+
+                def generation_result(completed):
+                    error = completed.exception() if not completed.cancelled() else None
+                    code = "generation_cancelled" if completed.cancelled() else (
+                        error.detail if isinstance(error, HTTPException) and isinstance(error.detail, str)
+                        else "generation_failed" if error else None
+                    )
+                    self.observe_generation(observed_report, stage, "generation_failed" if code else "generation_succeeded",
+                                            time(), elapsed=round((monotonic() - started) * 1000), code=code)
+
+                task.add_done_callback(generation_result)
         task, card_texts, listeners = job
         if on_card is not None:
             for index, text in card_texts.items():
@@ -1941,14 +2629,40 @@ class TarotReadings:
         if not task.cancelled():
             task.exception()
 
-    async def generate(self, body, network, key, plan=None, *, on_card=None, staged=None):
+    def observe_generation(self, report_id, phase, event, timestamp, *, elapsed=None, code=None):
+        if len(self.generation_observations) >= 64:
+            return
+        if code is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", code):
+            code = "generation_failed"
+
+        def save():
+            try:
+                with self.store.connect() as db:
+                    db.execute("SET LOCAL lock_timeout = '100ms'")
+                    db.execute("""
+                        INSERT INTO tarot_activity(id,visitor_hash,event,report_id,occurred_at,context)
+                        VALUES(%s,'server',%s,%s,to_timestamp(%s),%s)
+                    """, (uuid4(), event, report_id, timestamp, Jsonb({"phase": phase,
+                          "duration_ms": elapsed, "code": code})))
+            except Exception as error:
+                READING_LOG.warning("Tarot generation observation skipped: %s", type(error).__name__)
+
+        task = asyncio.create_task(asyncio.to_thread(save))
+        self.generation_observations.add(task)
+        task.add_done_callback(self.generation_observations.discard)
+
+    async def generate(self, body, network, key, plan=None, *, on_card=None, staged=None, formal_key=None, frozen=None,
+                       formal_owner=None):
         observe = report_timing_context.get()
         if observe:
             observe("task_started", timestamp=time())
-        if ((not staged or staged[0] != "continuation") and not await asyncio.to_thread(
-                self.store.reserve_roxy, [network], self.settings.fortune_per_minute, self.settings.fortune_network_per_day)):
-            raise HTTPException(429, "too_many_requests")
-        overview = isinstance(body, TarotOverviewRequest)
+        if not staged or staged[0] != "continuation":
+            admitted = (await asyncio.to_thread(self.admit_formal, formal_owner, network) if formal_owner else
+                        await asyncio.to_thread(self.store.reserve_roxy, [network], self.settings.fortune_per_minute,
+                                                self.settings.fortune_network_per_day))
+            if not admitted:
+                raise HTTPException(429, "too_many_requests")
+        overview = isinstance(body, TarotOverviewRequest) and not (formal_key or staged)
         async with asyncio.timeout(50 if overview else 75):
             spread_name, spread_purpose, positions = SPREAD_DEFINITIONS[body.spread_id]
             cards = [
@@ -1980,7 +2694,7 @@ class TarotReadings:
                     bundle["question_analysis"] = question_plan["analysis"][body.language]
                 for card, position in zip(cards, question_plan["positions"], strict=True):
                     card.update(position_name=position["name"][body.language], position_question=position["question"][body.language])
-            elif overview and body.background:
+            elif isinstance(body, TarotOverviewRequest) and body.background:
                 bundle["background"] = body.background
             scope = bundle.get("question_context", {}).get("scope", {})
             question_times = future_timeframes(bundle["question"], body.language)
@@ -1998,27 +2712,58 @@ class TarotReadings:
                     cards[position]["required_timeframe"] = timeframe
             writer = self.preview_writer if overview else self.full_writer
             published = {}
+            frozen = dict(frozen or {})
+            checked_cards = {int(index) for index in frozen}
+            attempt = 0
 
-            def progress(raw):
-                # Only send complete, verified interpretations to the browser.
-                if not writer.config.key or writer.config.key not in raw:
+            async def progress(raw):
+                if writer.config.key and writer.config.key in raw:
+                    return
+                if overview:
                     publish_card_interpretations(raw, bundle, published, on_card)
+                elif attempt == 0:
+                    if formal_key:
+                        cards = []
+                        publish_full_card_excerpts(raw, bundle, checked_cards, on_card,
+                                                   on_validated=lambda index, card: cards.append((index, card)))
+                        for index, card in cards:
+                            saved = await asyncio.to_thread(self.save_frozen_card, formal_key, index, card, owner=formal_owner)
+                            frozen[str(index)] = saved
+                            on_card(index, saved["text"])
+                    else:
+                        publish_full_card_excerpts(raw, bundle, checked_cards, on_card)
 
             waiting = monotonic()
             async with self.model_slots:
                 if observe:
                     observe("model_slot_acquired", duration_ms=round((monotonic() - waiting) * 1000, 2), timestamp=time())
-                progress_token = report_progress_context.set(progress) if overview and on_card is not None else None
+                progress_token = report_progress_context.set(progress) if on_card is not None else None
                 try:
-                    correction = None
+                    correction = resume_card_draft(frozen, len(body.cards)) if frozen else None
                     for attempt in range(2):
                         try:
+                            if formal_owner is not None:
+                                await asyncio.to_thread(self.check_formal_owner, formal_owner)
                             story = await writer.write(bundle, correction=correction)
+                            check_frozen_cards(story["cards"], frozen)
                             break
                         except InvalidBaziReport as error:
+                            code = str(error)
+                            for field, path in (error.repair_fields or {}).items():
+                                if len(path) >= 2 and path[0] == "cards" and str(path[1]) in frozen:
+                                    if len(path) == 2 or path[2] in ("id", "reversed", "interpretation") and (
+                                        not error.repair_spans or error.repair_spans[field][0] < frozen[str(path[1])]["public_end"]
+                                    ):
+                                        raise InvalidBaziReport("tarot_frozen_conflict") from None
+                                if staged and staged[0] == "continuation":
+                                    if path[0] == "headline" or (
+                                        len(path) == 3 and path[0] == "cards" and path[2] == "interpretation"
+                                        and error.repair_spans
+                                        and error.repair_spans[field][0] < len(staged[1]["cards"][path[1]]["interpretation"])
+                                    ):
+                                        raise InvalidBaziReport("tarot_frozen_conflict") from None
                             if attempt:
                                 raise
-                            code = str(error)
                             if observe:
                                 observe("validation_rejected", code=code if re.fullmatch(r"[a-zA-Z0-9_]+", code) else "invalid_report")
                             fast_errors = ("upstream_status_400", "upstream_status_403", "upstream_status_404")
@@ -2057,11 +2802,13 @@ class TarotReadings:
                                 if overview:
                                     writer = self.writer
                             elif not overview and code in ("tarot_prose", "tarot_structure", "tarot_cards", "incomplete"):
-                                # Rerun the complete reading so the opening and conclusion stay aligned.
-                                bundle = {**bundle, "retry_issue": error.field_errors or [
-                                    "Return a complete JSON reading with every drawn card in the supplied order and orientation.",
-                                ]}
-                                READING_LOG.info("Retrying a complete tarot reading after %s", code)
+                                if frozen:
+                                    correction = resume_card_draft(frozen, len(body.cards))
+                                else:
+                                    bundle = {**bundle, "retry_issue": error.field_errors or [
+                                        "Return a complete JSON reading with every drawn card in the supplied order and orientation.",
+                                    ]}
+                                    READING_LOG.info("Retrying a complete tarot reading after %s", code)
                             elif overview and writer is not self.writer and code in ("tarot_structure", "tarot_cards"):
                                 writer = self.writer
                                 if observe:
@@ -2072,7 +2819,7 @@ class TarotReadings:
                     if progress_token is not None:
                         report_progress_context.reset(progress_token)
         result = {"source": "word", "language": body.language, **story}
-        if staged:
+        if staged or formal_key:
             return result
         self.cache[key] = (monotonic() + 600, result)
         while len(self.cache) > 128:
@@ -2307,37 +3054,83 @@ def tarot_router(readings):
             if body.draw_reference is None:
                 raise HTTPException(422, "tarot_test_draw_required")
 
+        observed = request.headers.get("x-tarot-report", "")
+        if full_report_test or not re.fullmatch(r"MIRA-[A-Z0-9-]{1,43}", observed) or (
+            body.draw_reference and observed != body.draw_reference.report_id):
+            observed = None
+        preview_id = None
+        if not full_report_test:
+            legacy_id = request.headers.get("x-tarot-preview-id", "")
+            if body.draw_reference:
+                preview_id = body.draw_reference.report_id
+            elif re.fullmatch(r"MIRA-[A-Z0-9-]{1,43}", legacy_id):
+                preview_id = legacy_id
+            else:
+                preview_id = observed
+
         async def report_payload(on_card=None):
-            story = await readings.read_for_request(body, request, on_card=on_card, allow_staged=not full_report_test)
+            try:
+                formal_id = body.draw_reference.report_id if full_report_test else preview_id
+                using_staged = readings.staged_enabled and body.draw_reference and not full_report_test
+                if formal_id and not using_staged:
+                    network = "tarot:network:" + readings.store.hash(request.client.host if request.client else "unknown")
+                    row = await readings.read_formal(body, formal_id, network, on_card=on_card,
+                                                     trace_id=getattr(request.state, "tarot_trace_id", None))
+                    if full_report_test:
+                        return {"test_reading": row["reading"]}
+                    public = row["payload"]
+                else:
+                    story = await readings.read_for_request(body, request)
+                    frozen = story if "topic" in story else None
+                    public = {
+                        "source": story["source"], "language": story["language"],
+                        "base_meanings": [card["meaning"] for card in story["cards"]],
+                        **tarot_public_text(story, excerpts=bool(body.draw_reference), frozen=frozen),
+                    }
+                    if using_staged:
+                        ready, failed = await asyncio.to_thread(readings.staged_complete, formal_id)
+                        if not ready:
+                            readings.replay_frozen({"payload": public}, on_card)
+                            if failed:
+                                raise HTTPException(503, "upstream_unavailable")
+                            public["ready_for_payment"] = False
+                if (not public["summary"].strip() or len(public["card_previews"]) != len(body.cards)
+                        or any(not text.strip() for text in public["card_previews"])):
+                    raise HTTPException(503, "upstream_unavailable")
+            except Exception as error:
+                if observed:
+                    code = error.detail if isinstance(error, HTTPException) and isinstance(error.detail, str) else "preview_request_failed"
+                    readings.observe_generation(observed, "preview", "report_response_failed", time(), code=code)
+                raise
+            if observed:
+                readings.observe_generation(observed, "preview", "report_response_succeeded", time())
             if body.draw_reference:
                 log_tarot_timing("reading_response", report_id=body.draw_reference.report_id, trace_id=trace_id,
-                                 duration_ms=round((monotonic() - arrived) * 1000, 2), mode="test_full" if full_report_test else "preview")
-            if full_report_test:
-                return {"test_reading": story}
-            frozen = story if "topic" in story else None
-            return {
-                "source": story["source"], "language": story["language"],
-                "base_meanings": [card["meaning"] for card in story["cards"]],
-                **tarot_public_text(story, excerpts=bool(body.draw_reference), frozen=frozen),
-            }
+                                 duration_ms=round((monotonic() - arrived) * 1000, 2), mode="preview")
+            return public
 
         if request.headers.get("accept") != "text/event-stream":
             return await report_payload()
 
         async def report_events():
             events = asyncio.Queue()
+            listening = True
+
+            def publish(event):
+                if listening:
+                    events.put_nowait(event)
 
             def on_card(index, text):
-                events.put_nowait({"type": "card", "index": index, "text": text})
+                publish({"type": "card", "index": index, "text": text})
 
             async def write_report():
                 try:
-                    events.put_nowait({"type": "result", "report": await report_payload(on_card)})
+                    publish({"type": "result", "report": await report_payload(on_card)})
                 except HTTPException as error:
-                    events.put_nowait({"type": "error", "code": error.detail})
+                    publish({"type": "error", "code": error.detail})
                 except Exception:
                     READING_LOG.exception("Tarot report stream failed")
-                    events.put_nowait({"type": "error", "code": "upstream_unavailable"})
+                    publish({"type": "error", "code": "upstream_unavailable"})
 
             task = asyncio.create_task(write_report())
             try:
@@ -2347,8 +3140,15 @@ def tarot_router(readings):
                     if event["type"] != "card":
                         return
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                listening = False
+                key = (preview_id, readings.preview_input_hash(body)) if preview_id and not task.done() else None
+                if key and key not in readings.detached_previews:
+                    # Keep one writer alive after disconnect so its validated result is saved.
+                    readings.detached_previews[key] = task
+                    task.add_done_callback(lambda _: readings.detached_previews.pop(key, None))
+                else:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
         return StreamingResponse(report_events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no",

@@ -215,6 +215,14 @@ class LifeCardPayments:
             except (OSError, ValueError):
                 PAYMENT_LOG.warning("Could not preload Sunlands TLS configuration; using default verification")
 
+    def tarot_conversion_mode(self, origin):
+        host = urlsplit(origin).hostname
+        if host in {"fatespread.top", "www.fatespread.top"}:
+            return "line_friend"
+        if host in {"fatehoro.top", "www.fatehoro.top"} or origin in self.tarot_return_pages:
+            return "h5_payment"
+        return None if self.settings.tarot_checkout_enabled else "line_friend"
+
     @property
     def sunlands_ready(self):
         s = self.settings
@@ -1126,10 +1134,11 @@ class LifeCardPayments:
             if not valid:
                 raise HTTPException(409, "life_payment_verification_failed")
         wallet = self._sunlands_wallet(order)
+        is_tarot = order["tarot_receipt_hash"] is not None
         if details.get("paymentStatus") == "PAID" and order["provider_order"] == provider_order:
             if notification is not None and notification["subOrderNumber"] != details.get("verifiedSubOrderNumber"):
                 raise HTTPException(409, "life_payment_verification_failed")
-            if not (order["tarot_receipt_hash"] and (
+            if not (is_tarot and (
                 source == "admin" or (notification is not None and (wallet or {}).get("previousBankOrders"))
             )):
                 return True
@@ -1180,7 +1189,7 @@ class LifeCardPayments:
                 checks["subOrderNumber"] = details["subOrderNumbers"] == [check["subOrderNumber"]]
             if notification is not None:
                 checks["callback.subOrderNumber"] = notification["subOrderNumber"] == check["subOrderNumber"]
-            verified_tarot_identity = bool(order["tarot_receipt_hash"] and all(checks.values()) and pay.get("currency") == "THB")
+            verified_tarot_identity = is_tarot and all(checks.values()) and pay.get("currency") == "THB"
             for key, value in (("totalAmount", result.get("totalAmount")), ("item.totalAmount", line.get("totalAmount"))):
                 try:
                     checks[key] = Decimal(str(value)) == amount
@@ -1215,16 +1224,18 @@ class LifeCardPayments:
             else:
                 paid = result["orderStatus"] == "PAID"
                 check["status"] = "PAID" if paid else "PENDING"
-                if not paid and received == 0 and remaining == amount and notification is None:
+                if (not paid and received == 0 and remaining == amount and notification is None
+                        and (is_tarot or not (wallet or {}).get("closedBankOrders"))):
                     closed_bank_orders = self._closed_sunlands_bank_orders(order, line, pay)
                     if closed_bank_orders and closed_bank_orders != (wallet or {}).get("closedBankOrders"):
-                        # The order must also be closed for the current cashier attempt.
+                        # A cancelled bank flow alone does not prove the cashier attempt has closed.
                         if source == "wallet_retry":
                             closed_bank_orders = None
                         else:
                             try:
+                                checkout_order = self._sunlands_view(order, for_checkout=True)
                                 _, methods, check_payment, status = await self._sunlands_checkout(
-                                    self._sunlands_view(order, for_checkout=True), "zh-CN", gateway=gateway,
+                                    checkout_order, "zh-CN", gateway=gateway,
                                 )
                             except HTTPException:
                                 closed_bank_orders = None
@@ -1284,7 +1295,7 @@ class LifeCardPayments:
                 if closed_bank_orders:
                     saved["tarotWallet"]["closedBankOrders"] = closed_bank_orders
                     saved["tarotWallet"].pop("redirectUrl", None)
-                else:
+                elif is_tarot:
                     saved["tarotWallet"].pop("closedBankOrders", None)
             if paid:
                 if not self._assign_receipt(db, order, provider_order):

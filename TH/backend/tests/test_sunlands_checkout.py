@@ -18,8 +18,21 @@ from backend.app.main import create_app
 from backend.app.life_card_payments import (
     LifeCardPayments, SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER,
 )
-from backend.app.tarot_readings import TarotReadings
+from backend.app.tarot_readings import TarotOverviewRequest, TarotReadings
 from backend.tests.test_life_reports import HEADERS, client, finish, preview, story_for, thai_story_for, sunlands_phone_response
+
+
+def save_tarot_preview(app, settings, checkout, reading=None):
+    body = TarotOverviewRequest.model_validate({
+        name: value for name, value in checkout.items() if name in TarotOverviewRequest.model_fields
+    })
+    readings = TarotReadings(app.state.life_reports.store, settings, asyncio.Semaphore(1))
+    key = (checkout["report_id"], readings.preview_input_hash(body))
+    readings.formal_report(key, body=body)
+    reading = reading or {"source": "word", "language": body.language, "summary": "Fixture summary",
+                          "cards": [{**card.model_dump(), "meaning": "Fixture meaning",
+                                     "interpretation": "Fixture preview, followed by a longer report."} for card in body.cards]}
+    return readings.complete_formal(key, reading)["payload"]
 
 
 def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, monkeypatch):
@@ -58,7 +71,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     form_data = {"question": "这件事应该怎么处理？", "spread_id": "single", "language": "zh", "topic": "general",
                  "cards": [{"id": 0, "reversed": True}], "request_key": "a" * 32, "report_id": "MIRA-CHECKOUT-1"}
     checkout_key = {name: form_data[name] for name in ("request_key", "report_id")}
-    story = {"language": "zh", "summary": "测试用合成塔罗解读。", "next_step": "写下能确认的事实。",
+    story = {"source": "word", "language": "zh", "summary": "测试用合成塔罗解读。", "next_step": "写下能确认的事实。",
              "cards": [{"id": 0, "reversed": True, "meaning": "测试牌意内容。", "interpretation": "测试付费解读内容。"}]}
     amount, amount_thb = 3200, "32.00"
     settings = Settings(database_url=postgres_url, app_env="development" if lan_preview else "production",
@@ -78,8 +91,8 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     purchase_calls = []
     line_pay = "FM_ANTOM_LINEPAY"
     true_money = "FM_ANTOM_TRUEMONEY"
-    state = {"amount": amount_thb, "status": "UNPAID", "enabled": False, "generation_attempts": 0,
-             "release_reading": False, "unavailable": True, "truemoney_limit": "1.00", "deny_create": lost_response,
+    state = {"amount": amount_thb, "status": "UNPAID", "generation_attempts": 0,
+             "truemoney_limit": "1.00", "deny_create": lost_response,
              "connect_timeout": not prepare_first}
 
     def send_purchase(pixel, token, event):
@@ -89,15 +102,9 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
 
     monkeypatch.setattr("backend.app.life_card_payments.send_meta_event", send_purchase)
 
-    async def read(self, body, network):
-        from fastapi import HTTPException
-        assert body.cards[0].reversed and body.question == form_data["question"]
+    async def read(self, *args, **kwargs):
         state["generation_attempts"] += 1
-        while not state["release_reading"]:
-            await asyncio.sleep(.01)
-        if state["unavailable"]:
-            raise HTTPException(503, "upstream_unavailable")
-        return story
+        pytest.fail("A completed report must never call the model at checkout")
 
     def gateway(request):
         calls.append(request.url.path)
@@ -163,7 +170,6 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
                                   "paidAmount": received, "payDetails": state.get("pay_details", [])}}],
         }]})
 
-    monkeypatch.setattr(TarotReadings, "enabled", property(lambda self: state["enabled"]))
     monkeypatch.setattr(TarotReadings, "read", read)
     app = create_app(settings)
     payments = sunlands_order_only(app, monkeypatch, gateway)
@@ -199,10 +205,15 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert http.post(unknown_origin + path + "/prepare", json=form_data).status_code == 409
         assert http.post("/api/tarot/receipts", json=form_data).status_code == 403
         assert http.post(path, json={**checkout, "method": "FM_PAYPAL"}).status_code == 422
-        preparation_failed = http.post(path, json=checkout)
-        assert preparation_failed.status_code == 503 and preparation_failed.json()["code"] == "tarot_checkout_reading_unavailable"
+        for target, body in ((path, checkout), (path + "/prepare", form_data)):
+            denied = http.post(target, json=body)
+            assert denied.status_code == 409 and denied.json()["code"] == "tarot_preview_pending"
         assert calls == []
-        state.update(enabled=True, truemoney_limit=amount_thb)
+        public = save_tarot_preview(app, settings, form_data, story)
+        other_draw = {**checkout, "cards": [{"id": 0, "reversed": False}]}
+        assert http.post(path, json=other_draw).json()["code"] == "tarot_preview_pending"
+        assert calls == []
+        state.update(truemoney_limit=amount_thb)
         wallet_headers = {"User-Agent": wallet_user_agent}
         first_checkout = {**checkout, "method": first_wallet}
         other_checkout = {**checkout, "method": line_pay if first_wallet == true_money else true_money}
@@ -299,7 +310,8 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             if late:
                 state["settle_on_quote"] = True
                 result = http.post(path, json=other_checkout, headers=wallet_headers).json()
-                assert result["state"] == "paid_generating" and "redirect_url" not in result
+                assert result["state"] == "paid" and "redirect_url" not in result
+                assert result["reading"] == story and state["generation_attempts"] == 0
                 assert result["order_reference"] == reference and wallet_launches == [first_wallet]
                 return
             state["query_error"] = "unavailable"
@@ -366,42 +378,17 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert reported["user_data"]["client_user_agent"] == wallet_user_agent
         completed_order = json.loads(payments.from_sunlands_number(number)["sunlands_order"])
         assert completed_order["tarotWallet"]["metaPurchase"] == {}
-        generating = {**order_info, "state": "paid_generating", "claim_code": code, "purchase_event": purchase}
-        assert http.post(status, json=checkout_key).json() == generating
-        assert http.post(path, json=checkout).json() == generating
-        assert app.state.h5_admin.lookup_tarot_receipt(code, "fixture") == {
-            "payment": {**reconciliation, "state": "paid_waiting_report"},
-        }
-        assert state["generation_attempts"] == 1
+        paid = {**order_info, "state": "paid", "claim_code": code, "purchase_event": purchase, "reading": story}
+        assert http.post(status, json=checkout_key).json() == paid
+        assert http.post(path, json=checkout).json() == paid
+        assert app.state.h5_admin.lookup_tarot_receipt(code, "fixture")["paid_reading"] == story
+        assert story["cards"][0]["interpretation"].startswith(public["card_previews"][0])
+        assert state["generation_attempts"] == 0
 
     assert first_client.is_closed
-    # In the local preview, verify that a paid status request can resume the job before a recovery scan.
-    if lan_preview:
-        async def wait_without_scanning(self, stop):
-            await stop.wait()
-
-        monkeypatch.setattr(TarotReadings, "recover_checkout_jobs", wait_without_scanning)
     restarted = create_app(settings)
     with TestClient(restarted, base_url=origin) as http:
-        def wait_for_state(expected):
-            deadline = monotonic() + 3
-            while monotonic() < deadline:
-                result = http.post(status, json=checkout_key).json()
-                if result["state"] == expected:
-                    return result
-                sleep(.01)
-            pytest.fail(f"Expected checkout state {expected}")
-
-        state["release_reading"] = True
-        assert wait_for_state("paid_report_failed") == {**generating, "state": "paid_report_failed"}
-        assert state["generation_attempts"] == 2
-        with payments.store.connect() as db:
-            db.execute("UPDATE bazi_reports SET retry_after=1 WHERE cache_key=%s",
-                       ("tarot-checkout:" + order["tarot_receipt_hash"],))
-        state["unavailable"] = False
-        assert http.post(status + "?retry_report=true", json=checkout_key).json() == generating
-        paid = {**generating, "state": "paid", "reading": story}
-        assert wait_for_state("paid") == paid
+        assert http.post(status + "?retry_report=true", json=checkout_key).json() == paid
         restored = http.post(status, json=return_keys[-1]).json()
         report_snapshot = restored.pop("report")
         assert restored == paid and report_snapshot.pop("created_at") > 0
@@ -409,7 +396,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert http.post(path, json=checkout).json() == paid
         assert restarted.state.h5_admin.lookup_tarot_receipt(code, "fixture")["paid_reading"] == story
         assert restarted.state.h5_admin.lookup_tarot_receipt(reference, "fixture")["payment"] == {**reconciliation, "state": "paid"}
-        assert state["generation_attempts"] == 3
+        assert state["generation_attempts"] == 0
         assert calls.count(SUNLANDS_CREATE_ORDER) == (2 if lost_response or not prepare_first else 1)
         assert calls.count(SUNLANDS_QUERY_ORDER) == (13 if lost_response else 4)
         assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if lost_response else 1)
@@ -430,7 +417,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             state["query_error"] = "unavailable"
             audit = asyncio.run(restarted.state.h5_admin.recheck_tarot_receipt(reference, "fixture"))
             assert audit["payment"] == flagged and audit["check_error"] == "life_payment_check_unavailable"
-            assert state["generation_attempts"] == 3
+            assert state["generation_attempts"] == 0
             asyncio.run(other_worker.report_tarot_purchases())
             assert len(purchase_calls) == 2
 
@@ -477,6 +464,7 @@ def test_tarot_uncertain_creation_reuses_the_original_order(postgres_url, monkey
     monkeypatch.setattr(TarotReadings, "queue_checkout", lambda *_: None)
     app = create_app(settings)
     payments = sunlands_order_only(app, monkeypatch, upstream)
+    save_tarot_preview(app, settings, checkout)
     path = "/api/tarot/payment"
     with TestClient(app, base_url=origin) as http:
         result = http.post(path, json=checkout)
@@ -553,6 +541,7 @@ def test_tarot_prepare_recovers_an_uncertain_order_without_creating_or_launching
     monkeypatch.setattr(TarotReadings, "queue_checkout", lambda *_: None)
     app = create_app(settings)
     payments = sunlands_order_only(app, monkeypatch, upstream)
+    save_tarot_preview(app, settings, checkout)
     with TestClient(app, base_url=origin) as http:
         result = http.post("/api/tarot/payment/prepare", json=checkout)
         assert result.status_code == 200, result.text

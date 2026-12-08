@@ -1,6 +1,7 @@
 """Save Tarot reports for checkout and customer support."""
 
 from contextlib import asynccontextmanager
+import asyncio
 import hmac
 import json
 import secrets
@@ -16,7 +17,9 @@ from pydantic import Field
 from .life_card_payments import TAROT_RECONCILIATION_WINDOW, sunlands_device_type
 from .meta_conversions import meta_opted_out, meta_user_data
 from .schemas import Input
-from .tarot_readings import TarotDrawReference, TarotRequest
+from .tarot_readings import (
+    TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED, TarotOverviewRequest,
+)
 from .tarot_analytics import log_tarot_timing
 
 RECEIPT_PATH = "/api/tarot/receipts"
@@ -34,8 +37,8 @@ class TarotPaymentReturn(Input):
     return_token: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-class TarotReceiptInput(TarotRequest, TarotReportKey):
-    draw_reference: TarotDrawReference | None = None
+class TarotReceiptInput(TarotOverviewRequest, TarotReportKey):
+    pass
 
 
 class TarotPaymentInput(TarotReceiptInput):
@@ -49,7 +52,8 @@ class TarotReceiptLookup(Input):
 
 class TarotReceiptAction(Input):
     code: str = Field(pattern=rf"^{CLAIM_CODE_FORMAT}$")
-    action: Literal["accept", "mark_sent"]
+    action: Literal["accept", "mark_sent", "replacement_consent", "refund_review"]
+    note: str = Field(default="", max_length=240)
 
 
 def tarot_receipt_router(readings, payments):
@@ -80,8 +84,8 @@ def tarot_receipt_router(readings, payments):
             raise HTTPException(403, "tarot_origin_rejected")
         return page_origin
 
-    def receipt_for(body, request_hash, *, checkout=False, staged_draft_hash=None):
-        saved = body.model_dump(exclude={"request_key", "draw_reference"})
+    def receipt_for(body, request_hash, *, checkout=False, staged_draft_hash=None, preview_input_hash=None):
+        saved = body.model_dump(exclude={"request_key", "draw_reference", "background"})
         cards = Jsonb(saved["cards"])
         with store.connect() as db:
             # Retries keep their existing code, and a code collision draws a different number.
@@ -90,22 +94,27 @@ def tarot_receipt_router(readings, payments):
                 row = db.execute(
                     """
                     INSERT INTO tarot_receipts(request_hash, claim_code, report_id, question, topic, spread_id,
-                                               language, cards, checkout_requested, staged_draft_hash)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                    ON CONFLICT DO NOTHING RETURNING claim_code, paid_reading
+                                               language, cards, checkout_requested, staged_draft_hash, preview_input_hash)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT DO NOTHING RETURNING claim_code, paid_reading, staged_draft_hash
                     """,
                     (request_hash, code, body.report_id, body.question, body.topic, body.spread_id, body.language, cards,
-                     checkout, staged_draft_hash),
+                      checkout, staged_draft_hash, preview_input_hash),
                 ).fetchone()
                 if row is None:
                     row = db.execute(
                         """SELECT claim_code, report_id, question, topic, spread_id, language, cards,
-                                  paid_reading, checkout_requested, staged_draft_hash
-                           FROM tarot_receipts WHERE request_hash=%s""", (request_hash,),
+                                  paid_reading, checkout_requested, staged_draft_hash, preview_input_hash
+                           FROM tarot_receipts WHERE request_hash=%s FOR UPDATE""", (request_hash,),
                     ).fetchone()
-                    if row is not None and (row["checkout_requested"] != checkout or row["staged_draft_hash"] != staged_draft_hash
+                    if row is not None and (row["checkout_requested"] != checkout
+                                            or (staged_draft_hash and row["staged_draft_hash"] != staged_draft_hash)
+                                            or (preview_input_hash and row["preview_input_hash"] not in (None, preview_input_hash))
                                             or any(row[field] != value for field, value in saved.items())):
                         raise HTTPException(409, "tarot_receipt_conflict")
+                    if row is not None and preview_input_hash and row["preview_input_hash"] is None:
+                        db.execute("UPDATE tarot_receipts SET preview_input_hash=%s WHERE request_hash=%s",
+                                   (preview_input_hash, request_hash))
                     if row is None and checkout and db.execute(
                             "SELECT 1 FROM tarot_receipts WHERE report_id=%s AND checkout_requested", (body.report_id,),
                     ).fetchone():
@@ -115,14 +124,19 @@ def tarot_receipt_router(readings, payments):
         raise HTTPException(503, "busy")
 
     def paid_result(receipt, order, request_hash, *, retry=False):
-        if readings.staged_enabled and not payments.verified_sunlands_order(order):
+        staged_receipt = receipt["staged_draft_hash"] is not None
+        if (readings.staged_enabled or staged_receipt) and not payments.verified_sunlands_order(order):
             return order_status(order)
         result = {"claim_code": receipt["claim_code"], "amount": order["amount"], "order_reference": order["reference"]}
         if purchase := payments.tarot_purchase_event(order):
             result["purchase_event"] = purchase
         if receipt["paid_reading"] is not None:
+            with store.connect() as db:
+                action = readings.report_review_action(db, receipt["claim_code"])
+            if action == TAROT_REPLACEMENT_SAVED:
+                result["report_resolution"] = "replacement"
             return {**result, "state": "paid", "reading": receipt["paid_reading"]}
-        if readings.staged_enabled:
+        if staged_receipt:
             staged = readings.staged_payment_result(request_hash, retry=retry)
             if staged:
                 if staged["staged_reading"] is not None:
@@ -130,7 +144,23 @@ def tarot_receipt_router(readings, payments):
                 if not staged["staged_failed"]:
                     readings.queue_checkout(staged["report_id"], staged=True)
                 return {**result, "state": "paid_report_failed" if staged["staged_failed"] else "paid_generating"}
-        # A confirmed buyer can start a missing job without waiting for the recovery loop.
+        formal = readings.formal_for_receipt(request_hash)
+        if formal and formal["reading"] is not None:
+            return {**result, "state": "paid", "reading": readings.unlock_formal(request_hash, formal["reading"])}
+        if reason := readings.formal_review_reason(formal):
+            with store.connect() as db:
+                action = readings.report_review_action(db, receipt["claim_code"])
+            if action == TAROT_REPLACEMENT_CONSENT:
+                if retry or not readings.checkout_failed(request_hash):
+                    readings.queue_checkout(request_hash)
+                failed = readings.checkout_failed(request_hash)
+                return {**result, "state": "paid_report_failed" if failed else "paid_generating",
+                        "report_resolution": "replacement_failed" if failed else "replacement_pending"}
+            return {**result, "state": "paid_report_failed", "report_error": reason,
+                    "report_resolution": "refund_review" if action == TAROT_REFUND_REVIEW else "manual_review"}
+        if formal.get("recovery_pending"):
+            return {**result, "state": "paid_generating"}
+        # A confirmed buyer can resume a known historical report without waiting for the recovery loop.
         if retry or not readings.checkout_failed(request_hash):
             readings.queue_checkout(request_hash)
         state = "paid_report_failed" if readings.checkout_failed(request_hash) else "paid_generating"
@@ -142,8 +172,8 @@ def tarot_receipt_router(readings, payments):
 
     @router.post(RECEIPT_PATH)
     def register_receipt(body: TarotReceiptInput, request: Request):
-        same_origin(request)
-        if settings.tarot_checkout_enabled:
+        origin = same_origin(request)
+        if payments.tarot_conversion_mode(origin) != "line_friend":
             raise HTTPException(403, "tarot_payment_required")
         receipt = receipt_for(body, store.hash(body.request_key))
         return {"claim_code": receipt["claim_code"]}
@@ -151,25 +181,41 @@ def tarot_receipt_router(readings, payments):
     @router.get(PAYMENT_PATH)
     def payment_options(request: Request):
         origin = same_origin(request)
-        if not settings.tarot_checkout_enabled:
+        mode = payments.tarot_conversion_mode(origin)
+        if mode == "line_friend":
             return {"enabled": False, "amount": 0}
+        if not settings.tarot_checkout_enabled:
+            return {"enabled": False, "amount": payments.tarot_amount, "reason": "checkout_disabled"}
         if origin not in payments.tarot_return_pages:
             return {"enabled": False, "amount": payments.tarot_amount, "reason": "return_origin_mismatch"}
         return {"enabled": True, "amount": payments.tarot_amount}
 
     async def checkout(body: TarotReceiptInput, request: Request, *, method=None):
         origin = same_origin(request)
-        if not settings.tarot_checkout_enabled:
+        if not settings.tarot_checkout_enabled or payments.tarot_conversion_mode(origin) == "line_friend":
             raise HTTPException(404, "tarot_checkout_unavailable")
         return_page = payments.tarot_return_pages.get(origin)
         if not return_page:
             raise HTTPException(409, "life_checkout_return_unavailable")
         request_hash = store.hash(body.request_key)
+        order = payments.order_for(None, tarot_receipt_hash=request_hash)
+        if body.draw_reference and body.draw_reference.report_id != body.report_id:
+            raise HTTPException(409, "tarot_draw_plan_conflict")
+        already_paid = order and order["provider_order"] is not None
+        staged_draft_hash = readings.staged_checkout_reference(body) if readings.staged_enabled and not already_paid else None
+        input_hash = None
+        if not (staged_draft_hash or already_paid):
+            preview_input = TarotOverviewRequest.model_validate(body.model_dump(exclude={"report_id", "request_key"}))
+            input_hash = readings.preview_input_hash(preview_input)
+            formal = await asyncio.to_thread(readings.formal_report, (body.report_id, input_hash))
+            if not formal or formal["reading"] is None or formal["failure_code"]:
+                raise HTTPException(409, formal["failure_code"] if formal and formal["failure_code"] else "tarot_preview_pending")
+            if body.draw_reference is not None:
+                await asyncio.to_thread(readings.bind_draw_plan, body, body.report_id, body.draw_reference)
         query = urlencode({"id": body.report_id, "lang": body.language, "payment_return": "1"})
         return_token = payment_return_token(body.report_id, request_hash)
-        staged_draft_hash = readings.staged_checkout_reference(body) if readings.staged_enabled else None
-        receipt = receipt_for(body, request_hash, checkout=True, staged_draft_hash=staged_draft_hash)
-        order = payments.order_for(None, tarot_receipt_hash=request_hash)
+        receipt = receipt_for(body, request_hash, checkout=True, staged_draft_hash=staged_draft_hash,
+                              preview_input_hash=input_hash)
         if order and order["provider_order"] is not None:
             return paid_result(receipt, order, request_hash, retry=method is not None)
         if (order and json.loads(order["sunlands_order"]).get("state") == "CREATED"
@@ -178,8 +224,6 @@ def tarot_receipt_router(readings, payments):
         wallet = payments.sunlands_wallet_status(order)
         if method is None and wallet:
             return order_status(order)
-        if receipt["paid_reading"] is None and not readings.enabled:
-            raise HTTPException(503, "tarot_checkout_reading_unavailable")
         network = "network:" + store.hash(request.client.host if request.client else "unknown")
         language = "th-TH" if body.language == "th" else "zh-CN"
         device_type = sunlands_device_type(request.headers)
@@ -209,9 +253,6 @@ def tarot_receipt_router(readings, payments):
         if method is None:
             await payments.prepare_sunlands_checkout(order, language, device_type, gateway=gateway)
             return {**result, "state": "prepared"}
-        if receipt["paid_reading"] is None:
-            if not staged_draft_hash:
-                readings.queue_checkout(request_hash)
         meta_purchase = None
         if not meta_opted_out(request):
             meta_purchase = {}
@@ -258,7 +299,7 @@ def tarot_receipt_router(readings, payments):
         if isinstance(body, TarotPaymentReturn):
             with store.connect() as db:
                 receipt = db.execute("""
-                    SELECT request_hash, claim_code, paid_reading, question, topic, spread_id, language, cards
+                    SELECT request_hash, claim_code, paid_reading, staged_draft_hash, question, topic, spread_id, language, cards
                     FROM tarot_receipts WHERE report_id=%s AND checkout_requested
                 """, (body.report_id,)).fetchone()
             if not receipt or not hmac.compare_digest(
@@ -281,7 +322,7 @@ def tarot_receipt_router(readings, payments):
             return observed(result)
         request_hash = store.hash(body.request_key)
         with store.connect() as db:
-            receipt = db.execute("SELECT claim_code, paid_reading FROM tarot_receipts WHERE request_hash=%s AND report_id=%s",
+            receipt = db.execute("SELECT claim_code, paid_reading, staged_draft_hash FROM tarot_receipts WHERE request_hash=%s AND report_id=%s",
                                  (request_hash, body.report_id)).fetchone()
         order = payments.order_for(None, tarot_receipt_hash=request_hash) if receipt else None
         if not order:

@@ -306,6 +306,52 @@ nav {
   padding-inline-start: 8px;
   border-inline-start: 1px solid var(--line);
 }
+
+.tarot-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+.tarot-filters label { display: grid; gap: 5px; font-size: 0.85rem; }
+.tarot-filters :is(select, input[type="date"], button) { min-height: 38px; }
+.tarot-filters label.tarot-exclude { display: flex; align-items: center; min-height: 38px; }
+#tarot-custom-range:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; }
+
+.tarot-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 12px;
+  margin: 0;
+  padding: 0 16px 16px;
+}
+
+.tarot-stat {
+  display: grid;
+  gap: 5px;
+  align-content: center;
+  padding: 12px;
+  min-height: 94px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 8px;
+}
+
+.tarot-stat dt { font-size: 0.82rem; }
+.tarot-stat dd { margin: 0; font-weight: 650; font-size: 1.25rem; }
+.tarot-panel td.tarot-number { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tarot-panel .tarot-time { min-width: 146px; white-space: nowrap; }
+.tarot-panel .tarot-question { width: 24ch; min-width: 14ch; max-width: 28ch; }
+.tarot-panel { margin-bottom: 16px; }
+.tarot-panel .tarot-question span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; }
+.tarot-panel .table-wrap { max-height: 65vh; }
+.tarot-panel thead { position: sticky; top: 0; z-index: 1; }
+.tarot-panel th { white-space: nowrap; }
+.tarot-path-panel th, .tarot-path-panel td { padding-inline: 9px; }
+.tarot-path-panel thead th { white-space: normal; min-width: 58px; }
 .nav-item .nav-count {
   margin-left: auto;
   background: #fff;

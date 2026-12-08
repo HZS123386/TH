@@ -70,6 +70,7 @@
   function paymentPayload(report){
     const {question,language}=report.checkoutReceipt;
     return {...paymentReportKey(report),...reportCards(report),question,language,
+      ...(report.background && !report.drawReference ? {background:report.background} : {}),
       ...(report.drawReference ? {draw_reference:report.drawReference} : {})};
   }
 
@@ -89,6 +90,18 @@
     }finally{clearTimeout(timer)}
   }
 
-  root.TarotLine=Object.freeze({addFriendUrl,qrPath,newRequestKey,receiptCode,register,
+  function reportResolutionText(resolution, language){
+    const messages = {
+      manual_review: ['已确认付款。原报告无法恢复。请通过 LINE 联系客服，确认是否接受内容可能不同的补生成，或申请退款审核。',
+        'ยืนยันยอดชำระแล้ว แต่กู้คำอ่านเดิมไม่ได้ โปรดติดต่อทีมงานทาง LINE เพื่อยืนยันว่าจะรับคำอ่านใหม่ที่อาจต่างจากเดิม หรือขอให้ตรวจสอบการคืนเงิน'],
+      refund_review: ['已登记退款审核，请通过 LINE 查看处理进度。', 'บันทึกคำขอตรวจสอบการคืนเงินแล้ว โปรดติดตามกับทีมงานทาง LINE'],
+      replacement_pending: ['已按你的同意准备补生成报告，内容可能与原报告不同。', 'กำลังจัดทำคำอ่านใหม่ตามที่คุณยินยอม เนื้อหาอาจต่างจากเดิม'],
+      replacement_failed: ['补生成暂未完成，可以重试或联系 LINE 客服。', 'ยังสร้างคำอ่านใหม่ไม่สำเร็จ ลองใหม่หรือติดต่อทีมงานทาง LINE ได้'],
+      replacement: ['这是经你同意补生成的报告，内容可能与原报告不同。', 'คำอ่านฉบับนี้จัดทำใหม่ตามที่คุณยินยอม เนื้อหาอาจต่างจากเดิม'],
+    };
+    return messages[resolution]?.[language==='th'?1:0] || '';
+  }
+
+  root.TarotLine=Object.freeze({addFriendUrl,qrPath,newRequestKey,receiptCode,register,reportResolutionText,
     defaultPaymentMethod,paymentMethods,checkoutReceipt,paymentReportKey,paymentPayload,requestPayment});
 })(typeof window==='undefined'?globalThis:window);

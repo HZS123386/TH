@@ -1168,6 +1168,53 @@ def test_sunlands_cancelled_request_is_recorded_without_retry(client, monkeypatc
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("postgres_url", ["20261208_merge_h5_tarot"], indirect=True)
+def test_tarot_journey_rollback_retains_sessions_and_failed_upgrade_is_atomic(postgres_url):
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+    from psycopg.errors import DuplicateTable
+    from sqlalchemy.exc import ProgrammingError
+    from backend.app.storage import Storage
+
+    parent = "20261208_merge_h5_tarot"
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    config.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    legacy, session, visit = uuid4(), uuid4(), uuid4()
+    with store.connect() as db:
+        db.execute("INSERT INTO tarot_activity(id,visitor_hash,event) VALUES(%s,'legacy','visit')", (legacy,))
+        db.execute("CREATE TABLE index_collision(id integer)")
+        db.execute("CREATE INDEX ix_tarot_activity_report ON index_collision(id)")
+    with pytest.raises(ProgrammingError) as failure:
+        command.upgrade(config, "head")
+    assert isinstance(failure.value.orig, DuplicateTable)
+    with store.connect() as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] == parent
+        assert not db.execute("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='tarot_activity'::regclass "
+                              "AND attname='session_id' AND NOT attisdropped) AS present").fetchone()["present"]
+        db.execute("DROP TABLE index_collision")
+    command.upgrade(config, "head")
+    with store.connect() as db:
+        db.execute("INSERT INTO tarot_activity(id,visitor_hash,event,session_id,conversion_mode) "
+                   "VALUES(%s,'new','session_opened',%s,'h5_payment'),(%s,'new','visit',%s,NULL)",
+                   (session, session, visit, session))
+    command.downgrade(config, parent)
+    with store.connect() as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] == parent
+        assert db.execute("SELECT session_id FROM tarot_activity WHERE id=%s", (visit,)).fetchone()["session_id"] == session
+    command.upgrade(config, "head")
+    store.verify_schema()
+    with store.connect() as db:
+        assert db.execute("SELECT conversion_mode,session_id FROM tarot_activity WHERE id=%s", (session,)).fetchone() == {
+            "conversion_mode": "h5_payment", "session_id": session,
+        }
+        unknown = db.execute("SELECT id FROM tarot_activity WHERE "
+                             "(event='session_opened' AND conversion_mode IS NULL OR event='visit' AND session_id IS NULL)")
+        assert [record["id"] for record in unknown] == [legacy]
+
+
 @pytest.mark.parametrize("postgres_url", ["20261116_postgres"], indirect=True)
 def test_postgres_import_preserves_sunlands_receipt_and_unlock(tmp_path, postgres_url):
     from contextlib import closing
@@ -1249,7 +1296,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261208_merge_h5_tarot"}
+            {"version_num": "20261208_tarot_frozen_reading"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

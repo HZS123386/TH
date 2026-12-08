@@ -16,9 +16,53 @@
   }
 
   const pending = new Map();
+  const inFlight = new Set();
   const visitTotalListeners = new Set();
+  const eventContext = new WeakMap();
+  const sessionKey = 'fate-tarot-visit-v1';
+  const sessionLifetime = 30 * 60 * 1000;
+  const retryPrefix = 'fate-tarot-pending:';
+  const retryLifetime = 24 * 60 * 60 * 1000;
+  const retryLimit = 240;
+  const conversionClicks = new Set(['button:payment_open', 'button:payment_submit', 'button:line_open', 'button:line_register']);
+  const protectedEvents = new Set(['visit', 'measurement_start', 'question_submitted', 'question_skipped',
+    'draw_start', 'draw_complete', 'report_requested', 'report_client_error', 'button:report_preview_retry',
+    'preview_visible', 'full_visible', 'wallet_link_ready', 'wallet_navigation', 'wallet_returned', ...conversionClicks]);
+  let session;
+  let measurementId, reportId;
+  let viewedReport, depthSeen = 0;
+
+  function visitSession() {
+    if (!session) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(sessionKey));
+        if (/^[a-f0-9]{32}$/.test(saved?.id) && Date.now() - saved.last < sessionLifetime) session = saved;
+      } catch {}
+      if (!session) {
+        const params = new URLSearchParams(location.search);
+        const tag = (key, length) => Array.from((params.get(key) || '').replace(/[\x00-\x1f\x7f]/g, '')
+          .trim()).slice(0, length).join('');
+        let referrerOrigin = '';
+        try {
+          const referrer = new URL(document.referrer);
+          if (/^https?:$/.test(referrer.protocol)) referrerOrigin = referrer.origin.slice(0, 256);
+        } catch {}
+        const clickTag = ['gclid', 'gbraid', 'wbraid', 'msclkid', 'fbclid'].find(key =>
+          /^[A-Za-z0-9_-]{1,256}$/.test(params.get(key) || ''));
+        session = { id: id(), attribution: { source: tag('utm_source', 80), medium: tag('utm_medium', 80),
+          campaign: tag('utm_campaign', 100), term: tag('utm_term', 100), content: tag('utm_content', 100),
+          ad_set: tag('adset_id', 100) || tag('utm_adset', 100), creative: tag('ad_id', 100),
+          campaign_id: tag('campaign_id', 80).replace(/[^A-Za-z0-9_.~-]/g, ''),
+          referrer_origin: referrerOrigin, click_tag: clickTag } };
+      }
+    }
+    session.last = Date.now();
+    try { sessionStorage.setItem(sessionKey, JSON.stringify(session)); } catch {}
+    return session;
+  }
   let visitTotal = window.TarotCore.initialVisitTotal;
   let page, overlay, current, startedAt, checkpointTimer, sendTimer;
+  let lastCheckpoint = 0;
   let visitRecorded = false;
   let sending = false;
   let suspended = false;
@@ -140,9 +184,53 @@
     }, delay);
   }
 
+  function priority(event) {
+    return conversionClicks.has(event) ? 0 : protectedEvents.has(event) ? 1 : 2;
+  }
+
+  function storedPending(key) {
+    try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
+  }
+
+  function restorePending() {
+    const stored = [];
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(retryPrefix)) continue;
+        const item = storedPending(key);
+        if (item?.visitor !== visitor || key !== retryPrefix + item?.entry?.id ||
+            !/^[a-f0-9]{32}$/.test(item?.scope?.id) || !Number.isFinite(item?.savedAt) ||
+            item.savedAt < Date.now() - retryLifetime) {
+          localStorage.removeItem(key);
+          continue;
+        }
+        stored.push(item);
+      }
+      stored.sort((a, b) => priority(a.entry.event) - priority(b.entry.event) || b.savedAt - a.savedAt);
+      for (const item of stored.splice(retryLimit)) localStorage.removeItem(retryPrefix + item.entry.id);
+      for (const item of stored.reverse()) {
+        if (!pending.has(item.entry.id)) pending.set(item.entry.id, item);
+      }
+    } catch {}
+  }
+
+  let pendingWrites = 0;
   function queue(entry) {
-    if (pending.size >= 400 && !pending.has(entry.id)) pending.delete(pending.keys().next().value);
-    pending.set(entry.id, entry);
+    const context = eventContext.get(entry) || {timestamp_ms: Date.now(), measurement_id: measurementId,
+      report_id: entry.report_id || reportId, page: (overlay || page)?.name};
+    const {id: sessionId, attribution} = visitSession();
+    const item = {entry, context, scope: {id: sessionId, attribution}, visitor, savedAt: Date.now()};
+    if (protectedEvents.has(entry.event) || entry.active === false) {
+      try {
+        localStorage.setItem(retryPrefix + entry.id, JSON.stringify(item));
+        if (++pendingWrites % 40 === 0) setTimeout(restorePending, 0);
+      } catch {}
+    }
+    if (pending.size >= 400 && !pending.has(entry.id)) {
+      const discard = [...pending.values()].find(old => !protectedEvents.has(old.entry.event));
+      pending.delete(discard?.entry.id || pending.keys().next().value);
+    }
+    pending.set(entry.id, item);
     schedule();
   }
 
@@ -150,25 +238,59 @@
     if ((!leaving && sending) || !pending.size) return;
     clearTimeout(sendTimer);
     sendTimer = null;
-    const queued = [...pending.values()];
-    const visit = queued.find(entry => entry.event === 'visit');
-    const observations = visit ? [visit] : queued.slice(0, 40);
+    const cutoff = Date.now() - retryLifetime;
+    const queued = [];
+    for (const [id, item] of pending) {
+      if (item.savedAt < cutoff) pending.delete(id);
+      else if (!inFlight.has(item)) queued.push(item);
+    }
+    if (!queued.length) return;
+    const scopeId = leaving ? session?.id : queued[0].scope.id;
+    const scoped = queued.filter(item => item.scope.id === scopeId);
+    if (!scoped.length) return;
+    const visit = scoped.find(item => item.entry.event === 'visit');
+    // Prefer conversion clicks when leaving and retain the original session during replay.
+    let batches = [visit ? [visit] : scoped.slice(0, 40)];
+    if (leaving) {
+      scoped.sort((a, b) => Number(b === visit) - Number(a === visit) || priority(a.entry.event) - priority(b.entry.event));
+      batches = Array.from({length: Math.ceil(scoped.length / 40)}, (_, i) => scoped.slice(i * 40, i * 40 + 40));
+    }
     if (!leaving) sending = true;
+    const retry = (await Promise.all(batches.map(batch => sendBatch(batch, leaving)))).some(Boolean);
+    if (!leaving) sending = false;
+    if (!suspended && document.visibilityState === 'visible') schedule(retry ? retryDelay : 400);
+    retryDelay = retry ? Math.min(30000, retryDelay * 2) : 1500;
+  }
+
+  async function sendBatch(batch, leaving) {
+    for (const item of batch) inFlight.add(item);
+    const observations = batch.map(item => item.entry);
     let retry = false;
     try {
+      const scope = batch[0].scope;
       const response = await fetch('/api/tarot/activity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Tarot-Visitor': visitor },
-        body: JSON.stringify({ observations }),
+        body: JSON.stringify({ observations, session_id: scope.id, attribution: scope.attribution,
+          event_context: Object.fromEntries(batch.map(item => [item.entry.id, item.context])) }),
         keepalive: true,
+        signal: leaving ? undefined : AbortSignal.timeout?.(10000),
       });
       retry = response.status >= 500 || response.status === 429;
       if (!retry) {
-        for (const item of observations) {
-          if (pending.get(item.id) === item) pending.delete(item.id);
+        for (const item of batch) {
+          const key = retryPrefix + item.entry.id;
+          if (pending.get(item.entry.id) === item) pending.delete(item.entry.id);
+          try {
+            const stored = storedPending(key);
+            if (stored?.savedAt === item.savedAt && stored.context.checkpoint_ms === item.context.checkpoint_ms) {
+              localStorage.removeItem(key);
+            }
+          } catch {}
         }
         const total = Number(response.headers.get('X-Tarot-Visit-Total'));
-        if (visit && response.ok && Number.isSafeInteger(total) && total > visitTotal) {
+        if (observations.some(entry => entry.event === 'visit') && response.ok
+            && Number.isSafeInteger(total) && total > visitTotal) {
           visitTotal = total;
           for (const listener of visitTotalListeners) listener(total);
         }
@@ -176,19 +298,26 @@
     } catch {
       retry = true;
     } finally {
-      if (!leaving) sending = false;
-      if (!suspended && document.visibilityState === 'visible') schedule(retry ? retryDelay : 400);
-      retryDelay = retry ? Math.min(30000, retryDelay * 2) : 1500;
+      for (const item of batch) inFlight.delete(item);
     }
+    return retry;
   }
 
   function checkpoint(stop = false) {
     if (startedAt == null) return;
     const now = performance.now();
-    current.visibleMs = Math.min(2147483647, current.visibleMs + now - startedAt);
-    queue({ id: current.id, event: current.name, visible_ms: Math.floor(current.visibleMs) });
+    // Cap gaps when the operating system has suspended a seemingly visible page.
+    current.visibleMs = Math.min(2147483647, current.visibleMs + Math.min(30000, now - startedAt));
+    pageObservation(!stop);
     startedAt = stop ? null : now;
     if (stop) clearInterval(checkpointTimer);
+  }
+
+  function pageObservation(active) {
+    lastCheckpoint = Math.max(Date.now(), lastCheckpoint + 1);
+    const entry = {id: current.id, event: current.name, visible_ms: Math.floor(current.visibleMs), active};
+    eventContext.set(entry, {...current.analytics, checkpoint_ms: lastCheckpoint});
+    queue(entry);
   }
 
   function recordVisit() {
@@ -206,8 +335,9 @@
     recordVisit();
     if (!current.id) {
       current.id = id();
-      queue({ id: current.id, event: current.name, visible_ms: 0 });
+      current.analytics = {timestamp_ms: Date.now(), measurement_id: measurementId, report_id: reportId, page: current.name};
     }
+    pageObservation(true);
     startedAt = performance.now();
     checkpointTimer = setInterval(() => checkpoint(), 15000);
   }
@@ -217,6 +347,27 @@
     // An in-flight checkpoint may overlap with this last update, so the server keeps the larger total.
     send(true);
   }
+
+  function measureReadingDepth() {
+    if (!viewedReport || viewedReport !== reportId || document.visibilityState !== 'visible') return;
+    const report = document.querySelector('.report-shell');
+    if (!report) return;
+    const bounds = report.getBoundingClientRect();
+    const depth = Math.floor(Math.min(1, (innerHeight - bounds.top) / Math.max(1, bounds.height)) * 4) * 25;
+    for (let next = depthSeen + 25; next <= depth; next += 25) queue({id: id(), event: 'report_depth', depth: next});
+    depthSeen = Math.max(depthSeen, depth);
+  }
+  window.addEventListener('scroll', measureReadingDepth, {passive: true});
+
+  // Observe real activation before React or the fallback handler replaces the UI.
+  // Only fixed IDs are sent; labels, form values, report keys and URLs stay out.
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || suspended || document.visibilityState !== 'visible') return;
+    const button = event.target instanceof Element ? event.target.closest('[data-tarot-button]') : null;
+    if (!button || button.matches(':disabled') || button.closest('[inert], [aria-disabled="true"]')) return;
+    const buttonId = button.getAttribute('data-tarot-button');
+    if (/^[a-z0-9_-]{1,64}$/.test(buttonId ?? '')) queue({ id: id(), event: `button:${buttonId}` });
+  }, { capture: true });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
@@ -238,9 +389,16 @@
     retryReveal();
   });
   window.addEventListener('online', () => {
-    schedule();
+    restorePending();
+    clearTimeout(sendTimer);
+    sendTimer = null;
+    retryDelay = 1500;
+    schedule(0);
     retryReveal();
   });
+
+  restorePending();
+  schedule();
 
   window.TarotAnalytics = {
     recordVisit,
@@ -250,6 +408,36 @@
       return () => { visitTotalListeners.delete(listener); };
     },
     trackReveal() { retryReveal(true); },
+    scope(measurement, report) {
+      if (report !== reportId) { viewedReport = undefined; depthSeen = 0; }
+      measurementId = measurement || undefined;
+      reportId = report || undefined;
+    },
+    begin(path) {
+      measurementId = id();
+      reportId = undefined;
+      queue({id: id(), event: 'measurement_start', path});
+      return measurementId;
+    },
+    journey(event, values = {}, report) {
+      const entry = {id: id(), event, ...values};
+      if (report?.analyticsId) eventContext.set(entry, {timestamp_ms: Date.now(),
+        measurement_id: report.analyticsId, report_id: report.id, page: 'report'});
+      queue(entry);
+    },
+    question(text, topic) {
+      const question = String(text || '').trim().slice(0, 180);
+      if (!question) { queue({id: id(), event: 'question_skipped'}); return; }
+      const category = /事业|工作|职业|升职|งาน|อาชีพ/i.test(question) || topic === 'work' ? 'career'
+        : /财运|收入|เงิน|โชคลาภ/i.test(question) ? 'wealth'
+        : /感情|爱情|伴侣|恋爱|喜欢|复合|ความรัก|แฟน/i.test(question) || ['connection','single'].includes(topic) ? 'love' : 'other';
+      queue({id: id(), event:'question_submitted', question, topic:category});
+    },
+    reportHeaders(report) {
+      if (!report.analyticsId) return {};
+      return {'X-Tarot-Visitor': visitor, 'X-Tarot-Session': visitSession().id,
+        'X-Tarot-Measurement': report.analyticsId, 'X-Tarot-Report': report.id};
+    },
     page(name, context) {
       if (page?.name === name && page.context === context) return;
       page = { name, context, visibleMs: 0 };
@@ -266,6 +454,8 @@
     reportVisible(event, reportId, durationMs) {
       if (!suspended && document.visibilityState === 'visible' && /^MIRA-[A-Z0-9-]{1,43}$/.test(reportId)) {
         queue({ id: id(), event, report_id: reportId, duration_ms: Math.min(600000, Math.round(durationMs)) });
+        viewedReport = reportId;
+        measureReadingDepth();
       }
     },
   };
