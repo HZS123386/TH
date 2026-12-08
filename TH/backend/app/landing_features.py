@@ -54,7 +54,7 @@ class VisitActivity(Input):
     action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
-                    "order_failed", "invalid_phone", "open_cashier", "cashier_failed", "check_payment",
+                    "order_failed", "invalid_phone", "open_cashier", "cashier_failed", "check_payment", "return_payment",
                     "payment_result", "close_history", "leave_page", "request_failed", "select_birth_date",
                     "select_birth_time", "select_birthplace", "form_progress_empty", "form_progress_date",
                     "form_progress_time", "form_progress_place", "form_progress_complete",

@@ -164,7 +164,7 @@ def tarot_receipt_router(readings, payments):
                                                 tarot_receipt_hash=request_hash, gateway=gateway, prepare_only=method is None)
         result = {"amount": order["amount"], "order_reference": order["reference"]}
         if method is None:
-            await payments.prepare_tarot_checkout(order, language, device_type, gateway=gateway)
+            await payments.prepare_sunlands_checkout(order, language, device_type, gateway=gateway)
             return {**result, "state": "prepared"}
         if receipt["paid_reading"] is None:
             readings.queue_checkout(request_hash)

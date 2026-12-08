@@ -1,7 +1,7 @@
 """Life-report checkout, Sunlands order creation, and payment verification."""
 import asyncio
 import base64
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from decimal import Decimal, InvalidOperation
 from email.utils import formatdate
 import hashlib
@@ -37,8 +37,9 @@ SUNLANDS_QUERY_ORDER = "/tradeApi/trade/queryOrderDetailInfo"
 
 SUNLANDS_LOAD_CHECKOUT = "/tradeApi/trade/loadCheckout"
 SUNLANDS_PAY_SINGLE = "/tradeApi/trade/paySingle"
-TAROT_QUOTE_TTL = 60
-TAROT_QUOTE_LIMIT = 512
+SUNLANDS_LOAD_CHECKOUT_TIMEOUT = httpx.Timeout(8, connect=4, pool=2)
+SUNLANDS_QUOTE_TTL = 60
+SUNLANDS_QUOTE_LIMIT = 512
 TAROT_RECONCILIATION_WINDOW = 3 * 86400
 TAROT_RECONCILIATION_INTERVAL = 15
 TAROT_RECONCILIATION_BATCH = 6
@@ -167,7 +168,7 @@ class LifeCardPayments:
         self.tarot_product_no = settings.tarot_sunlands_product_no or settings.sunlands_product_no
         self.tarot_amount = settings.tarot_sunlands_amount or TAROT_SUNLANDS_DEFAULT_AMOUNT
         self.tarot_return_pages = {}
-        self._tarot_quotes = {}
+        self._checkout_quotes = {}
         if settings.sunlands_payment_required:
             if settings.app_env != "production":
                 raise RuntimeError("Paid H5 requires APP_ENV=production")
@@ -249,8 +250,40 @@ class LifeCardPayments:
                    f'algorithm="hmac-sha256", headers="x-date digest", signature="{signature}"'}
         if language:
             headers["Accept-Language"] = language
-        async with (nullcontext(gateway) if gateway is not None else self.sunlands_gateway()) as client:
-            return await client.post(self.settings.sunlands_base_url + path, content=body, headers=headers)
+        url = self.settings.sunlands_base_url + path
+        started, outcome = time.monotonic(), "error"
+        try:
+            async with (nullcontext(gateway) if gateway is not None else self.sunlands_gateway()) as client:
+                if path == SUNLANDS_LOAD_CHECKOUT:
+                    response = await self._load_sunlands_quote(client, url, body, headers)
+                else:
+                    response = await client.post(url, content=body, headers=headers)
+                outcome = str(response.status_code)
+                return response
+        except httpx.HTTPError as error:
+            outcome = type(error).__name__
+            raise
+        finally:
+            PAYMENT_LOG.info("Sunlands upstream timing endpoint=%s outcome=%s elapsed_ms=%s",
+                             path.rsplit("/", 1)[-1], outcome, round((time.monotonic() - started) * 1000))
+
+    @staticmethod
+    async def _load_sunlands_quote(client, url, body, headers):
+        # Only the read-only quote can be retried after a transport failure.
+        for attempt in (1, 2):
+            started = time.monotonic()
+            outcome = "error"
+            try:
+                response = await client.post(url, content=body, headers=headers, timeout=SUNLANDS_LOAD_CHECKOUT_TIMEOUT)
+                outcome = str(response.status_code)
+                return response
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout) as error:
+                outcome = type(error).__name__
+                if attempt == 2:
+                    raise
+            finally:
+                PAYMENT_LOG.info("Sunlands loadCheckout attempt=%s outcome=%s elapsed_ms=%s",
+                                 attempt, outcome, round((time.monotonic() - started) * 1000))
 
     def _sunlands_diagnostic(self, value, response=None, *, mobile=""):
         if not isinstance(value, (str, int, float, bool, Decimal, type(None))):
@@ -311,6 +344,8 @@ class LifeCardPayments:
 
     def _sunlands_view(self, order, *, for_checkout=False):
         details = json.loads(order["sunlands_order"])
+        if details.get("state") == "CREATING":
+            raise HTTPException(409, "life_checkout_start_busy")
         if details.get("state") == "ACCESS_DENIED":
             if (details.get("orderNumber") or details.get("payNumber")
                     or order["sunlands_order_number"] or order["sunlands_pay_number"]):
@@ -357,15 +392,23 @@ class LifeCardPayments:
             raise HTTPException(409, "life_payment_unavailable")
         return self._sunlands_view(order, for_checkout=for_checkout)
 
-    async def _sunlands_checkout_sign(self, order, language):
+    @staticmethod
+    def can_retry_sunlands_creation(order):
+        details = json.loads(order["sunlands_order"])
+        return details.get("state") == "ACCESS_DENIED" and not (
+            details.get("orderNumber") or details.get("payNumber")
+            or order["sunlands_order_number"] or order["sunlands_pay_number"]
+        )
+
+    async def _sunlands_checkout_sign(self, order, language, *, gateway=None):
         location = order["checkout_url"]
         if not location:
             raise HTTPException(503, "life_checkout_unavailable")
         # Follow only official redirects for the saved order to obtain its issued signature.
+        started, redirects, source = time.monotonic(), 0, "unavailable"
         try:
-            async with asyncio.timeout(12), httpx.AsyncClient(
-                timeout=8, follow_redirects=False, verify=self._sunlands_verify,
-            ) as client:
+            async with asyncio.timeout(12), AsyncExitStack() as stack:
+                client = gateway
                 for _ in range(4):
                     url = urlsplit(location)
                     endpoint = (url.netloc, url.path)
@@ -377,20 +420,28 @@ class LifeCardPayments:
                     signs = query.get("sign", [])
                     if (endpoint in SUNLANDS_SIGNED_CHECKOUT and len(signs) == 1
                             and re.fullmatch(r"[A-Za-z0-9_+/=-]{1,256}", signs[0])):
+                        source = "redirect" if redirects else "embedded"
                         return signs[0]
                     if endpoint not in SUNLANDS_CHECKOUT_REDIRECTS:
                         break
-                    response = await client.head(url._replace(scheme="https").geturl(),
-                                                 headers={"Accept-Language": language})
+                    if client is None:
+                        client = await stack.enter_async_context(self.sunlands_gateway())
+                    redirects += 1
+                    response = await client.head(url._replace(scheme="https").geturl(), timeout=8,
+                                                 follow_redirects=False, headers={"Accept-Language": language})
                     if not response.is_redirect or not response.headers.get("location"):
                         break
                     location = urljoin(location, response.headers["location"])
         except (httpx.HTTPError, TimeoutError, ValueError):
             pass
+        finally:
+            PAYMENT_LOG.info("Sunlands signature timing order_last4=%s source=%s requests=%s elapsed_ms=%s",
+                             order["order_number"][-4:], source, redirects, round((time.monotonic() - started) * 1000))
         raise HTTPException(503, "life_checkout_unavailable")
 
     async def _sunlands_checkout_post(self, path, form, language, error_code, *, gateway=None):
         http_status = gateway_flag = business_code = error_type = None
+        cause = None
         request_id = error_message = "-"
         payment_launch = path == SUNLANDS_PAY_SINGLE
         try:
@@ -419,27 +470,28 @@ class LifeCardPayments:
                 error_message = self._sunlands_checkout_error_message(raw_message, response, form)
         except (httpx.HTTPError, ValueError) as error:
             error_type = type(error).__name__
+            cause = error
         flag, code = (str(v) if isinstance(v, (int, str)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", str(v)) else "-"
                       for v in (gateway_flag, business_code))
         PAYMENT_LOG.warning("Sunlands checkout failed endpoint=%s order_last4=%s method=%s http=%s flag=%s code=%s error=%s "
                             "request_id=%s error_msg=%s",
                             path.rsplit("/", 1)[-1], form["orderNumber"][-4:], form.get("payMethodCode", "-"),
                             http_status, flag, code, error_type or "upstream_result", request_id, error_message)
-        raise HTTPException(503, error_code)
+        raise HTTPException(503, error_code) from cause
 
     async def _sunlands_checkout(self, order, language, *, device_type=None, gateway=None, prepared_sign=None):
-        sign = prepared_sign or await self._sunlands_checkout_sign(order, language)
+        sign = prepared_sign or await self._sunlands_checkout_sign(order, language, gateway=gateway)
         form = {"orderNumber": order["order_number"], "termType": "mobile", "sign": sign}
         if device_type is not None:
             form["deviceType"] = device_type
         try:
             data = await self._sunlands_checkout_post(SUNLANDS_LOAD_CHECKOUT, form, language, "life_checkout_unavailable",
                                                       gateway=gateway)
-        except HTTPException:
-            if prepared_sign is None:
+        except HTTPException as error:
+            if prepared_sign is None or isinstance(error.__cause__, httpx.TransportError):
                 raise
             # Refresh a rejected signature before retrying the read-only quote request.
-            form["sign"] = await self._sunlands_checkout_sign(order, language)
+            form["sign"] = await self._sunlands_checkout_sign(order, language, gateway=gateway)
             data = await self._sunlands_checkout_post(SUNLANDS_LOAD_CHECKOUT, form, language, "life_checkout_unavailable",
                                                       gateway=gateway)
         amount = Decimal(order["amount"]) / 100
@@ -465,22 +517,22 @@ class LifeCardPayments:
         return form, [method for method in SUNLANDS_METHODS if method in accepted], False, payment_status
 
     @staticmethod
-    def _tarot_quote_key(order, language, device_type):
+    def _checkout_quote_key(order, language, device_type):
         return (order["reference"], order["order_number"], order["amount"], language, device_type)
 
-    async def prepare_tarot_checkout(self, order, language, device_type, *, gateway):
-        key = self._tarot_quote_key(order, language, device_type)
-        cached = self._tarot_quotes.get(key)
+    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None):
+        key = self._checkout_quote_key(order, language, device_type)
+        cached = self._checkout_quotes.get(key)
         if cached and cached[0] > time.monotonic():
             return
         quote = await self._sunlands_checkout(order, language, device_type=device_type, gateway=gateway)
         if quote[2] or not quote[1]:
-            self._tarot_quotes.pop(key, None)
+            self._checkout_quotes.pop(key, None)
             return
-        self._tarot_quotes.pop(key, None)
-        if len(self._tarot_quotes) >= TAROT_QUOTE_LIMIT:
-            self._tarot_quotes.pop(next(iter(self._tarot_quotes)))
-        self._tarot_quotes[key] = (time.monotonic() + TAROT_QUOTE_TTL, quote)
+        self._checkout_quotes.pop(key, None)
+        if len(self._checkout_quotes) >= SUNLANDS_QUOTE_LIMIT:
+            self._checkout_quotes.pop(next(iter(self._checkout_quotes)))
+        self._checkout_quotes[key] = (time.monotonic() + SUNLANDS_QUOTE_TTL, quote)
 
     @staticmethod
     def _sunlands_wallet(order):
@@ -568,7 +620,7 @@ class LifeCardPayments:
         return f"{page}?{query}"
 
     async def start_sunlands_payment(self, report_id, method, language, *, origin=None, tarot_receipt_hash=None,
-                                     device_type=None, gateway=None):
+                                     device_type=None, gateway=None, checkout=None, new_order=False):
         if not self.order_only:
             raise HTTPException(409, "life_payment_unavailable")
         if method not in SUNLANDS_METHODS:
@@ -585,16 +637,36 @@ class LifeCardPayments:
             if order is None:
                 raise HTTPException(409, "life_payment_required")
             if row["provider_order"] is not None:
-                return {"redirect_url": None}
+                return {"redirect_url": None, "paid": order["paid"]} if checkout else {"redirect_url": None}
             wallet = self._sunlands_wallet(row)
+            first_prepared_attempt = json.loads(row["sunlands_order"]).get("tarotPreparationOnly")
+            quote_key = self._checkout_quote_key(order, language, device_type)
+            cached = self._checkout_quotes.get(quote_key)
+            prepared = cached[1] if cached and cached[0] > time.monotonic() else None
+            # A fresh, validated quote for an unlaunched order already checked its outstanding balance.
+            prepared_first_payment = (checkout == "pay" and wallet is None and first_prepared_attempt
+                                      and prepared and method in prepared[1])
+            if checkout and (not new_order or wallet is not None) and not prepared_first_payment:
+                if await self.confirm_sunlands(row, line_delivery=True, gateway=gateway):
+                    return {"redirect_url": None, "paid": True}
+                row = self._select_order(db, report_id, tarot_receipt_hash)
+                order = self._existing_sunlands_view(row, for_checkout=True)
+                if order is None:
+                    raise HTTPException(409, "life_payment_required")
+                if order["paid"]:
+                    return {"redirect_url": None, "paid": True}
+                wallet = self._sunlands_wallet(row)
             closed_bank_orders = wallet.get("closedBankOrders") if wallet else None
             if wallet is not None and not closed_bank_orders:
-                target = _sunlands_payment_redirect(wallet.get("redirectUrl")) if wallet.get("method") == method else None
+                wallet_method = wallet.get("method")
+                can_resume = wallet_method == method or (checkout == "resume" and wallet_method in FATE_CHECKOUT_WALLETS)
+                target = _sunlands_payment_redirect(wallet.get("redirectUrl")) if can_resume else None
+                if checkout and not target:
+                    return {"redirect_url": None, **self.sunlands_wallet_status(row)}
                 return {"redirect_url": target}
+            if checkout == "resume":
+                return {"redirect_url": None, "wallet_state": "retry"}
             started = time.monotonic()
-            first_prepared_attempt = tarot_receipt_hash and json.loads(row["sunlands_order"]).get("tarotPreparationOnly")
-            cached = self._tarot_quotes.get(self._tarot_quote_key(order, language, device_type)) if tarot_receipt_hash else None
-            prepared = cached[1] if cached and cached[0] > time.monotonic() else None
             if prepared and first_prepared_attempt and method in prepared[1]:
                 saved_form, methods, check_payment, payment_status = prepared
                 form = saved_form.copy()
@@ -620,6 +692,7 @@ class LifeCardPayments:
                 form["payBizContent"] = json.dumps({"versionCode": "NEW", "successRedirectUrl": return_url})
             if not self._reserve_sunlands_wallet(order["reference"], method, closed_bank_orders):
                 return {"redirect_url": None}
+            self._checkout_quotes.pop(quote_key, None)
             pay_started = time.monotonic()
             data = await self._sunlands_checkout_post(SUNLANDS_PAY_SINGLE, form, language, "life_checkout_start_failed",
                                                       gateway=gateway)
@@ -643,10 +716,9 @@ class LifeCardPayments:
                         action = value if value in {"CONTINUE", "COMMIT", "PAY_NOW"} else "unspecified"
                     PAYMENT_LOG.info("Sunlands paySingle method=%s redirect_host=%s order_last4=%s wallet_action=%s",
                                      method, host, order["order_number"][-4:], action)
-                    if tarot_receipt_hash and self.settings.app_env == "development":
-                        PAYMENT_LOG.info("Tarot wallet timing reference_last4=%s quote_source=%s before_pay_ms=%s pay_ms=%s",
-                                         order["reference"][-4:], quote_source, round((pay_started - started) * 1000),
-                                         round((time.monotonic() - pay_started) * 1000))
+                    PAYMENT_LOG.info("Sunlands wallet timing product=%s reference_last4=%s quote_source=%s before_pay_ms=%s pay_ms=%s",
+                                     "tarot" if tarot_receipt_hash else "astrology", order["reference"][-4:], quote_source,
+                                     round((pay_started - started) * 1000), round((time.monotonic() - pay_started) * 1000))
                     return {"redirect_url": target}
                 PAYMENT_LOG.info("Sunlands paySingle method=%s has no direct channel link", method)
                 raise HTTPException(503, "life_checkout_channel_link_missing")
@@ -695,8 +767,7 @@ class LifeCardPayments:
                 if tarot_receipt_hash and saved.get("state") == "CREATING":
                     raise HTTPException(409, "life_checkout_start_busy")
                 # Only an explicit gateway denial is safe to retry with the same local reference.
-                if (saved.get("state") != "ACCESS_DENIED" or saved.get("orderNumber") or saved.get("payNumber")
-                        or order["sunlands_order_number"] or order["sunlands_pay_number"]):
+                if not self.can_retry_sunlands_creation(order):
                     return self._sunlands_view(order, for_checkout=prepare_only)
             if (tarot_receipt_hash or s.sunlands_payment_required or s.sunlands_h5_return_url) and not return_url:
                 raise HTTPException(503, "life_checkout_return_unavailable")
@@ -916,7 +987,7 @@ class LifeCardPayments:
             return sorted(previous | closed)
         return None
 
-    async def confirm_sunlands(self, order, notification=None, *, line_delivery=False, source="poll"):
+    async def confirm_sunlands(self, order, notification=None, *, line_delivery=False, source="poll", gateway=None):
         if not order:
             return False
         details = json.loads(order["sunlands_order"])
@@ -953,7 +1024,7 @@ class LifeCardPayments:
         closed_bank_orders = None
         try:
             response = await self._sunlands_post(SUNLANDS_QUERY_ORDER, urlencode(form).encode(),
-                                                 "application/x-www-form-urlencoded")
+                                                  "application/x-www-form-urlencoded", gateway=gateway)
             check.update(httpStatus=response.status_code, responseHash=hashlib.sha256(response.content).hexdigest())
             if response.status_code in (401, 403):
                 error_code = "life_payment_check_access_denied"

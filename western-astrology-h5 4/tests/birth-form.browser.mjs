@@ -759,6 +759,11 @@ test('a stalled generation status request reconnects and opens the same report',
   } finally { await page.close(); }
 });
 
+function preparedCheckoutOrder(report) {
+  return {reference:'000000000001',amount:report.price.amount,currency:report.price.currency,
+    order_only:true,state:'CREATED',order_number:'ORDER_1',paid:false};
+}
+
 test('the astrology checkout uses server contact without phone inputs and keeps paid reports in LINE delivery', async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
@@ -769,8 +774,9 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
   const reportUrl = url + 'report.html?id=' + fixture.id + '&lang=zh';
   const walletUrl = 'https://checkout.example.test/astrology';
   const calls = [];
-  let created = false, launched = false, paid = false;
-  const order = {reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1'};
+  let paid = false;
+  const order = {reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
+    wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:walletUrl};
   try {
     await page.route('**/*',async route => {
       const request=route.request(),address=new URL(request.url());
@@ -780,10 +786,13 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
       const signature=request.method()+' '+address.pathname;
       calls.push({signature,body:request.postDataJSON?.()});
       if(signature==='GET '+base)return route.fulfill({json:paid?claimable:preview});
-      if(signature==='GET '+base+'/payment')return created?route.fulfill({json:{...order,...(launched?{wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:walletUrl}:{})}}):route.fulfill({status:204});
-      if(signature==='POST '+base+'/payment'){created=true;return route.fulfill({json:order});}
-      if(signature==='POST '+base+'/payment/start'){launched=true;return route.fulfill({json:{redirect_url:walletUrl}});}
-      if(signature==='POST '+base+'/payment/check')return route.fulfill({json:{paid}});
+      if(signature==='GET '+base+'/payment')return route.fulfill({json:order});
+      if(signature==='POST '+base+'/payment'){
+        assert.equal(address.search,'?prepare=true');
+        return route.fulfill({json:preparedCheckoutOrder(preview)});
+      }
+      if(signature==='POST '+base+'/payment/start')return route.fulfill({json:{redirect_url:walletUrl}});
+      if(signature==='POST '+base+'/payment/check')return route.fulfill({json:{paid,order}});
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
@@ -793,10 +802,13 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     await expect(dialog.getByRole('radio',{name:'TrueMoney',exact:true})).toBeChecked();
     await expect(dialog.locator('input[type="tel"]')).toHaveCount(0);
     await expect(dialog.getByRole('textbox')).toHaveCount(0);
+    await expect.poll(()=>calls.filter(call=>call.signature.includes(base+'/payment')).length).toBe(1);
     await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
     await expect(page).toHaveURL(walletUrl);
-    assert.deepEqual(calls.find(call=>call.signature==='POST '+base+'/payment').body,{});
-    assert.deepEqual(calls.find(call=>call.signature==='POST '+base+'/payment/start').body,{method:'FM_ANTOM_TRUEMONEY'});
+    assert.deepEqual(calls.filter(call=>call.signature.includes(base+'/payment')), [
+      {signature:'POST '+base+'/payment',body:{}},
+      {signature:'POST '+base+'/payment/start',body:{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'}},
+    ]);
     await page.getByRole('link',{name:'Return without payment'}).click();
     await expect(dialog.getByRole('status')).toContainText('正在核对付款');
     await expect(dialog.getByRole('button',{name:'重新选择支付方式',exact:true})).toHaveCount(0);
@@ -815,14 +827,170 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
   } finally {await page.close();}
 });
 
+for (const scenario of ['double_click','lost_response']) test(`astrology checkout ${scenario} shares preparation and sends one payment request before recovering`, async () => {
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const report={...fixture,personal:null,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
+    price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+  const base='/api/life-reports/'+fixture.id,walletUrl='https://wallet.example.test/new-order';
+  const order={reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
+    wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:walletUrl};
+  const paymentCalls=[];
+  let release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  let releasePreparation;
+  const preparationGate=new Promise(resolve=>{releasePreparation=resolve;});
+  try{
+    await page.route('**/*',async route=>{
+      const request=route.request(),address=new URL(request.url()),signature=request.method()+' '+address.pathname;
+      if(address.href===walletUrl)return route.fulfill({contentType:'text/html',body:'<h1>TrueMoney wallet</h1>'});
+      if(address.origin!==new URL(url).origin&&/^https?:$/.test(address.protocol))return route.abort();
+      if(!address.pathname.startsWith('/api/'))return route.continue();
+      if(signature==='GET '+base)return route.fulfill({json:report});
+      if(address.pathname.startsWith(base+'/payment'))paymentCalls.push(signature.slice((request.method()+' '+base).length));
+      if(signature==='GET '+base+'/payment')return route.fulfill({json:order});
+      if(signature==='POST '+base+'/payment'){
+        assert.equal(address.search,'?prepare=true');
+        assert.equal(request.headers()['x-visit-id'],'payment-test-visit');
+        await preparationGate;
+        return route.fulfill({json:preparedCheckoutOrder(report)});
+      }
+      if(signature==='POST '+base+'/payment/start'){
+        if(request.postDataJSON().checkout==='resume')return route.fulfill({json:{redirect_url:null,wallet_state:'check_only'}});
+        assert.deepEqual(request.postDataJSON(),{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'});
+        assert.equal(request.headers()['x-visit-id'],'payment-test-visit');
+        await gate;
+        return scenario==='lost_response'?route.abort('failed'):route.fulfill({json:{redirect_url:walletUrl}});
+      }
+      if(signature==='POST '+base+'/payment/check')return route.fulfill({json:{paid:false,order}});
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+'report.html?id='+fixture.id+'&lang=zh',{waitUntil:'domcontentloaded'});
+    const entry=page.locator('.report-payment-entry>.report-payment-button');
+    await expect(entry).toBeVisible();
+    await page.evaluate(()=>{
+      window.paymentActivities=[];
+      window.fateH5.visitContext=()=>JSON.stringify({id:'payment-test-visit'});
+      window.fateH5.trackActivity=context=>window.paymentActivities.push(JSON.parse(context).activity);
+    });
+    await page.waitForTimeout(100);
+    assert.deepEqual(paymentCalls,[]);
+    assert.deepEqual(await page.evaluate(()=>window.paymentActivities),[]);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await entry.evaluate(button=>{button.click();button.click();});
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByRole('radio',{name:'TrueMoney',exact:true})).toBeChecked();
+    await expect(dialog.getByRole('radio',{name:'LINE Pay',exact:true})).toHaveCount(0);
+    await expect.poll(()=>paymentCalls).toEqual(['/payment']);
+    await dialog.getByRole('button',{name:'前往付款',exact:true}).evaluate(button=>{button.click();button.click();});
+    await expect(dialog.getByRole('status')).toBeVisible();
+    assert.deepEqual(paymentCalls,['/payment']);
+    releasePreparation();
+    await expect.poll(()=>paymentCalls).toEqual(['/payment','/payment/start']);
+    release();
+    if(scenario==='lost_response'){
+      await expect(dialog.getByRole('alert')).toBeVisible();
+      await page.reload({waitUntil:'domcontentloaded'});
+      await expect.poll(()=>paymentCalls).toEqual(['/payment','/payment/start','/payment','/payment/check']);
+      await expect(dialog.getByRole('status')).toContainText('正在核对付款');
+      const resume=dialog.getByRole('button',{name:'继续支付',exact:true});
+      await resume.click();
+      await expect(dialog.getByRole('status')).toContainText('正在核对付款');
+      await expect(resume).toHaveCount(0);
+      assert.deepEqual(paymentCalls,['/payment','/payment/start','/payment','/payment/check','/payment/start']);
+    }else{
+      await expect(page).toHaveURL(walletUrl);
+      assert.deepEqual(paymentCalls,['/payment','/payment/start']);
+    }
+  }finally{releasePreparation();release();await page.close();}
+});
+
+for(const scenario of ['preparation_unavailable','personal_pending'])test(`astrology checkout ${scenario} retains the authoritative start fallback`,async()=>{
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const report={...fixture,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
+    personal:scenario==='personal_pending'?{free_lines:[],availability:{full_report:true,reason:'not_started'}}:null,
+    price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+  const base='/api/life-reports/'+report.id,walletUrl='https://wallet.example.test/fallback';
+  const calls=[];
+  try{
+    await page.route('**/*',route=>{
+      const request=route.request(),address=new URL(request.url()),signature=request.method()+' '+address.pathname;
+      if(address.href===walletUrl)return route.fulfill({contentType:'text/html',body:'<h1>TrueMoney</h1>'});
+      if(address.origin!==new URL(url).origin&&/^https?:$/.test(address.protocol))return route.abort();
+      if(!address.pathname.startsWith('/api/'))return route.continue();
+      if(signature==='GET '+base)return route.fulfill({json:report});
+      if(signature==='POST '+base+'/payment'){
+        calls.push('prepare');
+        return route.fulfill({status:503,json:{code:'life_checkout_unavailable'}});
+      }
+      if(signature==='POST '+base+'/payment/start'){
+        calls.push('start');
+        return route.fulfill({json:{redirect_url:walletUrl}});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+'report.html?id='+report.id+'&lang=zh',{waitUntil:'domcontentloaded'});
+    await page.locator('.report-payment-entry>.report-payment-button').click();
+    const dialog=page.getByRole('dialog');
+    await expect(dialog.getByRole('button',{name:'前往付款',exact:true})).toBeVisible();
+    if(scenario==='preparation_unavailable')await expect.poll(()=>calls).toEqual(['prepare']);
+    else assert.deepEqual(calls,[]);
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
+    await expect(page).toHaveURL(walletUrl);
+    assert.deepEqual(calls,scenario==='preparation_unavailable'?['prepare','start']:['start']);
+  }finally{await page.close();}
+});
+
+for(const failure of ['life_checkout_start_busy','life_checkout_unavailable','life_order_access_denied'])test(`astrology checkout retries recoverable start error ${failure} after another deliberate click`,async()=>{
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const report={...fixture,personal:null,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
+    price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+  const base='/api/life-reports/'+report.id;
+  const walletUrl='https://wallet.example.test/retry';
+  let starts=0;
+  try{
+    await page.route('**/*',route=>{
+      const request=route.request(),address=new URL(request.url()),signature=request.method()+' '+address.pathname;
+      if(address.href===walletUrl)return route.fulfill({contentType:'text/html',body:'<h1>TrueMoney</h1>'});
+      if(address.origin!==new URL(url).origin&&/^https?:$/.test(address.protocol))return route.abort();
+      if(!address.pathname.startsWith('/api/'))return route.continue();
+      if(signature==='GET '+base)return route.fulfill({json:report});
+      if(signature==='POST '+base+'/payment')return route.fulfill({json:preparedCheckoutOrder(report)});
+      if(signature==='POST '+base+'/payment/start'){
+        starts++;
+        if(starts===1)return route.fulfill({status:503,json:{code:failure}});
+        return route.fulfill({json:{redirect_url:walletUrl}});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+'report.html?id='+report.id+'&lang=zh',{waitUntil:'domcontentloaded'});
+    await page.locator('.report-payment-entry>.report-payment-button').click();
+    const dialog=page.getByRole('dialog');
+    const pay=dialog.getByRole('button',{name:'前往付款',exact:true});
+    await pay.click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    await dialog.getByRole('button',{name:'重试',exact:true}).click();
+    await expect(pay).toBeVisible();
+    await expect(dialog.getByRole('alert')).toHaveCount(0);
+    assert.equal(starts,1);
+    await pay.click();
+    await expect(page).toHaveURL(walletUrl);
+    assert.equal(starts,2);
+  }finally{await page.close();}
+});
+
 test('the astrology checkout checks an uncertain wallet attempt instead of starting another payment', async () => {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const report={...fixture,checkout_enabled:true,line_delivery:'payment_required',
     price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
   const base='/api/life-reports/'+report.id;
-  const order={reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1'};
-  let created=0,launched=0,checked=0;
+  const order={reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
+    wallet_state:'check_only',wallet_method:'FM_ANTOM_TRUEMONEY'};
+  let launched=0,checked=0;
   try {
     await page.route('**/*',route=>{
       const request=route.request(),address=new URL(request.url());
@@ -830,10 +998,10 @@ test('the astrology checkout checks an uncertain wallet attempt instead of start
       if(!address.pathname.startsWith('/api/'))return route.continue();
       const signature=request.method()+' '+address.pathname;
       if(signature==='GET '+base)return route.fulfill({json:report});
-      if(signature==='GET '+base+'/payment')return created?route.fulfill({json:{...order,wallet_state:'check_only',wallet_method:'FM_ANTOM_TRUEMONEY'}}):route.fulfill({status:204});
-      if(signature==='POST '+base+'/payment'){created++;return route.fulfill({json:order});}
+      if(signature==='GET '+base+'/payment')return launched?route.fulfill({json:order}):route.fulfill({status:204});
+      if(signature==='POST '+base+'/payment')return route.fulfill({json:preparedCheckoutOrder(report)});
       if(signature==='POST '+base+'/payment/start'){launched++;return route.fulfill({status:503,json:{code:'life_checkout_start_failed'}});}
-      if(signature==='POST '+base+'/payment/check'){checked++;return route.fulfill({json:{paid:false}});}
+      if(signature==='POST '+base+'/payment/check'){checked++;return route.fulfill({json:{paid:false,order}});}
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(url+'report.html?id='+report.id+'&lang=zh',{waitUntil:'domcontentloaded'});
@@ -844,8 +1012,8 @@ test('the astrology checkout checks an uncertain wallet attempt instead of start
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.getByRole('dialog').getByRole('status')).toContainText('正在核对付款');
     await expect(page.getByRole('button',{name:'继续支付',exact:true})).toHaveCount(0);
-    await expect.poll(()=>checked).toBeGreaterThanOrEqual(2);
-    assert.equal(created,1);assert.equal(launched,1);
+    await expect.poll(()=>checked).toBe(1);
+    assert.equal(launched,1);
     await expect(page.locator('.report-claim-number')).toHaveCount(0);
   } finally {await page.close();}
 });
@@ -867,11 +1035,7 @@ test('the React marriage report replaces checkout with its LINE claim only after
       calls.push({signature,body:request.postDataJSON?.()});
       const base = '/api/life-reports/' + fixture.id;
       if (signature === 'GET ' + base) return route.fulfill({json:paid ? claimable : preview});
-      if (signature === 'GET ' + base + '/payment') return route.fulfill({status:204});
-      if (signature === 'POST ' + base + '/payment') return route.fulfill({json:{
-        reference:'000000000001',amount:5000,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
-        checkout_url:'https://epay.sunlands.com/epay-h5/index.html?orderNumber=ORDER_1&sign=test#/',
-      }});
+      if (signature === 'POST ' + base + '/payment') return route.fulfill({json:preparedCheckoutOrder(preview)});
       if (signature === 'POST ' + base + '/payment/start') return route.fulfill({json:{redirect_url:null}});
       if (signature === 'POST ' + base + '/payment/check') { paid = true; return route.fulfill({json:{paid:true}}); }
       return route.fulfill({json:{ok:true}});
@@ -899,15 +1063,16 @@ test('the React marriage report replaces checkout with its LINE claim only after
       await expect(page.getByRole('dialog')).toHaveCount(1);
       await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
     }
-    assert.equal(calls.some(call=>call.signature==='POST /api/life-reports/'+fixture.id+'/payment'),false);
+    assert.equal(calls.filter(call=>call.signature.endsWith('/payment')).length,1);
+    assert.equal(calls.some(call=>call.signature.endsWith('/payment/start')),false);
     await dialog.locator('.report-payment-methods .report-payment-button').click();
-    await expect(delivery.locator('.report-payment-entry')).toHaveCount(0);
+    await expect(delivery.locator('.report-payment-entry')).toHaveCount(0,{timeout:12000});
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
     await expect(page.getByRole('button',unlock)).toHaveCount(0);
     await expect(chapters.getByRole('link')).toHaveCount(5);
     assert.equal(paid,true);
-    assert.deepEqual(calls.find(call => call.signature.endsWith('/payment/start'))?.body,{method:'FM_ANTOM_TRUEMONEY'});
+    assert.deepEqual(calls.find(call => call.signature.endsWith('/payment/start'))?.body,{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'});
     assert.ok(calls.some(call => call.signature.endsWith('/payment/check')));
     assert.ok(calls.filter(call => call.signature === 'GET /api/life-reports/' + fixture.id).length >= 2);
     await page.reload({waitUntil:'domcontentloaded'});
@@ -921,155 +1086,84 @@ async function fulfillFromLocalLanding(route, address) {
   return route.fulfill({response});
 }
 
-for (const paymentState of ['unpaid','unpaid_retry','paid','paid_between_reads','unavailable']) test(`existing astrology checkout ${paymentState} verifies and restores the original order without creating another`, async () => {
+for (const scenario of ['resume','retry','prepared','paid','closed','unknown','unavailable']) test('existing astrology checkout '+scenario+' resolves the original order with one action', async () => {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const walletState={resume:'resume',retry:'retry',paid:'resume',closed:'resume',unknown:'check_only',unavailable:'resume'}[scenario];
   const preview={...fixture,format:'thai-marriage',checkout_enabled:true,line_delivery:'payment_required',
-    payment_simulation:false,price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+    checkout_wallet_state:walletState,payment_simulation:false,price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
   const base='/api/life-reports/'+fixture.id;
   const reportUrl=url+'report.html?id='+fixture.id+'&lang=zh';
-  const savedUrl='https://wallet.example.test/saved-order';
-  const cashierUrl='https://epay.sunlands.com/epay-h5/index.html?orderNumber=ORDER_OLD&sign=test#/';
-  const calls=[];
-  let checked=false;
+  const walletUrl='https://wallet.example.test/original-order';
+  const trueMoneyUrl='https://wallet.example.test/truemoney-same-order';
+  const checkoutCalls=[];
+  let paid=false;
   try {
     await page.route('**/*',async route=>{
       const request=route.request(),address=new URL(request.url());
-      if(address.href===savedUrl)return route.fulfill({contentType:'text/html',body:'<h1>Saved order ORDER_OLD</h1>'});
+      if(address.href===walletUrl||address.href===trueMoneyUrl)return route.fulfill({contentType:'text/html',body:'<h1>Original order</h1>'});
       if(address.origin!==new URL(url).origin)return route.abort();
       if(!address.pathname.startsWith('/api/'))return route.continue();
-      const signature=request.method()+' '+address.pathname;
-      calls.push(signature);
-      if(signature==='GET '+base)return route.fulfill({json:checked&&paymentState.startsWith('paid')?{...preview,line_delivery:'paid',claim_code:'65689'}:preview});
-      if(signature==='GET '+base+'/payment')return route.fulfill({json:{reference:'000000000002',amount:3200,currency:'THB',
-        order_only:true,state:'CREATED',order_number:'ORDER_OLD',checkout_url:cashierUrl,
-        ...(paymentState==='unpaid'?{wallet_state:'resume',wallet_method:'FM_ANTOM_LINEPAY',resume_url:savedUrl}
-          :paymentState==='unpaid_retry'?{wallet_state:'retry',resume_url:cashierUrl}:{wallet_state:'check_only'}),
-        ...(paymentState==='paid_between_reads'&&checked?{paid:true,resume_url:null}:{})}});
-      if(signature==='POST '+base+'/payment/check'){
-        checked=true;
-        return paymentState==='unavailable'?route.fulfill({status:503,json:{code:'life_order_query_failed'}}):route.fulfill({json:{paid:paymentState==='paid'}});
+      if(request.method()==='GET'&&address.pathname===base){
+        return route.fulfill({json:paid?{...preview,line_delivery:'paid',claim_code:'65689'}:preview});
       }
-      if(signature==='POST '+base+'/payment'||signature==='POST '+base+'/payment/start')return route.fulfill({status:409,json:{code:'unexpected_payment_creation'}});
-      return route.fulfill({json:{ok:true}});
-    });
-    await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
-    await page.locator('.report-payment-entry>.report-payment-button').click();
-    if(paymentState==='unpaid'){
-      await expect(page.getByRole('dialog').getByRole('button',{name:'继续支付',exact:true})).toBeVisible();
-      await expect(page).toHaveURL(reportUrl);
-      await page.getByRole('dialog').getByRole('button',{name:'继续支付',exact:true}).click();
-      await expect(page).toHaveURL(savedUrl);
-      await expect(page.getByRole('heading')).toHaveText('Saved order ORDER_OLD');
-    } else if(paymentState==='unpaid_retry'){
-      const dialog=page.getByRole('dialog');
-      await expect(dialog.getByRole('radio',{name:'TrueMoney',exact:true})).toBeChecked();
-      await expect(dialog.getByRole('button',{name:'继续支付',exact:true})).toHaveCount(0);
-      await expect(page).toHaveURL(reportUrl);
-    } else if(paymentState.startsWith('paid')){
-      await expect(page.locator('.report-claim-number')).toHaveText('65689');
-      await expect(page.locator('.report-downloads,.report-complete')).toHaveCount(0);
-    } else {
-      await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
-      await expect(page).toHaveURL(reportUrl);
-      await expect(page.locator('.report-claim-number')).toHaveCount(0);
-    }
-    assert.equal(calls.filter(value=>value==='POST '+base+'/payment/check').length,paymentState==='unpaid'?2:1);
-    assert.equal(calls.filter(value=>value==='POST '+base+'/payment'||value==='POST '+base+'/payment/start').length,0);
-  }finally{await page.close();}
-});
-
-for (const paymentState of ['unpaid','prepared','unknown','paid','unavailable']) test(`existing astrology checkout ${paymentState} checks automatically and only offers TrueMoney on eligible orders`, async () => {
-  const page=await browser.newPage({viewport:{width:390,height:844}});
-  const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
-  const preview={...fixture,format:'thai-marriage',checkout_enabled:true,line_delivery:'payment_required',
-    payment_simulation:false,price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
-  const base='/api/life-reports/'+fixture.id;
-  const reportUrl=url+'report.html?id='+fixture.id+'&lang=zh';
-  const cashierUrl='https://cashier.example.test/existing-order';
-  const walletUrl='https://wallet.example.test/existing-order';
-  const selectedUrl='https://wallet.example.test/truemoney-same-order';
-  const calls=[];
-  const launches=[];
-  let checks=0,closed=false,selectedStarted=false;
-  try {
-    await page.route('**/*',async route=>{
-      const request=route.request(),address=new URL(request.url());
-      if(address.href===cashierUrl)return route.fulfill({contentType:'text/html',body:'<h1>Choose method for ORDER_OLD</h1>'});
-      if(address.href===walletUrl)return route.fulfill({contentType:'text/html',body:'<h1>Previous wallet</h1>'});
-      if(address.href===selectedUrl)return route.fulfill({contentType:'text/html',body:'<h1>TrueMoney for ORDER_OLD</h1>'});
-      if(address.origin!==new URL(url).origin)return route.abort();
-      if(!address.pathname.startsWith('/api/'))return route.continue();
-      const signature=request.method()+' '+address.pathname;
-      calls.push(signature);
-      if(signature==='GET '+base)return route.fulfill({json:checks>1&&paymentState==='paid'?{...preview,line_delivery:'paid',claim_code:'65689'}:preview});
-      if(signature==='GET '+base+'/payment')return route.fulfill({json:{reference:'000000000002',amount:3200,currency:'THB',
-        order_only:true,state:'CREATED',order_number:'ORDER_OLD',checkout_url:cashierUrl,
-        ...(selectedStarted?{wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:selectedUrl}
-          :closed?{wallet_state:'retry',resume_url:cashierUrl}
-          :paymentState==='prepared'?{resume_url:cashierUrl}
-          :paymentState==='unknown'?{wallet_state:'check_only',wallet_method:'FM_ANTOM_LINEPAY',resume_url:cashierUrl}
-          :{wallet_state:'resume',wallet_method:'FM_ANTOM_LINEPAY',resume_url:walletUrl})}});
-      if(signature==='POST '+base+'/payment/check'){
-        checks++;
-        if(checks===2&&paymentState==='unpaid')closed=true;
-        return checks>1&&paymentState==='unavailable'?route.fulfill({status:503,json:{code:'life_order_query_failed'}})
-          :route.fulfill({json:{paid:checks>1&&paymentState==='paid'}});
+      if(address.pathname.startsWith(base+'/payment'))checkoutCalls.push({method:request.method(),path:address.pathname.slice(base.length),body:request.postDataJSON?.()});
+      if(request.method()==='POST'&&address.pathname===base+'/payment'){
+        assert.equal(address.search,'?prepare=true');
+        return route.fulfill({json:preparedCheckoutOrder(preview)});
       }
-      if(signature==='POST '+base+'/payment/start'){
-        launches.push(request.postDataJSON().method);
-        if(!closed&&paymentState!=='prepared')return route.fulfill({json:{redirect_url:null}});
-        selectedStarted=true;
-        return route.fulfill({json:{redirect_url:selectedUrl}});
+      if(request.method()==='POST'&&address.pathname===base+'/payment/start'){
+        if(scenario==='unavailable')return route.fulfill({status:503,json:{code:'life_payment_check_unavailable'}});
+        if(scenario==='unknown')return route.fulfill({json:{redirect_url:null,wallet_state:'check_only'}});
+        if(scenario==='paid'){
+          paid=true;
+          return route.fulfill({json:{redirect_url:null,paid:true}});
+        }
+        if(scenario==='closed'&&checkoutCalls.length===1)return route.fulfill({json:{redirect_url:null,wallet_state:'retry'}});
+        return route.fulfill({json:{redirect_url:scenario==='resume'?walletUrl:trueMoneyUrl}});
       }
-      if(signature==='POST '+base+'/payment')return route.fulfill({status:409,json:{code:'unexpected_payment_creation'}});
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
     await page.locator('.report-payment-entry>.report-payment-button').click();
     const dialog=page.getByRole('dialog');
-    if(paymentState!=='prepared'){
-      await expect(dialog.getByRole('status')).toContainText('正在核对付款');
-      await expect(dialog.getByRole('radio')).toHaveCount(0);
-    }
-    await expect(dialog.getByRole('button',{name:'重新选择支付方式',exact:true})).toHaveCount(0);
-    await expect(dialog.getByRole('button',{name:'重新确认付款',exact:true})).toHaveCount(0);
-    await expect(page).toHaveURL(reportUrl);
-    if(paymentState==='unpaid'||paymentState==='prepared'){
-      await expect(dialog.getByRole('radio',{name:'TrueMoney',exact:true})).toBeChecked({timeout:12000});
-      await expect(dialog.getByRole('radio')).toHaveCount(1);
-      await expect(page).toHaveURL(reportUrl);
-      await expect(dialog).toContainText('ORDER_OLD');
-      if(paymentState==='unpaid'){
-        for(const width of [320,390]){
-          await page.setViewportSize({width,height:844});
-          assert.equal(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
-          if(process.env.FATE_CHECKOUT_SCREENSHOT)await page.screenshot({path:process.env.FATE_CHECKOUT_SCREENSHOT.replace('.png',`-${width}.png`)});
-        }
+    const chooseMethod=scenario==='retry'||scenario==='prepared';
+    const pay=dialog.getByRole('button',{name:'前往付款',exact:true});
+    const resume=dialog.getByRole('button',{name:'继续支付',exact:true});
+    await expect(chooseMethod?pay:resume).toBeVisible();
+    const preparation=scenario==='prepared'?[{method:'POST',path:'/payment',body:{}}]:[];
+    await expect.poll(()=>checkoutCalls).toEqual(preparation);
+    if(!chooseMethod)await expect(dialog.getByRole('radio')).toHaveCount(0);
+    if(scenario==='resume'){
+      for(const width of [320,390]){
+        await page.setViewportSize({width,height:844});
+        assert.equal(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth),true);
+        if(process.env.FATE_CHECKOUT_SCREENSHOT)await page.screenshot({path:process.env.FATE_CHECKOUT_SCREENSHOT.replace('.png','-'+width+'.png')});
       }
-      assert.deepEqual(launches,[]);
-      await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
-      await expect(page).toHaveURL(selectedUrl);
-      await expect(page.getByRole('heading')).toHaveText('TrueMoney for ORDER_OLD');
-      await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
-      await expect(page).toHaveURL(reportUrl);
-      await expect(dialog.getByRole('radio')).toHaveCount(0);
-      await dialog.getByRole('button',{name:'继续支付',exact:true}).click();
-      await expect(page).toHaveURL(selectedUrl);
-      assert.deepEqual(launches,['FM_ANTOM_TRUEMONEY']);
-    }else if(paymentState==='unknown'){
-      await expect(dialog.getByRole('button',{name:'前往付款',exact:true})).toHaveCount(0);
-      await expect(dialog.getByRole('button',{name:'继续支付',exact:true})).toHaveCount(0);
-    }else if(paymentState==='paid'){
-      await expect(page.locator('.report-claim-number')).toHaveText('65689',{timeout:12000});
-      await expect(page).toHaveURL(reportUrl);
-      await expect(page.locator('.report-downloads,.report-complete')).toHaveCount(0);
-    }else{
-      await expect(dialog.getByRole('alert')).toBeVisible({timeout:12000});
-      await expect(page).toHaveURL(reportUrl);
     }
-    if(paymentState!=='unpaid'&&paymentState!=='prepared')assert.deepEqual(launches,[]);
-    assert.equal(calls.filter(value=>value==='POST '+base+'/payment').length,0);
+    await (chooseMethod?pay:resume).click();
+    if(scenario==='resume'||chooseMethod){
+      await expect(page).toHaveURL(scenario==='resume'?walletUrl:trueMoneyUrl);
+    }else if(scenario==='paid'){
+      await expect(page.locator('.report-claim-number')).toHaveText('65689');
+      await expect(page.locator('.report-downloads,.report-complete')).toHaveCount(0);
+    }else if(scenario==='closed'){
+      await expect(pay).toBeVisible();
+      await expect(page).toHaveURL(reportUrl);
+    }else{
+      await expect(dialog.getByRole('status')).toContainText('正在核对付款');
+      await expect(page).toHaveURL(reportUrl);
+      await expect(page.locator('.report-claim-number')).toHaveCount(0);
+    }
+    assert.deepEqual(checkoutCalls,[
+      ...preparation,
+      {method:'POST',path:'/payment/start',body:{method:'FM_ANTOM_TRUEMONEY',checkout:chooseMethod?'pay':'resume'}},
+    ]);
+    if(scenario==='closed'){
+      await pay.click();
+      await expect(page).toHaveURL(trueMoneyUrl);
+      assert.deepEqual(checkoutCalls[1],{method:'POST',path:'/payment/start',body:{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'}});
+    }
   }finally{await page.close();}
 });
 
@@ -1131,9 +1225,9 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
       const signature = request.method() + ' ' + address.pathname;
       if (address.pathname.startsWith(base)) calls.push({signature,key:request.headers()['x-report-key']});
       if (signature === 'GET ' + base) return route.fulfill({json:paid ? claimable : preview});
-      if (signature === 'POST ' + base + '/payment') { orderCreated=true;return route.fulfill({json:order}); }
       if (signature === 'GET ' + base + '/payment') return orderCreated?route.fulfill({json:order}):route.fulfill({status:204});
-      if (signature === 'POST ' + base + '/payment/start') return route.fulfill({json:{redirect_url:walletUrl}});
+      if (signature === 'POST ' + base + '/payment') {orderCreated=true;return route.fulfill({json:order});}
+      if (signature === 'POST ' + base + '/payment/start') { orderCreated=true;return route.fulfill({json:{redirect_url:walletUrl}}); }
       if (signature === 'POST ' + base + '/payment/check') { paid = walletOpened; return route.fulfill({json:{paid}}); }
       return route.fulfill({json:{ok:true}});
     });
@@ -1150,7 +1244,8 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
     await expect(delivery.locator('.report-claim-number')).toHaveText(claimable.claim_code);
     await expect(delivery.locator('a[href*="line.me"]')).toBeVisible();
     assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment').length,1);
-    assert.equal(calls.filter(call => call.signature === 'GET ' + base + '/payment').length,2);
+    assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment/start').length,1);
+    assert.equal(calls.filter(call => call.signature === 'GET ' + base + '/payment').length,1);
     assert.equal(calls.filter(call => call.signature === 'POST ' + base + '/payment/check').length,1);
     assert.ok(calls[0].key);
     assert.ok(calls.every(call => call.key === calls[0].key));
@@ -1170,7 +1265,8 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
       if (!address.pathname.startsWith('/api/')) return route.continue();
       const base = '/api/life-reports/' + fixture.id;
       if (request.method() === 'GET' && address.pathname === base) return route.fulfill({json:report});
-      if (request.method() === 'POST' && address.pathname === base + '/payment') {
+      if (request.method() === 'POST' && address.pathname === base + '/payment') return route.fulfill({json:preparedCheckoutOrder(report)});
+      if (request.method() === 'POST' && address.pathname === base + '/payment/start') {
         creates++;
         return route.fulfill({status:409,json:{detail:'life_order_rejected'}});
       }
@@ -1179,11 +1275,8 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
     await page.goto(url + 'report.html?id=' + fixture.id + '&lang=zh',{waitUntil:'domcontentloaded'});
     await page.locator('.report-payment-entry .report-payment-button').click();
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
-    await expect(dialog.getByRole('radio')).toHaveCount(1);
-    await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
-    await expect(dialog.getByRole('radio',{name:'LINE Pay'})).toHaveCount(0);
-    assert.equal(creates,0);
-    await dialog.getByRole('button',{name:'前往付款'}).click();
+    await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
+    await expect(dialog.getByRole('radio')).toHaveCount(0);
     await expect(page.getByRole('alert')).toContainText('订单创建未完成');
     await expect(page.getByRole('dialog').getByRole('button',{name:'重试'})).toHaveCount(0);
     await page.getByRole('dialog').getByRole('button',{name:'返回报告'}).click();

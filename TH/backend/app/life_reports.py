@@ -135,6 +135,7 @@ class SimulatedPayment(Input):
 
 class SunlandsPayment(Input):
     method: str = Field(max_length=64, pattern=r"^FM_[A-Z0-9_]+$")
+    checkout: Literal["pay", "resume"] | None = None
 
 
 class PaymentContact(Input):
@@ -1258,6 +1259,10 @@ class LifeReports:
         if result["checkout_enabled"] and self.card_payments.order_only:
             if checkout_origin := self.card_payments.h5_return_origin:
                 result["checkout_origin"] = checkout_origin
+            if order and not verified_payment and order["merchant"].startswith("sunlands:"):
+                wallet = self.card_payments.sunlands_wallet_status(order)
+                if "wallet_state" in wallet:
+                    result["checkout_wallet_state"] = wallet["wallet_state"]
         position = 0
         if preview_state == "queued":
             with self.store.connect() as db:
@@ -1476,7 +1481,8 @@ class LifeReports:
     def can_simulate_payment(self, career):
         return not self.card_payments.order_only and self.development and (bool(career) or not self.card_payments.enabled)
 
-    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None):
+    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None,
+                                prepare=False, device_type=None, gateway=None):
         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
             raise HTTPException(404, "life_payment_unavailable")
         row = self.row(report_id, owner)
@@ -1493,13 +1499,26 @@ class LifeReports:
             return_url = self.card_payments.report_return_url(report_id, body["profile"]["language"], origin)
             if self.card_payments.h5_return_origin and not return_url:
                 raise HTTPException(503, "life_checkout_return_unavailable")
-        row = await self.prepare_personal_full(row, owner, network)
+        if prepare:
+            self.require_personal_full(row)
+        else:
+            row = await self.prepare_personal_full(row, owner, network)
         if row["unlocked"] or (self.h5_line_checkout and row["line_confirmed_at"] is not None):
             raise HTTPException(409, "life_payment_unavailable")
         if self.card_payments.order_only:
-            return await self.card_payments.create_sunlands(
+            order = await self.card_payments.create_sunlands(
                 report_id, network, contact.mobile if contact else None, contact.nationCode if contact else None,
-                visit_id=visit_id, return_url=return_url)
+                visit_id=visit_id, return_url=return_url, prepare_only=prepare, gateway=gateway)
+            if not prepare:
+                return order
+            if not order["paid"] and "wallet_state" not in order:
+                language = "th-TH" if body["profile"]["language"] == "th" else "zh-CN"
+                try:
+                    await self.card_payments.prepare_sunlands_checkout(order, language, device_type, gateway=gateway)
+                except HTTPException as error:
+                    # The saved order remains usable when optional quote preloading fails.
+                    logger.info("H5 checkout preload unavailable status=%s", error.status_code)
+            return self.card_payments.existing_sunlands(report_id)
         if self.can_simulate_payment(career):
             return self.card_payments.create_simulated(report_id, network, visit_id=visit_id)
         return self.card_payments.create(report_id, network, body["profile"]["language"], visit_id=visit_id)
@@ -1527,13 +1546,14 @@ class LifeReports:
         self.wake_dispatcher()
         return {"paid": True}
 
-    async def confirm_card_order(self, order, owner, notification=None):
+    async def confirm_card_order(self, order, owner, notification=None, *, gateway=None):
         if order and order["tarot_receipt_hash"] is not None:
             return await self.card_payments.confirm_sunlands(order, notification)
         if order:
             self.row(order["report_id"], owner)
         if order and order["merchant"].startswith("sunlands:"):
-            paid = await self.card_payments.confirm_sunlands(order, notification, line_delivery=self.h5_line_checkout)
+            paid = await self.card_payments.confirm_sunlands(order, notification, line_delivery=self.h5_line_checkout,
+                                                            gateway=gateway)
         else:
             paid = await self.card_payments.confirm(order)
         if not paid:
@@ -1818,7 +1838,11 @@ def life_report_router(service):
     async def lifespan(app):
         service.start()
         try:
-            yield
+            if service.card_payments.order_only:
+                async with service.card_payments.sunlands_gateway() as gateway:
+                    yield {"h5_sunlands_gateway": gateway}
+            else:
+                yield
         finally:
             await service.close()
     router = APIRouter(prefix="/api/life-reports", lifespan=lifespan)
@@ -1888,10 +1912,12 @@ def life_report_router(service):
         return order if order is not None else Response(status_code=204)
 
     @router.post("/{report_id}/payment")
-    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None):
+    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None,
+                             prepare: bool = False):
         return await service.create_card_order(
             report_id, *scopes(key, request), contact=body if body and (body.mobile or body.nationCode) else None,
-            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"))
+            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"), prepare=prepare,
+            device_type=sunlands_device_type(request.headers), gateway=getattr(request.state, "h5_sunlands_gateway", None))
 
     @router.get("/{report_id}/payment/methods")
     async def payment_methods(report_id: str, request: Request, key: key_header):
@@ -1905,28 +1931,49 @@ def life_report_router(service):
 
     @router.post("/{report_id}/payment/start")
     async def start_payment(report_id: str, body: SunlandsPayment, request: Request, key: key_header):
-        language = service.sunlands_checkout_language(report_id, scopes(key, request)[0])
-        if language is None:
+        owner, network = scopes(key, request)
+        language = service.sunlands_checkout_language(report_id, owner)
+        if language is None and not body.checkout:
             return {"redirect_url": None}
         origin = request.headers.get("origin")
         checkout_origin = service.card_payments.h5_return_origin
         if origin and checkout_origin and origin != checkout_origin:
             raise HTTPException(503, "life_checkout_return_unavailable")
+        if body.checkout and body.method != "FM_ANTOM_TRUEMONEY":
+            raise HTTPException(409, "life_checkout_method_unavailable")
         if service.settings.sunlands_payment_required and body.method not in FATE_CHECKOUT_WALLETS:
             raise HTTPException(409, "life_checkout_method_unavailable")
-        return await service.card_payments.start_sunlands_payment(
-            report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers))
+        new_order = False
+        gateway = getattr(request.state, "h5_sunlands_gateway", None)
+        if body.checkout:
+            order = service.card_payments.order_for(report_id)
+            if language is None:
+                return {"redirect_url": None, "paid": service.card_payments.verified_sunlands_order(order)}
+            if body.checkout == "pay" and (not order or service.card_payments.can_retry_sunlands_creation(order)):
+                await service.create_card_order(report_id, owner, network, visit_id=request.headers.get("X-Visit-Id"),
+                                                origin=origin, gateway=gateway)
+                new_order = True
+        result = await service.card_payments.start_sunlands_payment(
+            report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers),
+            gateway=gateway, checkout=body.checkout, new_order=new_order)
+        if result.get("paid"):
+            service.wake_dispatcher()
+        return result
 
     @router.post("/{report_id}/payment/check")
-    async def check_payment(report_id: str, request: Request, key: key_header):
+    async def check_payment(report_id: str, request: Request, key: key_header, include_order: bool = False):
         owner, _ = scopes(key, request)
         row = service.row(report_id, owner)
         if row["unlocked"] and not service.h5_line_checkout:
             return {"paid": True}
         order = service.card_payments.order_for(report_id)
         if service.h5_line_checkout and (not order or not order["merchant"].startswith("sunlands:")):
-            return {"paid": False}
-        return {"paid": await service.confirm_card_order(order, owner)}
+            return {"paid": False, "order": None} if include_order else {"paid": False}
+        paid = await service.confirm_card_order(order, owner, gateway=getattr(request.state, "h5_sunlands_gateway", None))
+        if not paid and include_order and service.card_payments.order_only:
+            current = service.card_payments.existing_sunlands(report_id)
+            return {"paid": bool(current and current["paid"]), "order": current}
+        return {"paid": paid}
 
     @router.post("/{report_id}/payment/simulate")
     async def simulate_payment(report_id: str, body: SimulatedPayment, request: Request, key: key_header):

@@ -5,6 +5,7 @@ import json
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import httpx
 import pytest
@@ -69,6 +70,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     wallet_launches = []
     checkout_devices = []
     signed_requests = []
+    cashier_clients = []
     line_pay = "FM_ANTOM_LINEPAY"
     true_money = "FM_ANTOM_TRUEMONEY"
     state = {"amount": amount_thb, "status": "UNPAID", "enabled": False, "generation_attempts": 0,
@@ -102,6 +104,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             payload["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
             return httpx.Response(200, json=payload, headers={"Set-Cookie": "fixture_session=1; Path=/"})
         if request.method == "HEAD":
+            assert "proxy-authorization" not in request.headers and "cookie" not in request.headers
             assert request.url.params["orderNumber"] == number
             return httpx.Response(302, headers={"Location": f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=test"})
         if request.url.path in {SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE}:
@@ -148,7 +151,10 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         client = original_gateway()
 
         async def record_request(request):
-            signed_requests.append((request.url.path, client))
+            if request.method == "HEAD":
+                cashier_clients.append(client)
+            else:
+                signed_requests.append((request.url.path, client))
 
         client.event_hooks["request"].append(record_request)
         return client
@@ -215,6 +221,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert signed_requests == [
             (SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client), (SUNLANDS_PAY_SINGLE, first_client),
         ]
+        assert cashier_clients == [first_client]
         assert not first_client.is_closed and not first_client.cookies
         assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == pending
         assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": redirect_url}
@@ -408,6 +415,7 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
              "pix_limit": price - 1, "true_money_limit": None}
     def upstream(request):
         calls.append(request.url.path)
+        sleep(state.get("stage_delays", {}).get("signature" if request.method == "HEAD" else request.url.path, 0))
         if request.url.path == SUNLANDS_CREATE_ORDER:
             form = parse_qs(request.content.decode())
             assert form["merchantNotifyUrl"] == ["/api/life-reports/payment/sunlands/notify"]
@@ -419,8 +427,9 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
             return httpx.Response(200, json=phone_response)
         if request.method == "HEAD":
             assert request.url.scheme == "https" and request.url.params["orderNumber"] == number
+            assert "proxy-authorization" not in request.headers and "cookie" not in request.headers
             return httpx.Response(302, headers={
-                "Location": f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=fixture_signature#/",
+                "Location": state.get("signature_redirect", f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=fixture_signature#/"),
             })
         if request.url.path in (SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE):
             assert request.headers["Accept-Language"] == ("th-TH" if language == "th" else "zh-CN")
@@ -430,6 +439,8 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
             if "device_type" in state:
                 assert form["deviceType"] == [state["device_type"]]
             if request.url.path == SUNLANDS_LOAD_CHECKOUT:
+                if failures := state.get("checkout_transport_failures"):
+                    raise failures.pop(0)("Synthetic quote timeout", request=request)
                 banks = [
                     {"payMethodCode": "FM_PAYPAL", "payMaxLimitAmount": amount},
                     {"payMethodCode": "FM_ANTOM_LINEPAY", "payMaxLimitAmount": amount},
@@ -481,6 +492,112 @@ def sunlands_settlement(client, monkeypatch, sunlands_phone_response, request):
     return http, app, payments, report, path, state, calls, notice
 
 
+@pytest.mark.parametrize("quote_errors,expected_status", [
+    ([], 200), ([httpx.ConnectError], 200), ([httpx.ReadTimeout], 200),
+    ([httpx.ConnectTimeout, httpx.ReadTimeout], 503),
+])
+def test_astrology_checkout_creates_and_starts_once_with_a_bounded_quote_retry(sunlands_settlement,
+                                                                          quote_errors, expected_status):
+    http, _, payments, report, path, state, calls, notice = sunlands_settlement
+    with payments.store.connect() as db:
+        db.execute("DELETE FROM life_card_payments WHERE report_id=%s", (report["id"],))
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"],
+                 checkout_transport_failures=list(quote_errors))
+    calls.clear()
+    endpoint = path + "/payment/start"
+    body = {"method": "FM_ANTOM_TRUEMONEY", "checkout": "pay"}
+    assert http.post(endpoint, headers={"X-Report-Key": "z" * 48}, json=body).status_code == 404
+    assert http.post(endpoint, headers={**HEADERS, "Origin": "https://other.example.test"}, json=body).status_code == 503
+    assert calls == []
+    response = http.post(endpoint, headers=HEADERS, json=body)
+    assert response.status_code == expected_status, response.text
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
+    assert calls.count(SUNLANDS_LOAD_CHECKOUT) == (2 if quote_errors else 1)
+    assert SUNLANDS_QUERY_ORDER not in calls
+    if expected_status == 200:
+        assert response.json()["redirect_url"] == state["pay_url"]
+        assert calls.count(SUNLANDS_PAY_SINGLE) == 1
+    else:
+        assert SUNLANDS_PAY_SINGLE not in calls
+        assert http.get(path + "/payment", headers=HEADERS).json()["resume_url"] is None
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "payment_required"
+
+
+def test_astrology_checkout_quote_timeout_does_not_restart_signature_lookup(sunlands_settlement):
+    _, _, payments, report, _, state, calls, _ = sunlands_settlement
+    order = payments.existing_sunlands(report["id"], for_checkout=True)
+    state["checkout_transport_failures"] = [httpx.ConnectTimeout, httpx.ReadTimeout]
+    calls.clear()
+    with pytest.raises(HTTPException) as failure:
+        asyncio.run(payments._sunlands_checkout(order, "zh-CN", prepared_sign="fixture_signature"))
+    assert failure.value.detail == "life_checkout_unavailable"
+    assert calls == [SUNLANDS_LOAD_CHECKOUT, SUNLANDS_LOAD_CHECKOUT]
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_astrology_backend_checkout_stage_profile(sunlands_settlement, caplog, record_property, prepared):
+    http, _, payments, report, path, state, calls, notice = sunlands_settlement
+    with payments.store.connect() as db:
+        db.execute("DELETE FROM life_card_payments WHERE report_id=%s", (report["id"],))
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"], stage_delays={
+        SUNLANDS_CREATE_ORDER: .08, "signature": .06, SUNLANDS_LOAD_CHECKOUT: .07, SUNLANDS_PAY_SINGLE: .05,
+    })
+    calls.clear()
+    with caplog.at_level("INFO", logger="uvicorn.error.sunlands_payment"):
+        if prepared:
+            assert http.post(path + "/payment?prepare=true", headers=HEADERS, json={}).status_code == 200
+        before = len(calls)
+        started = monotonic()
+        response = http.post(path + "/payment/start", headers=HEADERS,
+                             json={"method": "FM_ANTOM_TRUEMONEY", "checkout": "pay"})
+        elapsed_ms = round((monotonic() - started) * 1000)
+    assert response.status_code == 200 and response.json()["redirect_url"] == state["pay_url"]
+    assert SUNLANDS_QUERY_ORDER not in calls
+    if prepared:
+        assert calls[before:] == [SUNLANDS_PAY_SINGLE]
+    else:
+        assert len(calls) == 4 and calls[0] == SUNLANDS_CREATE_ORDER
+        assert calls[-2:] == [SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE]
+    for endpoint in (SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE):
+        assert "endpoint=" + endpoint.rsplit("/", 1)[-1] in caplog.text
+    assert "source=redirect requests=1" in caplog.text
+    assert "fixture_signature" not in caplog.text and "integration-test-secret" not in caplog.text
+    record_property("backend_payment_profile", json.dumps({
+        "prepared": prepared, "start_elapsed_ms": elapsed_ms, "requests_after_click": calls[before:],
+        "stage_logs": [record.getMessage() for record in caplog.records if " timing " in record.getMessage()],
+        "gateway": "synthetic", "delays_ms": {key: round(value * 1000) for key, value in state["stage_delays"].items()},
+    }))
+
+
+def test_sunlands_embedded_signature_needs_no_new_client(sunlands_settlement, monkeypatch, caplog):
+    _, _, payments, report, _, _, _, _ = sunlands_settlement
+    order = payments.existing_sunlands(report["id"], for_checkout=True)
+    order["checkout_url"] = f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={order['order_number']}&sign=already_signed"
+    def unnecessary_client():
+        pytest.fail("A validated signed URL must not construct a new HTTP client")
+    monkeypatch.setattr(payments, "sunlands_gateway", unnecessary_client)
+    with caplog.at_level("INFO", logger="uvicorn.error.sunlands_payment"):
+        assert asyncio.run(payments._sunlands_checkout_sign(order, "zh-CN")) == "already_signed"
+    assert "source=embedded requests=0" in caplog.text and "already_signed" not in caplog.text
+
+
+def test_sunlands_pooled_signature_lookup_still_rejects_external_redirects(sunlands_settlement):
+    _, _, payments, report, _, state, calls, _ = sunlands_settlement
+    order = payments.existing_sunlands(report["id"], for_checkout=True)
+    state["signature_redirect"] = "https://untrusted.example/checkout?sign=private"
+    calls.clear()
+    async def run():
+        async with payments.sunlands_gateway() as gateway:
+            with pytest.raises(HTTPException) as error:
+                await payments._sunlands_checkout_sign(order, "zh-CN", gateway=gateway)
+            assert error.value.detail == "life_checkout_unavailable"
+            assert not gateway.is_closed
+        assert calls == [urlsplit(order["checkout_url"]).path]
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("sunlands_settlement", [(32, "zh")], indirect=True)
 @pytest.mark.parametrize("method,lost_response", [("FM_ANTOM_LINEPAY", False), ("FM_ANTOM_TRUEMONEY", True)])
 def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verification(
@@ -508,7 +625,15 @@ def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verificati
     assert saved["wallet_method"] == method
     assert "checkout_url" not in saved and saved["resume_url"] == expected_link
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    assert http.get(path, headers=HEADERS).json()["checkout_wallet_state"] == saved["wallet_state"]
+    before = len(calls)
+    resumed = http.post(start, headers=HEADERS, json={"method": "FM_ANTOM_TRUEMONEY", "checkout": "resume"})
+    assert resumed.status_code == 200 and resumed.json()["redirect_url"] == expected_link
+    assert calls[before:] == [SUNLANDS_QUERY_ORDER]
     assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": False}
+    assert http.post(path + "/payment/check?include_order=true", headers=HEADERS).json() == {
+        "paid": False, "order": saved,
+    }
     assert http.post("/api/life-reports/payment/sunlands/notify", data=notice).status_code == 409
     assert http.get(path, headers=HEADERS).json()["access"] == "preview"
     wrong_amount = deepcopy(settled)
@@ -538,8 +663,107 @@ def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verificati
     assert delivered["access"] == "full" and delivered["chapters"]
     assert http.get(path, headers={"X-Report-Key": "z" * 48}).status_code == 404
     assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
+    before = len(calls)
+    confirmed_checkout = http.post(start, headers=HEADERS,
+                                  json={"method": "FM_ANTOM_TRUEMONEY", "checkout": "resume"})
+    assert confirmed_checkout.json() == {"redirect_url": None, "paid": True}
+    assert calls[before:] == []
     history, = http.get("/api/life-reports", headers=HEADERS).json()["items"]
     assert history["access"] == "preview"
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+
+@pytest.mark.parametrize("checkout", [None, "pay"])
+@pytest.mark.parametrize("scenario", ["prepared", "expired", "different_device", "restarted", "paid", "lost_response"])
+def test_astrology_prepares_order_and_quote_without_launching_or_unlocking(sunlands_settlement, monkeypatch, scenario, checkout):
+    http, app, payments, report, path, state, calls, notice = sunlands_settlement
+    settled = deepcopy(state["response"])
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"])
+    # Reuse the synthetic report, but begin without its fixture's payment order.
+    with payments.store.connect() as db:
+        db.execute("DELETE FROM life_card_payments WHERE report_id=%s", (report["id"],))
+    calls.clear()
+    prepare = path + "/payment?prepare=true"
+    headers = {**HEADERS, "Origin": "https://ipplay.top", "User-Agent": "Android"}
+    assert http.post(prepare, headers={"X-Report-Key": "z" * 48}, json={}).status_code == 404
+    created = http.post(prepare, headers=headers, json={})
+    assert created.status_code == 200, created.text
+    order = created.json()
+    assert "checkout_url" not in order and "wallet_state" not in order and order["resume_url"] is None
+    assert order["paid"] is False
+    assert http.post(prepare, headers=headers, json={}).json() == order
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_LOAD_CHECKOUT) == 1
+    assert SUNLANDS_PAY_SINGLE not in calls and SUNLANDS_QUERY_ORDER not in calls
+    assert http.get(path, headers=HEADERS).json()["line_delivery"] == "payment_required"
+    assert http.get(path, headers=HEADERS).json()["access"] == "preview"
+    with payments.store.connect() as db:
+        saved = db.execute("SELECT sunlands_order,provider_order FROM life_card_payments WHERE report_id=%s", (report["id"],)).fetchone()
+    assert saved["provider_order"] is None
+    assert json.loads(saved["sunlands_order"])["tarotPreparationOnly"] is True
+    assert json.loads(saved["sunlands_order"])["tarotWallet"] is None
+    if scenario == "expired":
+        for key, (_, quote) in list(payments._checkout_quotes.items()):
+            payments._checkout_quotes[key] = (0, quote)
+    elif scenario == "different_device":
+        headers = {**headers, "User-Agent": "iPhone"}
+    elif scenario == "restarted":
+        monkeypatch.setattr(app.state.life_reports, "card_payments", LifeCardPayments(payments.store, payments.settings))
+    elif scenario == "paid":
+        state["response"] = settled
+        assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
+    elif scenario == "lost_response":
+        state["lost_wallet_response"] = True
+    before = len(calls)
+    payload = {"method": "FM_ANTOM_TRUEMONEY", **({"checkout": checkout} if checkout else {})}
+    result = http.post(path + "/payment/start", headers=headers, json=payload)
+    assert result.status_code == (503 if scenario == "lost_response" else 200), result.text
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
+    if scenario == "paid":
+        assert result.json() == {"redirect_url": None, **({"paid": True} if checkout else {})}
+        assert SUNLANDS_PAY_SINGLE not in calls
+        return
+    if scenario in {"prepared", "lost_response"}:
+        assert calls[before:] == [SUNLANDS_PAY_SINGLE]
+    else:
+        assert calls.count(SUNLANDS_LOAD_CHECKOUT) == 2
+        if checkout:
+            assert SUNLANDS_QUERY_ORDER in calls[before:]
+    repeated = http.post(path + "/payment/start", headers=headers, json=payload)
+    assert repeated.json()["redirect_url"] == (None if scenario == "lost_response" else state["pay_url"])
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 1
+    assert http.get(path, headers=HEADERS).json()["access"] == "preview"
+    before = len(calls)
+    assert http.post(prepare, headers=headers, json={}).status_code == 200
+    assert calls[before:] == []  # Existing attempts are never prepared or launched again.
+
+
+def test_astrology_pending_preparation_can_be_reloaded_after_the_other_tab_finishes(sunlands_settlement):
+    http, _, payments, report, path, _, calls, _ = sunlands_settlement
+    with payments.store.connect() as db:
+        saved = db.execute("SELECT sunlands_order FROM life_card_payments WHERE report_id=%s", (report["id"],)).fetchone()["sunlands_order"]
+        db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE report_id=%s",
+                   (json.dumps({"state": "CREATING", "gateway": payments.settings.sunlands_base_url}), report["id"]))
+    response = http.get(path + "/payment", headers=HEADERS)
+    assert response.status_code == 409 and response.json()["code"] == "life_checkout_start_busy"
+    with payments.store.connect() as db:
+        db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE report_id=%s", (saved, report["id"]))
+    assert http.get(path + "/payment", headers=HEADERS).status_code == 200
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
+
+
+def test_astrology_quote_preload_failure_keeps_the_saved_order_usable(sunlands_settlement, monkeypatch):
+    http, _, payments, report, path, state, calls, notice = sunlands_settlement
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"])
+    async def unavailable(*args, **kwargs):
+        raise HTTPException(503, "life_checkout_unavailable")
+    with monkeypatch.context() as failure:
+        failure.setattr(payments, "prepare_sunlands_checkout", unavailable)
+        prepared = http.post(path + "/payment?prepare=true", headers=HEADERS, json={})
+    assert prepared.status_code == 200
+    result = http.post(path + "/payment/start", headers=HEADERS, json={"method": "FM_ANTOM_TRUEMONEY"})
+    assert result.json() == {"redirect_url": state["pay_url"]}
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 

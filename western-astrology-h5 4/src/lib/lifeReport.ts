@@ -89,6 +89,7 @@ export interface LifeReport {
   checkout_enabled?: boolean;
   payment_contact_required?: boolean;
   checkout_origin?: string;
+  checkout_wallet_state?: 'resume' | 'check_only' | 'retry';
   line_delivery?: "payment_required" | "paid" | "available";
   payment_simulation?: boolean;
   preview_state: LifeState;
