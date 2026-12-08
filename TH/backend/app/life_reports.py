@@ -249,8 +249,9 @@ class LifeReports:
     marriage_preview_review_seconds = 15
     heartbeat_seconds = 30
 
-    def __init__(self, store, settings, model_slots, calculation_slots):
+    def __init__(self, store, settings, model_slots, calculation_slots, *, dispatch_jobs=True):
         self.store, self.calculation_slots = store, calculation_slots
+        self.dispatch_jobs = dispatch_jobs
         self.development = settings.app_env == "development"
         self.settings = settings
         if settings.life_astrology_provider not in ("thai", "roxy"):
@@ -614,6 +615,8 @@ class LifeReports:
             self.dispatcher = asyncio.create_task(self.dispatch_generation())
 
     def wake_dispatcher(self):
+        if not self.dispatch_jobs:
+            return
         self.start()
         self.queue_wakeup.set()
 

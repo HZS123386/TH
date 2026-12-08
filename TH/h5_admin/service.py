@@ -811,7 +811,7 @@ class H5Admin:
                 "environment": self.settings.app_env, "database": self.store.database_name, "timezone": "Asia/Shanghai"}
 
     def records(self, kind, days, q, status, source, page, page_size,
-                category="", case_status="", time_basis="created", report_scope="all"):
+                category="", case_status="", time_basis="created", report_scope="all", *, exclude_tarot_audit=False):
         columns = {
             "reports": "id,name,visitor_number,visitor,code", "orders": "id,report_id,visitor_number,name,order_number,code,landing_visit_id",
             "visits": "id,visitor,visitor_number,campaign", "calls": "id,report_id,visitor_number,request_id,code,model,reading",
@@ -827,6 +827,8 @@ class H5Admin:
             time_filter += " AND id IN (SELECT id FROM first_reports)"
         time_params = [days, since] if verified else [since]
         where, params = [time_filter], [*time_params]
+        if exclude_tarot_audit and kind == "audit":
+            where.append("NOT starts_with(action,'tarot_')")
         if category and kind == "issues":
             where.append("category=%s")
             params.append(category)
@@ -857,12 +859,13 @@ class H5Admin:
         return {"items": items, "total": total, "page": page, "page_size": page_size,
                 "facets": facets, "source_options": [row["source"] for row in sources]}
 
-    def visit_detail(self, visit_id, page):
+    def visit_detail(self, visit_id, page, *, include_button_ids=True):
         visits = self.rows("SELECT * FROM visits WHERE id=%s", (visit_id,))
         if not visits:
             raise HTTPException(404, "landing_visit_not_found")
         with self.store.connect() as db:
-            events = db.execute("SELECT sequence,page,action,state,kind,occurred_at,received_at,visible_ms,button_id "
+            button_id = "button_id" if include_button_ids else "NULL AS button_id"
+            events = db.execute(f"SELECT sequence,page,action,state,kind,occurred_at,received_at,visible_ms,{button_id} "
                                 "FROM landing_visit_activity WHERE visit_id=%s AND kind<>'dwell' "
                                 "ORDER BY sequence LIMIT 50 OFFSET %s", (visit_id, (page - 1) * 50)).fetchall()
             total = db.execute("SELECT COUNT(*) count FROM landing_visit_activity WHERE visit_id=%s AND kind<>'dwell'", (visit_id,)).fetchone()["count"]
@@ -1004,20 +1007,24 @@ class H5Admin:
                 db.execute("UPDATE admin_audit SET status=%s,code=%s WHERE id=%s", (status, code, identifier))
 
 
-def admin_router(service):
+def admin_router(service, natal=None, *, natal_host=""):
     router = APIRouter(prefix="/api/admin", tags=["H5 administration"])
 
-    def only_admin(current=Depends(service.session)):
-        if current["role"] != "admin":
-            raise HTTPException(403, "admin_permission_denied")
+    def session_projects(request, current):
+        projects = {}
+        if natal is not None:
+            projects["natal_project"] = request.url.hostname == natal_host
+        if service.settings.admin_zx_host:
+            projects["zx_project"] = request.url.hostname == service.settings.admin_zx_host
+        return {**current, **projects}
 
     @router.post("/login")
     def login(body: Login, request: Request, response: Response):
-        return service.login(request, response, body)
+        return session_projects(request, service.login(request, response, body))
 
     @router.get("/session")
-    def session(current=Depends(service.session)):
-        return current
+    def session(request: Request, current=Depends(service.session)):
+        return session_projects(request, current)
 
     @router.post("/logout")
     def logout(request: Request, response: Response, current=Depends(service.write_session)):
@@ -1025,6 +1032,26 @@ def admin_router(service):
             db.execute("DELETE FROM admin_sessions WHERE hash=%s", (digest(request.cookies.get(COOKIE, "")),))
         response.delete_cookie(COOKIE, path="/api/admin", secure=service.settings.app_env == "production", httponly=True, samesite="strict")
         return {"ok": True}
+
+    router.include_router(admin_data_router(service, service))
+    if natal is not None:
+        router.include_router(admin_data_router(natal, service, natal_host=natal_host))
+    return router
+
+
+def admin_data_router(service, auth, *, natal_host=None):
+    is_natal = natal_host is not None
+
+    def require_natal_host(request: Request):
+        if request.url.hostname != natal_host:
+            raise HTTPException(404, "admin_project_unavailable")
+
+    router = APIRouter(prefix="/natal" if is_natal else "",
+                       dependencies=[Depends(require_natal_host)] if is_natal else [])
+
+    def only_admin(current=Depends(auth.session)):
+        if current["role"] != "admin":
+            raise HTTPException(403, "admin_permission_denied")
 
     @router.get("/overview")
     def overview(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
@@ -1045,7 +1072,6 @@ def admin_router(service):
                      end_date: date | None = None, current=Depends(only_admin)):
         return service.visit_funnel(days, visit_range=calendar_range(start_date, end_date))
 
-    @router.get("/report-buttons")
     def report_buttons(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
                        end_date: date | None = None, current=Depends(only_admin)):
         return service.report_buttons(days, click_range=calendar_range(start_date, end_date))
@@ -1054,7 +1080,6 @@ def admin_router(service):
     def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
         return service.page_diagnostics(days)
 
-    @router.get("/tarot-activity")
     def tarot_activity(days: int = Query(30, ge=0, le=365), page: int = Query(1, ge=1),
                        current=Depends(only_admin)):
         return service.tarot_activity(days, page)
@@ -1074,7 +1099,8 @@ def admin_router(service):
                 time_basis: Literal["created", "verified"] = "created",
                 report_scope: Literal["all", "first"] = "all",
                 page: int = Query(1, ge=1, le=10000), page_size: int = Query(25, ge=1, le=100), current=Depends(only_admin)):
-        return service.records(kind, days, q, status, source, page, page_size, category, case_status, time_basis, report_scope)
+        return service.records(kind, days, q, status, source, page, page_size, category, case_status,
+                               time_basis, report_scope, exclude_tarot_audit=is_natal)
 
     @router.get("/reports/{report_id}")
     def detail(report_id: str, current=Depends(only_admin)):
@@ -1086,10 +1112,12 @@ def admin_router(service):
 
     @router.get("/visits/{visit_id}")
     def visit_detail(visit_id: str, page: int = Query(1, ge=1, le=10000), current=Depends(only_admin)):
-        return service.visit_detail(visit_id, page)
+        return service.visit_detail(visit_id, page, include_button_ids=not is_natal)
 
     @router.post("/reports/{report_id}/actions", dependencies=[Depends(only_admin)])
-    async def action(report_id: str, body: Action, current=Depends(service.write_session)):
+    async def action(report_id: str, body: Action, current=Depends(auth.write_session)):
+        if is_natal and body.action == "check_payment":
+            raise HTTPException(409, "admin_no_verifiable_order")
         return await service.action(report_id, body, current["username"])
 
     @router.get("/line-contacts")
@@ -1098,7 +1126,7 @@ def admin_router(service):
                       page: int = Query(1, ge=1, le=10000),
                       contact_start: int | None = Query(None, ge=0, le=253402300799),
                       contact_end: int | None = Query(None, ge=0, le=253402300799),
-                      current=Depends(service.session)):
+                      current=Depends(auth.session)):
         report_range = None
         if contact_start is not None or contact_end is not None:
             if contact_start is None or contact_end is None or contact_start >= contact_end:
@@ -1107,32 +1135,35 @@ def admin_router(service):
         return service.line_contacts(days, report_id, delivery, page, report_range)
 
     @router.post("/line-contacts/{report_id}/actions")
-    async def line_delivery_action(report_id: str, body: LineDeliveryAction, current=Depends(service.write_session)):
+    async def line_delivery_action(report_id: str, body: LineDeliveryAction, current=Depends(auth.write_session)):
         return await service.line_delivery_action(report_id, body.action, current["username"])
 
     @router.post("/line-contacts/{report_id}/report")
-    def line_contact_report(report_id: str, current=Depends(service.write_session)):
+    def line_contact_report(report_id: str, current=Depends(auth.write_session)):
         return service.line_contact_report(report_id)
 
     @router.post("/line-contacts/app-code-lookup")
-    def lookup_expired_h5_code(body: H5AppLoginInput, current=Depends(service.write_session)):
+    def lookup_expired_h5_code(body: H5AppLoginInput, current=Depends(auth.write_session)):
         result = service.lookup_expired_h5_code(body.code, current["username"])
         if result is None:
             raise HTTPException(404, "admin_expired_code_not_found")
         return result
 
-    @router.post("/line-contacts/tarot-lookup")
-    async def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(service.write_session)):
+    async def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(auth.write_session)):
         result = (await service.recheck_tarot_receipt(body.code, current["username"]) if body.check_payment
                   else service.lookup_tarot_receipt(body.code, current["username"]))
         if result is None:
             raise HTTPException(404, "admin_tarot_receipt_not_found")
         return result
 
-    @router.post("/line-contacts/tarot-status")
-    def update_tarot_receipt(body: TarotReceiptAction, current=Depends(service.write_session)):
+    def update_tarot_receipt(body: TarotReceiptAction, current=Depends(auth.write_session)):
         return service.update_tarot_receipt(body, current["username"])
 
+    if not is_natal:
+        router.add_api_route("/report-buttons", report_buttons, methods=["GET"])
+        router.add_api_route("/tarot-activity", tarot_activity, methods=["GET"])
+        router.add_api_route("/line-contacts/tarot-lookup", lookup_tarot_receipt, methods=["POST"])
+        router.add_api_route("/line-contacts/tarot-status", update_tarot_receipt, methods=["POST"])
     return router
 
 

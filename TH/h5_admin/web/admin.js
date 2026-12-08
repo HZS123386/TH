@@ -74,6 +74,12 @@ const views = {
   sources: ['数据来源与口径', '知道数据从哪里来，也知道每个数字如何计算。'],
   'line-contacts': ['LINE 报告发放', '查询占星或塔罗领取编号，处理 LINE 发放。'],
 };
+const astrologyViews = Object.keys(views).filter((view) => !['report-buttons', 'tarot-activity'].includes(view));
+const projects = {
+  natal: { name: '占星（免）', views: astrologyViews },
+  zx: { name: '占星2.0', views: astrologyViews },
+};
+const accountPaths = ['/login', '/session', '/logout'];
 const visitPages = {
   welcome: '欢迎页', birth_form: '资料填写页', consent: '数据使用确认', history: '历史报告列表',
   privacy: '隐私说明页', support: '帮助与联系页', generating_preview: '免费报告生成中',
@@ -195,6 +201,7 @@ const labels = {
   association: '订单关联冲突',
 };
 const errors = {
+  admin_session_service_unavailable: '后台登录服务暂时无法连接，请稍后刷新。',
   admin_permission_denied: '该账号没有访问此页面的权限。',
   admin_delivery_report_unavailable: '请先确认已加好友，并等待完整报告生成。',
   admin_delivery_payment_required: '系统还未确认此报告到账。请先核对付款状态。',
@@ -241,12 +248,29 @@ const lineSentTitle = '已登记发送';
 const visitFunnelStart = '2026-11-20 17:05';
 const visitFunnelStartDate = visitFunnelStart.slice(0, 10);
 const reportEditionNames = { preview: '免费报告', full: '完整报告' };
-const loadReportRuntime = () => import('/thai-landing/runtime/report-pdf.js').catch(() => {
+const loadReportRuntime = (project = '') => (project === 'zx'
+  ? import('/zx/admin-runtime/report-pdf.js')
+  : import('/thai-landing/runtime/report-pdf.js')).catch(() => {
   throw new Error('PDF_runtime_unavailable');
 });
+const isZxBook = (project, report) =>
+  project === 'zx' && report.access === 'full' && report.natal?.book?.edition === 'lunamu-relationship-1';
+
+async function downloadReport(project, report, current) {
+  if (isZxBook(project, report)) {
+    const { exportRelationshipPdf } = await import('/zx/report-export.js');
+    if (current()) return exportRelationshipPdf(report);
+  } else {
+    const { exportDocument } = await loadReportRuntime(project);
+    if (current()) return exportDocument(JSON.stringify(report), 'pdf', { showSaveDialog: false });
+  }
+  return 'cancelled';
+}
 const lineDeliveryTabs = { pending: '待发报告', unconfirmed: '待确认好友', sent: '已发送' };
 const state = {
   session: null,
+  project: '',
+  openedProjects: new Set(),
   view: 'overview',
   timeBasis: 'created',
   firstReportsOnly: false,
@@ -309,11 +333,12 @@ const sourceName = (row) =>
 const empty = (text) =>
   `<div class="empty">${icon('sources')}<strong>${esc(text)}</strong><small>可以调整时间范围或清空筛选后再查看。</small></div>`;
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, project = state.project } = {}) {
   const session = state.session;
+  const prefix = !accountPaths.includes(path) && project ? `/api/admin/${project}` : '/api/admin';
   let response;
   try {
-    response = await fetch('/api/admin' + path, {
+    response = await fetch(prefix + path, {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
@@ -345,6 +370,8 @@ function toast(message) {
 function showLogin() {
   state.revision++;
   state.session = null;
+  state.project = '';
+  state.openedProjects.clear();
   state.overview = null;
   state.overviewDays = null;
   state.records = null;
@@ -361,15 +388,49 @@ function showLogin() {
   $('#workspace').hidden = true;
   $('#login-view').hidden = false;
 }
-function navigate(view, { refresh = false } = {}) {
+const viewHref = (view, project = state.project) => `#${project ? project + '/' : ''}${view}`;
+
+function navigate(route, { refresh = false } = {}) {
+  if (!state.session) return;
+  const slash = route.indexOf('/');
+  const project = slash < 0 ? '' : route.slice(0, slash);
+  if (slash >= 0 && (!Object.hasOwn(projects, project) || !state.session[project + '_project'])) {
+    state.revision++;
+    state.view = state.project = '';
+    state.funnelMetrics = null;
+    $('#line-stats').hidden = $('#visit-funnel-controls').hidden = true;
+    nav();
+    state.detailRequest = state.detail = state.records = state.overview = state.overviewDays = null;
+    $('#detail-dialog').close();
+    $('#action-dialog').close();
+    $('#content').replaceChildren();
+    $('#database-name').textContent = $('#updated-at').textContent = '';
+    $('#page-title').textContent = $('#breadcrumb-title').textContent = '项目不可用';
+    $('#page-description').textContent = '';
+    showPageError(Error('当前工作台未开放这个项目，请从侧边栏选择。'));
+    return;
+  }
+  let view = slash < 0 ? route : route.slice(slash + 1);
   state.timeBasis = view === verifiedOrdersRoute ? 'verified' : 'created';
   if (state.timeBasis === 'verified') view = 'orders';
   const showSent = view === lineSentRoute;
   const firstReportsOnly = view === firstReportsRoute;
   if (showSent) view = 'line-contacts';
   if (firstReportsOnly) view = 'reports';
-  if (!views[view]) view = 'overview';
-  if (state.session?.role === 'report_support') view = 'line-contacts';
+  if (!Object.hasOwn(views, view)) view = 'overview';
+  if (project && !projects[project].views.includes(view)) view = 'overview';
+  if (state.session.role === 'report_support') view = 'line-contacts';
+  if (project !== state.project) {
+    state.funnelMetrics = null;
+    state.project = project;
+    state.overview = state.overviewDays = state.records = null;
+    state.detail = state.detailRequest = null;
+    $('#detail-dialog').close();
+    $('#action-dialog').close();
+    $('#database-name').textContent = '';
+    $('#updated-at').textContent = '';
+  }
+  if (project) state.openedProjects.add(project);
   state.view = view;
   state.firstReportsOnly = view === 'reports' && firstReportsOnly;
   state.page = 1;
@@ -381,14 +442,43 @@ function navigate(view, { refresh = false } = {}) {
   state.lineDelivery = showSent ? 'sent' : 'pending';
   return loadView({ refresh });
 }
+function navLink(view, project = '') {
+  const [title] = views[view];
+  const active = state.view === view && state.project === project;
+  const count = view === 'issues' && state.project === project && state.overview
+    ? `<span class="nav-count">${number(state.overview.metrics.report_failures + state.overview.metrics.order_issues)}</span>`
+    : '';
+  return `<a href="${viewHref(view, project)}" class="nav-item${active ? ' active' : ''}" title="${title}" ${active ? 'aria-current="page"' : ''}>
+    ${icon(view)}<span class="nav-text">${title}</span>${count}</a>`;
+}
+
 function nav() {
-  const visible = state.session.role === 'report_support' ? ['line-contacts'] : Object.keys(views);
-  $('#navigation').innerHTML = visible
-    .map(
-      (key) =>
-        `${key === 'audit' ? '<div class="nav-divider"></div>' : ''}<a href="#${key}" class="nav-item ${state.view === key ? 'active' : ''}" title="${views[key][0]}" ${state.view === key ? 'aria-current="page"' : ''}>${icon(key)}<span class="nav-text">${views[key][0]}</span>${key === 'issues' && state.overview ? `<span class="nav-count">${number(state.overview.metrics.report_failures + state.overview.metrics.order_issues)}</span>` : ''}</a>`,
-    )
-    .join('');
+  const support = state.session.role === 'report_support';
+  const visible = support ? ['line-contacts'] : Object.keys(views);
+  const navigation = $('#navigation');
+  navigation.innerHTML = visible.map((view) =>
+    (view === 'audit' ? '<div class="nav-divider"></div>' : '') + navLink(view),
+  ).join('') + Object.keys(projects)
+    .filter((id) => state.session[id + '_project'])
+    .map((id) => projectMenu(id, support)).join('');
+  for (const menu of navigation.querySelectorAll('[data-project-menu]')) {
+    menu.addEventListener('toggle', () => {
+      if (!menu.isConnected) return;
+      if (menu.open) state.openedProjects.add(menu.dataset.projectMenu);
+      else state.openedProjects.delete(menu.dataset.projectMenu);
+    });
+  }
+}
+function projectMenu(id, support) {
+  const { name, views } = projects[id];
+  const visible = support ? ['line-contacts'] : views;
+  return `<div class="nav-divider" aria-hidden="true"></div>
+    <details class="nav-project" data-project-menu="${id}" ${state.openedProjects.has(id) ? 'open' : ''}>
+      <summary class="nav-item" title="${name}" aria-label="${name}">
+        ${icon('overview')}<span class="nav-text">${name}</span><span class="nav-chevron" aria-hidden="true"></span>
+      </summary>
+      <div class="nav-submenu">${visible.map((view) => navLink(view, id)).join('')}</div>
+    </details>`;
 }
 async function openWorkspace() {
   $('#login-view').hidden = true;
@@ -423,7 +513,7 @@ function renderLineCounts(reportCounts, visitorCounts) {
   });
 }
 async function loadView({ refresh = false } = {}) {
-  if (!state.session) return;
+  if (!state.session || !state.view) return;
   const revision = ++state.revision,
     view = state.view,
     days = state.days;
@@ -432,8 +522,9 @@ async function loadView({ refresh = false } = {}) {
     ? ['报告创建去重明细', '每位浏览器访客只显示首份报告，按首次创建时间筛选。']
     : views[view];
   $('#page-title').textContent = title;
-  $('#breadcrumb-title').textContent = title;
-  $('#page-description').textContent = description;
+  $('#breadcrumb-title').textContent = state.project ? projects[state.project].name + ' / ' + title : title;
+  $('#page-description').textContent = state.project === 'zx' && view === 'line-contacts'
+    ? '按占星2.0领取编号查询报告，确认好友并登记发放。' : description;
   const isVisitFunnel = view === 'visit-funnel';
   const isReportButtons = view === 'report-buttons';
   const hasDateRange = isVisitFunnel || isReportButtons;
@@ -739,7 +830,7 @@ function renderLineContacts(data) {
       <p class="stat-hint">按收到时间去重。${occurred ? `其中在所选时段操作 ${number(occurred.click_visitors)} 人。` : ''}</p>
     </section>
   </div>
-  <section class="panel line-stats" aria-labelledby="tarot-lookup-title">
+  ${state.project ? '' : `<section class="panel line-stats" aria-labelledby="tarot-lookup-title">
     <div class="data-group-heading"><h2 id="tarot-lookup-title">查询塔罗订单或领取码</h2></div>
     <form class="filters" id="tarot-receipt-lookup">
       <div class="search"><input aria-label="塔罗订单号或领取码" placeholder="12 位订单号或 T 开头的领取码"
@@ -747,7 +838,7 @@ function renderLineContacts(data) {
       <button class="button" type="submit">查询</button>
     </form>
     <div id="tarot-receipt-result" role="status"></div>
-  </section>
+  </section>`}
   <section class="panel line-stats" aria-labelledby="line-code-lookup-title">
     <div class="data-group-heading"><h2 id="line-code-lookup-title">回查过期 App 登录码</h2></div>
     <p class="stat-hint">可查签发后 7 天内已过期的 6 位码。</p>
@@ -776,7 +867,7 @@ function renderLineContacts(data) {
       <button type="button" class="button" id="line-prev" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
       <button type="button" class="button" id="line-next" ${data.has_more ? '' : 'disabled'}>下一页</button>
     </div></div></section>`;
-  bindTarotLookup();
+  if (!state.project) bindTarotLookup();
   const lookupForm = $('#line-code-lookup');
   const lookupInput = lookupForm.querySelector('input');
   const lookupButton = lookupForm.querySelector('button');
@@ -840,6 +931,8 @@ function renderLineContacts(data) {
   $('#content').querySelectorAll('[data-line-action]').forEach((button) => {
     button.addEventListener('click', async () => {
       const session = state.session;
+      const project = state.project;
+      const stillViewing = () => button.isConnected && state.session === session && state.project === project;
       const action = button.dataset.lineAction;
       const path = `/line-contacts/${encodeURIComponent(button.dataset.lineReport)}`;
       const label = button.textContent;
@@ -847,15 +940,13 @@ function renderLineContacts(data) {
       try {
         if (action === 'download') {
           button.textContent = '正在准备 PDF…';
-          const { exportDocument } = await loadReportRuntime();
-          if (state.session !== session) return;
-          const report = await api(path + '/report', { method: 'POST' });
-          if (state.session !== session) return;
-          const result = await exportDocument(JSON.stringify(report), 'pdf', { showSaveDialog: false });
-          if (state.session === session && result !== 'cancelled') toast('PDF 下载已开始，请在浏览器下载列表中查看。');
+          const report = await api(path + '/report', { method: 'POST', project });
+          if (!stillViewing()) return;
+          const result = await downloadReport(project, report, stillViewing);
+          if (stillViewing() && result !== 'cancelled') toast('PDF 下载已开始，请在浏览器下载列表中查看。');
         } else {
-          const result = await api(path + '/actions', { method: 'POST', body: { action } });
-          if (state.session !== session) return;
+          const result = await api(path + '/actions', { method: 'POST', body: { action }, project });
+          if (!stillViewing()) return;
           toast(action === 'mark_sent' ? '已标记发送'
             : result.full_state === 'ready' ? '报告可下载'
             : result.full_state === 'limited' ? '生成额度已满，可稍后重试'
@@ -863,7 +954,7 @@ function renderLineContacts(data) {
           if (state.view === 'line-contacts') await loadView();
         }
       } catch (error) {
-        toast(errors[error.message] || error.message);
+        if (stillViewing()) toast(errors[error.message] || error.message);
       } finally {
         button.textContent = label;
         button.disabled = false;
@@ -909,11 +1000,11 @@ function renderPageDiagnostics(data) {
   const pageRows = data.pages.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}</td><td>${number(row.entries)}</td><td>${duration(row.average_ms)}</td><td>${duration(row.visible_ms)}</td></tr>`);
   const errorRows = data.errors.map(row => `<tr><td>${date(row.created)}</td><td>${esc(label(row.category))}<small>${esc(issueLocation(row))}${row.http_status ? ' · HTTP ' + number(row.http_status) : ''}</small></td>
     <td>${esc(errorReason(row))}<small class="mono">${esc(row.code)}</small></td><td>${visitorId(row)}${visitLink(row.visit_id)}${row.report_id ? reportLink(row) : ''}${!row.visit_id && !row.report_id ? '未关联' : ''}</td></tr>`);
-  $('#content').innerHTML = `<section class="panel table-panel"><div class="panel-header"><div><h3>各页面停留时间</h3><p class="muted">按访问开始时间筛选。平均每次停留按有记录的页面打开次数计算，只累计前台可见时间。</p></div><a href="#visits">逐次访问 ↗</a></div>
+  $('#content').innerHTML = `<section class="panel table-panel"><div class="panel-header"><div><h3>各页面停留时间</h3><p class="muted">按访问开始时间筛选。平均每次停留按有记录的页面打开次数计算，只累计前台可见时间。</p></div><a href="${viewHref('visits')}">逐次访问 ↗</a></div>
     ${pageRows.length ? table(['页面', '有记录的打开次数', '平均每次停留', '累计前台停留'], pageRows) : empty('这段时间没有采到页面停留记录')}</section>
-    <section class="panel table-panel"><div class="panel-header"><div><h3>最近的程序错误</h3><p class="muted">按记录时间展示最近 25 条。同次打开页面的同类前端异常只记首次；模型失败按单次调用记录。</p></div><a href="#issues">全部异常 ↗</a></div>
+    <section class="panel table-panel"><div class="panel-header"><div><h3>最近的程序错误</h3><p class="muted">按记录时间展示最近 25 条。同次打开页面的同类前端异常只记首次；模型失败按单次调用记录。</p></div><a href="${viewHref('issues')}">全部异常 ↗</a></div>
     ${errorRows.length ? table(['北京时间', '出错环节', '记录到的原因', '关联访问或报告'], errorRows) : empty('这段时间没有记录到程序错误')}</section>
-    <p class="data-note">最多显示最近 30 天。浏览器关闭前未送达的记录可能缺失。<a href="#sources">查看统计口径 ↗</a></p>`;
+    <p class="data-note">最多显示最近 30 天。浏览器关闭前未送达的记录可能缺失。<a href="${viewHref('sources')}">查看统计口径 ↗</a></p>`;
 }
 function renderTarotActivity(data) {
   const pages = {
@@ -978,7 +1069,7 @@ function renderVisitFunnel(metrics) {
           <dd><strong>${number(counts[measure])}</strong> ${{ people: '人', visits: '人次', events: eventUnit }[measure]}</dd>
         </div>`).join('')}</dl>
     </div></section>
-    <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="#sources">统计口径 ↗</a></p>
+    <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="${viewHref('sources')}">统计口径 ↗</a></p>
     <section class="panel table-panel" aria-labelledby="visit-device-title">
       <div class="panel-header"><h3 id="visit-device-title">进入设备</h3></div>
       ${table(['设备类型', '人数', '人次', '次数'], devices.map(([key, label]) => {
@@ -1007,7 +1098,7 @@ function renderAdFunnel(metrics) {
     ['点击 LINE', metrics.line_click_people, '从新版启用后记录打开 LINE 的按钮点击'],
   ];
   $('#content').innerHTML =
-    `<p class="data-note">统计同时带有来源和活动标签的 H5 访问，包括历史欢迎页访问和直接打开填写页。按访问开始时间筛选，最多查看最近 30 天。同一步每个浏览器计一次。<a href="#sources">统计口径 ↗</a></p>
+    `<p class="data-note">统计同时带有来源和活动标签的 H5 访问，包括历史欢迎页访问和直接打开填写页。按访问开始时间筛选，最多查看最近 30 天。同一步每个浏览器计一次。<a href="${viewHref('sources')}">统计口径 ↗</a></p>
     ${metrics.welcome_visits ? `<p class="data-note">历史欢迎页记录 ${number(metrics.welcome_people)} 人访问，${number(metrics.welcome_click_people)} 人点击欢迎页按钮。</p>` : ''}
     <section class="panel table-panel" aria-label="广告转化步骤">${table(
       ['步骤', '已记录人数', '说明'],
@@ -1054,18 +1145,18 @@ function renderOverview(reports) {
     : empty('暂无趋势数据');
   $('#content').innerHTML =
     `<section aria-labelledby="overview-metrics-title">
-      <div class="data-group-heading"><h2 id="overview-metrics-title">关键指标</h2><a href="#sources">统计口径 ↗</a></div>
+      <div class="data-group-heading"><h2 id="overview-metrics-title">关键指标</h2><a href="${viewHref('sources')}">统计口径 ↗</a></div>
       <div class="stats-grid">${cards.map(([symbol, title, value, unit, description, foot, view]) => `
         <section class="stat-card${view === firstReportsRoute ? ' stat-card-linked' : ''}">
           <div class="stat-top"><h3>${title}</h3><span class="stat-icon">${icon(symbol)}</span></div>
           <div class="stat-value">${value ?? '—'}${value == null ? '' : `<span class="unit">${unit}</span>`}</div>
           <p class="stat-hint">${description}</p>
-          <div class="stat-foot">${foot}${view ? `<a href="#${view}" aria-label="查看${title}明细">↗</a>` : ''}</div>
+          <div class="stat-foot">${foot}${view ? `<a href="${viewHref(view)}" aria-label="查看${title}明细">↗</a>` : ''}</div>
         </section>`).join('')}</div>
     </section>
-    <div class="notice-strip"><span class="notice-icon">!</span><span>${m.report_failures + m.order_issues ? `有 ${number(m.report_failures)} 份报告异常、${number(m.order_issues)} 笔订单需要核查。` : '当前范围没有报告或订单异常。'} 历史模型失败尝试单独归类，已解锁数量不作为实收依据。</span><a href="#issues">查看异常 →</a></div>
-    <div class="overview-grid"><section class="panel"><div class="panel-header"><div><h3>报告生成概况</h3><p class="muted">按创建日期统计 · 图表最多展示最近 30 天</p></div><div class="legend"><span>报告</span><span class="failed">当前异常</span></div></div><div class="panel-body">${chart}<div class="chart-caption"><span>数据来源：life_reports</span><a href="#reports">查看报告明细 ↗</a></div></div></section>
-    <section class="panel"><div class="panel-header"><div><h3>访问转化</h3><p class="muted">每一步都按访问次数计</p></div><a href="#visits">明细 ↗</a></div><div class="panel-body">${[
+    <div class="notice-strip"><span class="notice-icon">!</span><span>${m.report_failures + m.order_issues ? `有 ${number(m.report_failures)} 份报告异常、${number(m.order_issues)} 笔订单需要核查。` : '当前范围没有报告或订单异常。'} 历史模型失败尝试单独归类，已解锁数量不作为实收依据。</span><a href="${viewHref('issues')}">查看异常 →</a></div>
+    <div class="overview-grid"><section class="panel"><div class="panel-header"><div><h3>报告生成概况</h3><p class="muted">按创建日期统计 · 图表最多展示最近 30 天</p></div><div class="legend"><span>报告</span><span class="failed">当前异常</span></div></div><div class="panel-body">${chart}<div class="chart-caption"><span>数据来源：life_reports</span><a href="${viewHref('reports')}">查看报告明细 ↗</a></div></div></section>
+    <section class="panel"><div class="panel-header"><div><h3>访问转化</h3><p class="muted">每一步都按访问次数计</p></div><a href="${viewHref('visits')}">明细 ↗</a></div><div class="panel-body">${[
       ['访问 H5', m.visits],
       ['提交出生信息', m.submitted],
       ['查看免费预览', m.seen],
@@ -1077,7 +1168,7 @@ function renderOverview(reports) {
       .join(
         '',
       )}<p class="funnel-note">每次访问在各阶段最多计一次，保留最近 30 天。</p></div></section></div>
-    <div class="overview-grid"><section class="panel table-panel"><div class="panel-header"><div><h3>流量从哪里来</h3><p class="muted">渠道与活动标签 · ${channels.length ? '按访问人数排序' : '等待访问记录'}</p></div><a href="#visits">全部访问 →</a></div>${
+    <div class="overview-grid"><section class="panel table-panel"><div class="panel-header"><div><h3>流量从哪里来</h3><p class="muted">渠道与活动标签 · ${channels.length ? '按访问人数排序' : '等待访问记录'}</p></div><a href="${viewHref('visits')}">全部访问 →</a></div>${
       channels.length
         ? table(
             ['来源 / 活动', '访问人数', '访问次数', '提交次数', '预览次数'],
@@ -1090,8 +1181,8 @@ function renderOverview(reports) {
           )
         : empty('暂无渠道记录')
     }<div class="table-footer">各渠道分别去重，同一访客可能出现在多个渠道。未标记表示链接缺少来源参数。</div></section>
-    <section class="panel"><div class="panel-header"><div><h3>模型调用记录</h3><p class="muted">关联当前 H5 报告的实际调用</p></div><a href="#calls">查看 →</a></div><div class="panel-body"><div class="detail-fields"><div><p class="field-label">调用次数</p><h2>${number(m.calls)}</h2></div><div><p class="field-label">未通过的尝试</p><h2>${number(m.failed_calls)}</h2></div><div><p class="field-label">已记录 Token</p><h2>${number(m.tokens)}</h2></div><div><p class="field-label">上游未返回用量</p><h2>${number(m.missing_usage)}</h2></div></div><p class="funnel-note">一次失败尝试可能被后续重试修复。用量未返回时不估算消耗或费用。</p></div></section></div>
-    <section class="panel table-panel"><div class="panel-header"><div><h3>最近创建的报告</h3><p class="muted">查看状态，进入详情追踪来源与处理记录</p></div><a href="#reports">全部报告 →</a></div>${reportTable(reports)}</section>`;
+    <section class="panel"><div class="panel-header"><div><h3>模型调用记录</h3><p class="muted">关联当前 H5 报告的实际调用</p></div><a href="${viewHref('calls')}">查看 →</a></div><div class="panel-body"><div class="detail-fields"><div><p class="field-label">调用次数</p><h2>${number(m.calls)}</h2></div><div><p class="field-label">未通过的尝试</p><h2>${number(m.failed_calls)}</h2></div><div><p class="field-label">已记录 Token</p><h2>${number(m.tokens)}</h2></div><div><p class="field-label">上游未返回用量</p><h2>${number(m.missing_usage)}</h2></div></div><p class="funnel-note">一次失败尝试可能被后续重试修复。用量未返回时不估算消耗或费用。</p></div></section></div>
+    <section class="panel table-panel"><div class="panel-header"><div><h3>最近创建的报告</h3><p class="muted">查看状态，进入详情追踪来源与处理记录</p></div><a href="${viewHref('reports')}">全部报告 →</a></div>${reportTable(reports)}</section>`;
 }
 const notes = {
   visits: '每行是一次访问，保留最近 30 天。停留只累计页面在前台可见的时间。最后记录以服务器收到的上报为准。',
@@ -1113,9 +1204,9 @@ function renderRecords(data) {
     : notes[kind];
   let recordsViewLink = '';
   if (state.firstReportsOnly) {
-    recordsViewLink = '<a href="#reports">查看全部报告 ↗</a> ';
+    recordsViewLink = `<a href="${viewHref('reports')}">查看全部报告 ↗</a> `;
   } else if (kind === 'orders') {
-    recordsViewLink = `<a href="#${verified ? 'orders' : verifiedOrdersRoute}">${verified ? '按建单时间' : '按核验时间'} ↗</a> `;
+    recordsViewLink = `<a href="${viewHref(verified ? 'orders' : verifiedOrdersRoute)}">${verified ? '按建单时间' : '按核验时间'} ↗</a> `;
   }
   const sources = [...data.source_options];
   const selectedSource = state.source === '__untagged' ? '' : state.source;
@@ -1163,7 +1254,7 @@ function renderRecords(data) {
   };
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
   $('#content').innerHTML =
-    `<p class="data-note">${esc(note)} ${recordsViewLink}<a href="#sources">查看来源 ↗</a></p><section class="panel table-panel${kind === 'visits' ? ' visit-records' : ''}"><form id="filters" class="filters"><div class="search"><span aria-hidden="true">⌕</span><input id="search-input" aria-label="搜索记录" placeholder="搜索访客编号、报告、订单号或关键词…" value="${esc(state.q)}" maxlength="100"></div><select id="status-filter" aria-label="状态筛选"><option value="">全部状态</option>${data.facets.map((row) => `<option value="${esc(row.status)}" ${row.status === state.status ? 'selected' : ''}>${esc(label(row.status))} (${row.count})</option>`).join('')}</select>${kind !== 'audit' ? `<select id="source-filter" aria-label="来源筛选"><option value="">全部来源</option>${sources.map((source) => `<option value="${esc(source || '__untagged')}" ${(source || '__untagged') === state.source ? 'selected' : ''}>${esc(source || '未标记 / 未归因')}</option>`).join('')}</select>` : ''}<button class="button" type="submit">查询</button><button class="button" id="clear-filters" type="button">重置</button><button id="export" type="button" class="button export">↓ 导出当前页</button></form><div class="summary-line"><span>筛选结果 <strong>${number(data.total)}</strong> ${recordUnits[kind]}</span>${kind === 'issues' ? '<span>模型尝试与当前业务异常分别标注</span>' : ''}</div>${kind === 'reports' ? reportTable(data.items) : data.items.length ? table(headers[kind], data.items.map(renderRow)) : empty('没有符合条件的记录')}<div class="table-footer"><span>每页 ${data.page_size} 条</span><div class="pagination"><button id="previous-page" class="button" ${state.page <= 1 ? 'disabled' : ''}>上一页</button><span>${state.page} / ${pages}</span><button id="next-page" class="button" ${state.page >= pages ? 'disabled' : ''}>下一页</button></div></div></section>`;
+    `<p class="data-note">${esc(note)} ${recordsViewLink}<a href="${viewHref('sources')}">查看来源 ↗</a></p><section class="panel table-panel${kind === 'visits' ? ' visit-records' : ''}"><form id="filters" class="filters"><div class="search"><span aria-hidden="true">⌕</span><input id="search-input" aria-label="搜索记录" placeholder="搜索访客编号、报告、订单号或关键词…" value="${esc(state.q)}" maxlength="100"></div><select id="status-filter" aria-label="状态筛选"><option value="">全部状态</option>${data.facets.map((row) => `<option value="${esc(row.status)}" ${row.status === state.status ? 'selected' : ''}>${esc(label(row.status))} (${row.count})</option>`).join('')}</select>${kind !== 'audit' ? `<select id="source-filter" aria-label="来源筛选"><option value="">全部来源</option>${sources.map((source) => `<option value="${esc(source || '__untagged')}" ${(source || '__untagged') === state.source ? 'selected' : ''}>${esc(source || '未标记 / 未归因')}</option>`).join('')}</select>` : ''}<button class="button" type="submit">查询</button><button class="button" id="clear-filters" type="button">重置</button><button id="export" type="button" class="button export">↓ 导出当前页</button></form><div class="summary-line"><span>筛选结果 <strong>${number(data.total)}</strong> ${recordUnits[kind]}</span>${kind === 'issues' ? '<span>模型尝试与当前业务异常分别标注</span>' : ''}</div>${kind === 'reports' ? reportTable(data.items) : data.items.length ? table(headers[kind], data.items.map(renderRow)) : empty('没有符合条件的记录')}<div class="table-footer"><span>每页 ${data.page_size} 条</span><div class="pagination"><button id="previous-page" class="button" ${state.page <= 1 ? 'disabled' : ''}>上一页</button><span>${state.page} / ${pages}</span><button id="next-page" class="button" ${state.page >= pages ? 'disabled' : ''}>下一页</button></div></div></section>`;
   if (kind === 'issues')
     $('#status-filter').insertAdjacentHTML(
       'afterend',
@@ -1272,7 +1363,7 @@ function exportPage() {
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = `FATE-${state.view}-page${state.page}.csv`;
+  link.download = `FATE-${state.project ? state.project + "-" : ""}${state.view}-page${state.page}.csv`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -1374,22 +1465,23 @@ async function openReportDocument(button) {
   status.classList.remove('error-text');
   status.textContent = pdf ? '正在准备 PDF…' : '正在读取报告正文…';
   try {
-    const [report, runtime] = await Promise.all([
-      api(`/reports/${encodeURIComponent(reportId)}/content?edition=${encodeURIComponent(edition)}`),
-      loadReportRuntime(),
-    ]);
+    const project = state.project;
+    const report = await api(`/reports/${encodeURIComponent(reportId)}/content?edition=${encodeURIComponent(edition)}`, { project });
     if (!current()) return;
-    const payload = JSON.stringify(report);
     if (pdf) {
-      const result = await runtime.exportDocument(payload, 'pdf', { showSaveDialog: false });
+      const result = await downloadReport(project, report, current);
       if (current()) status.textContent = {
         saved: 'PDF 已保存。',
         downloaded: 'PDF 下载已开始。',
         cancelled: '已取消保存。',
       }[result];
     } else {
+      const html = isZxBook(project, report)
+        ? await (await import('/zx/report-export.js')).renderRelationshipPreview(report)
+        : (await loadReportRuntime(project)).renderReportHtml(JSON.stringify(report));
+      if (!current()) return;
       frame.title = reportEditionNames[edition] + '正文';
-      frame.srcdoc = runtime.renderReportHtml(payload);
+      frame.srcdoc = html;
       frame.hidden = false;
       status.textContent = '';
     }
@@ -1417,7 +1509,7 @@ function renderDetail(data) {
       `<tr><td>${esc(label(row.phase))}<small>${esc(row.reading)}</small></td><td>${badge(row.status)}<small>${esc(label(row.code))}</small></td><td>${row.duration_ms == null ? '未记录' : (row.duration_ms / 1000).toFixed(1) + ' 秒'}</td><td>${date(row.created)}</td></tr>`,
   );
   $('#detail-content').innerHTML =
-    `<p class="detail-id mono">${esc(r.id)}</p><div class="detail-actions"><button class="button" data-action="check_payment" ${order && order.environment !== 'simulation' ? '' : 'disabled'}>核对到账</button><button class="button" data-action="retry_report" ${canRetry ? '' : 'disabled'} title="已解锁的失败报告可重试；未解锁只可重试免费预览">重试失败报告</button><button class="primary" data-action="note">添加处理记录</button><button class="button" data-report="${esc(r.id)}">↻ 刷新详情</button></div>
+    `<p class="detail-id mono">${esc(r.id)}</p><div class="detail-actions">${state.project ? '' : `<button class="button" data-action="check_payment" ${order && order.environment !== 'simulation' ? '' : 'disabled'}>核对到账</button>`}<button class="button" data-action="retry_report" ${canRetry ? '' : 'disabled'} title="已解锁的失败报告可重试；未解锁只可重试免费预览">重试失败报告</button><button class="primary" data-action="note">添加处理记录</button><button class="button" data-report="${esc(r.id)}">↻ 刷新详情</button></div>
     ${reportDocumentSection(data.content_editions)}
     <section class="detail-section"><h3>报告状态与来源 ${badge(r.status)}</h3><div class="detail-fields">${field('预览状态', label(r.preview_state), 'life_reports.preview_state')}${field('完整报告', label(r.full_state), 'life_reports.full_state')}${field('权限', r.unlocked ? '已解锁（不等同于实收）' : '未解锁', 'life_reports.unlocked')}${field('访客编号', r.visitor_number || '暂无编号', 'landing_visitors.visitor_number')}${field('创建时间', fullDate(r.created), 'life_reports.created')}${field('首次来源', sourceName(r), '报告创建时记录')}${field('首次活动', r.campaign || '未记录', '报告创建时记录')}${field('首次投放地区', r.region_code || '未知', '首次链接的地区标签')}${field('已完成内容', `${data.completed_chapters.length} 个章节${data.has_plan ? ' + 行动计划' : ''}`, 'life_reports.chapters / plan')}${field('内部跟进', label(data.case.status), 'admin_cases.status')}</div><details><summary>查看当前生成进度记录</summary><pre>${esc(JSON.stringify(data.progress, null, 2))}</pre></details></section>
     <section class="detail-section"><h3>用户提交信息</h3><div class="detail-fields">${field('姓名', p.display_name || '未填写', 'input.profile.display_name')}${field('报告语言', label(p.language), 'input.profile.language')}${field('出生日期', p.birth_date || '未记录', 'input.profile.birth_date')}${field('出生时间', p.birth_time || '未知', 'input.profile.birth_time')}${field('出生地', p.birthplace || '未记录', 'input.profile.birthplace')}${field('时区', p.timezone || '未记录', 'input.profile.timezone')}</div></section>
@@ -1556,7 +1648,10 @@ $('#cancel-action').addEventListener('click', () => $('#action-dialog').close())
 $('#action-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const note = $('#action-note').value.trim();
-  if (!note) return;
+  if (!note || !state.detail) return;
+  const project = state.project;
+  const request = state.detailRequest;
+  const isCurrent = () => state.project === project && state.detailRequest === request;
   $('#confirm-action').disabled = true;
   $('#cancel-action').disabled = true;
   $('#action-error').textContent = '';
@@ -1564,6 +1659,7 @@ $('#action-form').addEventListener('submit', async (event) => {
   try {
     const result = await api('/reports/' + encodeURIComponent(id) + '/actions', {
       method: 'POST',
+      project,
       body: {
         request_id: state.requestId,
         action: state.action,
@@ -1571,6 +1667,7 @@ $('#action-form').addEventListener('submit', async (event) => {
         case_status: $('#case-status').value,
       },
     });
+    if (!isCurrent()) return;
     $('#action-dialog').close();
     toast(state.action === 'retry_report' && result.code === 'queued'
       ? '已加入生成队列，稍后刷新查看进度。'
@@ -1578,10 +1675,12 @@ $('#action-form').addEventListener('submit', async (event) => {
     await openDetail(id);
     await loadView({ refresh: true });
   } catch (error) {
-    $('#action-error').textContent = error.message;
+    if (isCurrent()) $('#action-error').textContent = error.message;
   } finally {
-    $('#confirm-action').disabled = false;
-    $('#cancel-action').disabled = false;
+    if (isCurrent()) {
+      $('#confirm-action').disabled = false;
+      $('#cancel-action').disabled = false;
+    }
   }
 });
 $('#action-dialog').addEventListener('cancel', (event) => {

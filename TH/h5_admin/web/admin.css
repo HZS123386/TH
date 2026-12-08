@@ -276,6 +276,36 @@ nav {
   background: var(--purple-soft);
   font-weight: 600;
 }
+.nav-project > summary {
+  cursor: pointer;
+  list-style: none;
+  font-weight: 600;
+}
+.nav-project > summary::-webkit-details-marker {
+  display: none;
+}
+.nav-project[open] > summary {
+  color: var(--accent);
+}
+.nav-chevron {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  margin-inline-start: auto;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.nav-project[open] .nav-chevron {
+  transform: translateY(2px) rotate(225deg);
+}
+.nav-submenu {
+  display: grid;
+  gap: 3px;
+  margin: 3px 0 0 13px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--line);
+}
 .nav-item .nav-count {
   margin-left: auto;
   background: #fff;
@@ -1577,6 +1607,27 @@ summary {
   .nav-item {
     justify-content: center;
     padding: 12px;
+  }
+  .nav-project > summary {
+    flex-wrap: wrap;
+    gap: 3px 4px;
+    padding-inline: 0;
+  }
+  .nav-project > summary .nav-text {
+    display: block !important;
+    order: 1;
+    flex-basis: 100%;
+    text-align: center;
+    font-size: 9px;
+    white-space: nowrap;
+  }
+  .nav-chevron {
+    margin-inline-start: 0;
+  }
+  .nav-submenu {
+    margin-inline-start: 0;
+    padding-inline-start: 0;
+    border-inline-start: 0;
   }
   .nav-item svg {
     width: 19px;

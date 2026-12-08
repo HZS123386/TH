@@ -88,8 +88,11 @@ class Settings:
     tarot_sunlands_product_no: str = ""
     tarot_sunlands_amount: int = 0
     support_email: str = ""
+    admin_zx_host: str = ""
     admin_username: str = ""
     admin_password_hash: str = field(default="", repr=False)
+    admin_natal_database_url: str = field(default="", repr=False)
+    admin_natal_host: str = ""
     report_support_username: str = ""
     report_support_password_hash: str = field(default="", repr=False)
     tarot_meta_pixel_id: str = "4517930138423951"
@@ -188,8 +191,11 @@ class Settings:
             tarot_sunlands_product_no=os.getenv("TAROT_SUNLANDS_PRODUCT_NO", ""),
             tarot_sunlands_amount=int(os.getenv("TAROT_SUNLANDS_AMOUNT", "0")),
             support_email=os.getenv("FATE_SUPPORT_EMAIL", ""),
+            admin_zx_host=os.getenv("ADMIN_ZX_HOST", "").strip().lower(),
             admin_username=os.getenv("ADMIN_USERNAME", ""),
             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),
+            admin_natal_database_url=os.getenv("ADMIN_NATAL_DATABASE_URL", ""),
+            admin_natal_host=os.getenv("ADMIN_NATAL_HOST", "").strip().lower(),
             report_support_username=os.getenv("REPORT_SUPPORT_USERNAME", ""),
             report_support_password_hash=os.getenv("REPORT_SUPPORT_PASSWORD_HASH", ""),
             tarot_meta_pixel_id=os.getenv("TAROT_META_PIXEL_ID", "4517930138423951").strip(),

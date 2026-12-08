@@ -6,6 +6,7 @@ import re
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timedelta
 from math import ceil
@@ -133,7 +134,20 @@ def create_app(settings: Settings | None = None):
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
     ))
     app.state.h5_admin = H5Admin(store, settings, life_reports)
-    app.include_router(admin_router(app.state.h5_admin))
+    natal_admin = None
+    if settings.admin_natal_database_url:
+        natal_store = Storage(settings.admin_natal_database_url)
+        if not settings.admin_natal_host or natal_store.database_name == store.database_name:
+            raise RuntimeError("The shared natal admin requires a separate database and an admin host")
+        natal_settings = replace(
+            settings, database_url=settings.admin_natal_database_url,
+            h5_checkout_enabled=False, sunlands_payment_required=False,
+            sunlands_order_only=False, sunlands_app_secret="", tarot_checkout_enabled=False,
+        )
+        # The natal app's existing worker processes jobs queued by the shared admin.
+        natal_reports = LifeReports(natal_store, natal_settings, model_slots, thai_slots, dispatch_jobs=False)
+        natal_admin = H5Admin(natal_store, natal_settings, natal_reports)
+    app.include_router(admin_router(app.state.h5_admin, natal_admin, natal_host=settings.admin_natal_host))
     app.include_router(admin_page_router())
 
     async def load_thai(user_id: str, current: dict):
@@ -237,6 +251,9 @@ def create_app(settings: Settings | None = None):
                 bucket.popleft()
             # Report creation/listing has its own allowance; payment and other routes keep their limit.
             limit = 120 if telemetry else settings.life_requests_per_minute if request.url.path == "/api/life-reports" else 30
+            # Each ZX admin request verifies its existing central session over the private network.
+            if settings.admin_zx_host and request.method == "GET" and request.url.path == "/api/admin/session":
+                limit = 240
             if len(bucket) >= limit:
                 response = error_response("too_many_requests", 429, request)
                 response.headers["Retry-After"] = str(max(1, int(bucket[0] + 60 - now) + 1))
