@@ -55,6 +55,136 @@ async function selectLanguage(page, language) {
   await expect(page.locator('html')).toHaveAttribute('lang',language);
 }
 
+async function assertButtonMarkers(page) {
+  const entries=JSON.parse(await readFile(new URL('../../TH/backend/content/astrology-buttons.json',import.meta.url),'utf8'));
+  const legacy=JSON.parse(await readFile(new URL('../../TH/backend/content/report-buttons.json',import.meta.url),'utf8'));
+  const allowed=[...entries.map(item=>item.id),legacy.lineMain.id,legacy.claimCopy.id,...legacy.hooks.map(item=>item.id)];
+  const missing=await page.locator('button,a[href],summary,input[type="checkbox"],input[type="radio"]').evaluateAll((elements,ids)=>elements
+    .filter(element=>!ids.includes(element.getAttribute('data-astro-button')||element.id))
+    .map(element=>element.outerHTML.slice(0,180)),allowed);
+  assert.deepEqual(missing,[]);
+}
+
+test('astrology button analytics records native birth controls and touch city selection without ghost clicks', async () => {
+  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true});
+  const collector=visitCollector();
+  try{
+    await page.route('**/api/**',route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path==='/api/landing/visits')return collector.accept(route);
+      if(path==='/api/thai-locations')return route.fulfill({json:{items:[beijing],total:1}});
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+'?lang=zh');
+    await expect(page.locator('#birth-submit')).toBeVisible();
+    await assertButtonMarkers(page);
+    // Scripted clicks are not new physical button activations.
+    await page.locator('#birth-language').evaluate(button=>button.click());
+    await page.locator('#birth-language').evaluate(button=>button.click());
+    await selectLanguage(page,'en');
+    await selectLanguage(page,'zh');
+    await selectBirthValue(page,'date','1990-07-15');
+    await page.locator('#birth-unknown').check();
+    await expect(page.locator('#birth-time-trigger')).toBeDisabled();
+    await page.locator('#birth-unknown').uncheck();
+    await page.locator('#birth-city').tap();
+    const option=page.getByRole('option').first();
+    await expect(option).toBeVisible();
+    await assertButtonMarkers(page);
+    await option.tap();
+    await expect(page.locator('#birth-city')).toHaveValue('北京市');
+    const clicks=()=>[...collector.events.values()].filter(item=>item.button_id);
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='birth_city_choose').length).toBe(1);
+    assert.equal(clicks().filter(item=>item.button_id==='birth_submit').length,0);
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='birth_language').length).toBe(2);
+    for(const id of ['birth_language_en','birth_language_zh','birth_date_open','birth_date_confirm','birth_city_open']){
+      assert.equal(clicks().filter(item=>item.button_id===id).length,1,id);
+    }
+    assert.equal(clicks().filter(item=>item.button_id==='birth_unknown_time').length,2);
+    assert.equal(clicks().some(item=>Object.keys(item).some(key=>['birth_date','city','birth_time'].includes(key))),false);
+  }finally{await page.close();}
+});
+
+test('astrology button analytics separates five checkout entrances and records pay before navigation', async () => {
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  const collector=visitCollector();
+  const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+  const report={...fixture,format:'thai-marriage',personal:null,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
+    price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+  const base='/api/life-reports/'+report.id,wallet='https://wallet.example.test/button-test';
+  let preparations=0,starts=0;
+  try{
+    await page.route('**/*',route=>{
+      const request=route.request(),address=new URL(request.url());
+      if(address.href===wallet)return route.fulfill({contentType:'text/html',body:'<p>Mock wallet</p>'});
+      if(address.origin!==new URL(url).origin)return route.abort();
+      if(address.pathname==='/api/landing/visits')return collector.accept(route);
+      if(address.pathname===base)return route.fulfill({json:report});
+      if(address.pathname===base+'/payment'){preparations++;return route.fulfill({json:preparedCheckoutOrder(report)});}
+      if(address.pathname===base+'/payment/start'){starts++;return route.fulfill({json:{redirect_url:wallet}});}
+      if(address.pathname.startsWith('/api/'))return route.fulfill({json:{ok:true}});
+      return route.continue();
+    });
+    await page.goto(url+'report.html?id='+report.id+'&lang=zh');
+    await expect(page.locator('[data-astro-button="payment_open"]')).toBeVisible();
+    await assertButtonMarkers(page);
+    for(let index=1;index<=5;index++){
+      await page.locator(`[data-astro-button="payment_hook_${index}"]`).click();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await assertButtonMarkers(page);
+      await page.locator('[data-astro-button="payment_close"]').click();
+    }
+    const clicks=()=>[...collector.events.values()].filter(item=>item.button_id);
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='payment_close').length).toBe(5);
+    assert.equal(starts,0);
+    assert.equal(clicks().some(item=>item.button_id==='payment_pay'),false);
+    await page.locator('[data-astro-button="payment_open"]').click();
+    await page.locator('[data-astro-button="payment_truemoney"]').click();
+    await page.locator('[data-astro-button="payment_pay"]').click();
+    await expect(page).toHaveURL(wallet);
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='payment_pay').length).toBe(1);
+    assert.equal(starts,1);
+    assert.equal(preparations,1);
+    for(const id of ['payment_open','payment_truemoney',...Array.from({length:5},(_,i)=>'payment_hook_'+(i+1))]){
+      assert.equal(clicks().filter(item=>item.button_id===id).length,1,id);
+    }
+    assert.equal([...collector.events.values()].some(item=>item.action==='payment_result'),false);
+  }finally{await page.close();}
+});
+
+test('astrology button analytics includes disabled-on-click downloads and information-page returns', async () => {
+  const page=await browser.newPage();
+  const collector=visitCollector();
+  const full=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-full.json',import.meta.url),'utf8'));
+  try{
+    await page.route('**/api/**',route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path==='/api/landing/visits')return collector.accept(route);
+      if(path==='/api/life-reports/'+full.id)return route.fulfill({json:full});
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(url+'report.html?id='+full.id+'&lang=zh');
+    await expect(page.locator('[data-astro-button="report_pdf"]')).toBeVisible();
+    await assertButtonMarkers(page);
+    await page.evaluate(()=>{window.fateH5.exportDocument=()=>new Promise(resolve=>{window.finishExport=resolve})});
+    await page.locator('[data-astro-button="report_pdf"]').click();
+    await expect(page.locator('[data-astro-button="report_pdf"]')).toBeDisabled();
+    const clicks=()=>[...collector.events.values()].filter(item=>item.button_id);
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='report_pdf').length).toBe(1);
+    await page.evaluate(()=>window.finishExport('done'));
+    await page.locator('[data-astro-button="report_html"]').click();
+    await expect.poll(()=>clicks().filter(item=>item.button_id==='report_html').length).toBe(1);
+    await page.evaluate(()=>window.finishExport('done'));
+    for(const kind of ['privacy','support']){
+      await page.goto(url+kind+'.html?lang=zh');
+      await assertButtonMarkers(page);
+      await page.locator(`[data-astro-button="${kind}_back"]`).click();
+      await expect(page.locator('#birth-submit')).toBeVisible();
+      await expect.poll(()=>clicks().filter(item=>item.button_id===kind+'_back').length).toBe(1);
+    }
+  }finally{await page.close();}
+});
+
 test('date and time wheels highlight the selection and commit only valid values', async () => {
   const context = await browser.newContext({viewport:{width:390,height:844},hasTouch:true});
   try {
@@ -771,18 +901,27 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     payment_simulation:false,line_delivery:'payment_required',price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
   const claimable = {...preview,line_delivery:'paid',claim_code:'65689'};
   const base = '/api/life-reports/' + fixture.id;
-  const reportUrl = url + 'report.html?id=' + fixture.id + '&lang=zh';
+  const origin = 'https://ipplay.top';
+  const reportUrl = origin + '/thai-landing/report.html?id=' + fixture.id + '&lang=zh';
   const walletUrl = 'https://checkout.example.test/astrology';
   const calls = [];
+  const pixelEvents = [];
+  const checkoutEvent = ['trackSingle','1140354352111829','InitiateCheckout',{value:32,currency:'THB'}];
+  const conversions = () => pixelEvents.filter(event => ['InitiateCheckout','Purchase','AddToCart'].includes(event[2]));
   let paid = false;
   const order = {reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
     wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:walletUrl};
   try {
+    await page.exposeFunction('recordMetaEvent', event => pixelEvents.push(event));
     await page.route('**/*',async route => {
       const request=route.request(),address=new URL(request.url());
+      if(address.href==='https://connect.facebook.net/en_US/fbevents.js')return route.fulfill({contentType:'text/javascript',body:`
+        window.fbq.callMethod=function(...args){void window.recordMetaEvent(args)};
+        for(const args of window.fbq.queue.splice(0))window.fbq.callMethod(...args);
+      `});
       if(address.href===walletUrl)return route.fulfill({contentType:'text/html',body:`<a href="${reportUrl}&payment_return=1">Return without payment</a>`});
-      if(address.origin!==new URL(url).origin)return route.abort();
-      if(!address.pathname.startsWith('/api/'))return route.continue();
+      if(address.origin!==origin)return route.abort();
+      if(!address.pathname.startsWith('/api/'))return route.fulfill({response:await page.request.get(new URL(address.pathname+address.search,url).href)});
       const signature=request.method()+' '+address.pathname;
       calls.push({signature,body:request.postDataJSON?.()});
       if(signature==='GET '+base)return route.fulfill({json:paid?claimable:preview});
@@ -796,6 +935,8 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
+    await expect.poll(()=>pixelEvents.filter(event=>event[2]==='PageView').length).toBe(1);
+    assert.deepEqual(conversions(),[]);
     await page.locator('.report-payment-entry>.report-payment-button').click();
     const dialog=page.getByRole('dialog',{name:'解锁完整报告'});
     await expect(dialog.getByRole('radio')).toHaveCount(1);
@@ -803,8 +944,10 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     await expect(dialog.locator('input[type="tel"]')).toHaveCount(0);
     await expect(dialog.getByRole('textbox')).toHaveCount(0);
     await expect.poll(()=>calls.filter(call=>call.signature.includes(base+'/payment')).length).toBe(1);
+    assert.deepEqual(conversions(),[]);
     await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
     await expect(page).toHaveURL(walletUrl);
+    await expect.poll(conversions).toEqual([checkoutEvent]);
     assert.deepEqual(calls.filter(call=>call.signature.includes(base+'/payment')), [
       {signature:'POST '+base+'/payment',body:{}},
       {signature:'POST '+base+'/payment/start',body:{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'}},
@@ -822,6 +965,7 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     await expect(page.locator('.report-payment-entry,.report-downloads,.report-complete')).toHaveCount(0);
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('.report-claim-number')).toHaveText('65689');
+    assert.deepEqual(conversions(),[checkoutEvent]);
     assert.equal(calls.filter(call=>call.signature==='POST '+base+'/payment').length,1);
     assert.equal(calls.filter(call=>call.signature==='POST '+base+'/payment/start').length,1);
   } finally {await page.close();}
@@ -870,6 +1014,8 @@ for (const scenario of ['double_click','lost_response']) test(`astrology checkou
     await expect(entry).toBeVisible();
     await page.evaluate(()=>{
       window.paymentActivities=[];
+      window.checkoutClicks=[];
+      window.fateH5.trackCheckoutClick=(...args)=>window.checkoutClicks.push(args);
       window.fateH5.visitContext=()=>JSON.stringify({id:'payment-test-visit'});
       window.fateH5.trackActivity=context=>window.paymentActivities.push(JSON.parse(context).activity);
     });
@@ -882,8 +1028,10 @@ for (const scenario of ['double_click','lost_response']) test(`astrology checkou
     await expect(dialog.getByRole('radio',{name:'TrueMoney',exact:true})).toBeChecked();
     await expect(dialog.getByRole('radio',{name:'LINE Pay',exact:true})).toHaveCount(0);
     await expect.poll(()=>paymentCalls).toEqual(['/payment']);
+    assert.deepEqual(await page.evaluate(()=>window.checkoutClicks),[]);
     await dialog.getByRole('button',{name:'前往付款',exact:true}).evaluate(button=>{button.click();button.click();});
     await expect(dialog.getByRole('status')).toBeVisible();
+    assert.deepEqual(await page.evaluate(()=>window.checkoutClicks),[[3200,'THB']]);
     assert.deepEqual(paymentCalls,['/payment']);
     releasePreparation();
     await expect.poll(()=>paymentCalls).toEqual(['/payment','/payment/start']);
@@ -894,9 +1042,14 @@ for (const scenario of ['double_click','lost_response']) test(`astrology checkou
       await expect.poll(()=>paymentCalls).toEqual(['/payment','/payment/start','/payment','/payment/check']);
       await expect(dialog.getByRole('status')).toContainText('正在核对付款');
       const resume=dialog.getByRole('button',{name:'继续支付',exact:true});
+      await page.evaluate(()=>{
+        window.checkoutClicks=[];
+        window.fateH5.trackCheckoutClick=(...args)=>{window.checkoutClicks.push(args);throw Error('Pixel blocked')};
+      });
       await resume.click();
       await expect(dialog.getByRole('status')).toContainText('正在核对付款');
       await expect(resume).toHaveCount(0);
+      assert.deepEqual(await page.evaluate(()=>window.checkoutClicks),[[3200,'THB']]);
       assert.deepEqual(paymentCalls,['/payment','/payment/start','/payment','/payment/check','/payment/start']);
     }else{
       await expect(page).toHaveURL(walletUrl);

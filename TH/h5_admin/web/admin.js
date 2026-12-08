@@ -63,7 +63,7 @@ const views = {
   visits: ['访问与来源', '查看每次访问的填写进度、前台停留和最后记录。'],
   'page-diagnostics': ['页面停留与错误', '比较 H5 各页的前台停留时间，查看出错的环节和已记录的原因。'],
   'visit-funnel': ['H5 访问漏斗', '查看投放访客从进入资料填写页到点击 LINE 的各步数据。'],
-  'report-buttons': ['报告按钮点击', '分别查看报告领取区与五个主题按钮的点击次数、去重人数。'],
+  'report-buttons': ['占星按钮点击', '查看资料填写、生成、报告、支付及 LINE 领取各入口的点击次数与去重人数。'],
   'tarot-activity': ['塔罗访问统计', '查看塔罗访问设备、页面进入人数、次数、停留时间和关键操作。'],
   'ad-funnel': ['广告转化', '查看带投放标签的访客，从进入 H5 到点击 LINE 的各步人数。'],
   reports: ['报告管理', '查看生成状态、解锁权限，追踪每一份报告。'],
@@ -118,6 +118,7 @@ const visitActions = {
   payment_result: '支付界面收到成功结果', close_history: '关闭历史报告',
   leave_page: '离开当前页面', request_failed: '客户端请求失败',
   open_line_contact: '操作 LINE 领取入口', line_qr_shown: '显示 LINE 二维码',
+  button_click: '点击占星按钮',
   click_welcome_start: '点击欢迎页按钮', click_generate_report: '点击生成报告', click_line: '点击打开 LINE',
   copy_claim_code: '点击复制领取编号',
 };
@@ -945,7 +946,15 @@ function renderTarotActivity(data) {
       ${table(['操作', '操作人数（去重）', '操作次数'], data.actions.map(row =>
         `<tr><th scope="row">${esc(actions[row.event])}</th><td>${number(row.people)}</td><td>${number(row.times)}</td></tr>`), true)}
     </section>
-    <p class="data-note">同一浏览器重复操作照常计次。点击打开 LINE 统计的是站内点击。</p>`;
+    <p class="data-note">同一浏览器重复操作照常计次。点击打开 LINE 统计的是站内点击。</p>
+    <section class="panel table-panel" aria-label="塔罗按钮点击统计">
+      <div class="panel-header"><h3>塔罗按钮点击统计 · ${number((data.buttons ?? []).length)} 个固定 ID</h3></div>
+      ${table(['所在位置', '按钮', '按钮 ID', '点击人数（去重）', '点击次数'], (data.buttons ?? []).map(row =>
+        `<tr><td>${esc(row.group)}</td><th scope="row">${esc(row.label)}</th><td><code>${esc(row.id)}</code></td>
+        <td>${number(row.people)}</td><td>${number(row.times)}</td></tr>`), true)}
+    </section>
+    <p class="data-note">从新版上线开始记录真实按钮点击，自动恢复、预建订单和轮询不计点击。按服务器收到时间及上方日期范围筛选；同一浏览器对同一按钮在范围内只计 1 人，每次点击照常计次。中文、泰文和备用页面共用 ID；不同按钮的人数不能相加作为总人数。清除浏览器记录或换设备后会作为新访客。</p>
+    <p class="data-note">按钮点击与上方业务操作分别统计，请勿相加。付款按钮点击不等于建单成功或到账，打开 LINE 不等于已添加好友。历史未采集的点击无法补算。</p>`;
   $('#previous-page').addEventListener('click', () => { state.page--; loadView(); });
   $('#next-page').addEventListener('click', () => { state.page++; loadView(); });
 }
@@ -979,12 +988,12 @@ function renderReportButtons(data) {
   $('#content').innerHTML = `
     <section class="panel table-panel" aria-labelledby="report-buttons-title">
       <div class="panel-header"><h3 id="report-buttons-title">各按钮点击统计</h3></div>
-      ${table(['按钮位置', '按钮 ID', '点击次数（未去重）', '点击人数（去重）'], data.items.map(item => `
-        <tr><th scope="row">${esc(item.label)}</th><td><code>${esc(item.id)}</code></td>
+      ${table(['所属页面／区域', '按钮位置', '按钮 ID', '点击次数（未去重）', '点击人数（去重）'], data.items.map(item => `
+        <tr><td>${esc(item.group || 'LINE 报告领取')}</td><th scope="row">${esc(item.label)}</th><td><code>${esc(item.id)}</code></td>
         <td>${number(item.clicks)} 次</td><td>${number(item.people)} 人</td></tr>`), true)}
     </section>
     <p class="data-note">按北京时间的实际点击日期筛选，包含起止当天及所有来源。点击次数累计每次点击；人数按「同一浏览器访客 + 按钮 ID」在所选范围内去重，刷新、重复点击或打开另一份报告不会重复计人。不同按钮分别计数，人数列不能相加当作总用户数。</p>
-    <p class="data-note">从新版按钮 ID 启用后开始统计，历史未标记点击不分配到任何按钮。明细随所属访问保留，自访问开始起 30 天到期。主题按第 1–5 个按钮区分，名称对应中文版，其他语言按同一位置统计。站内点击不代表已添加 LINE 好友。</p>`;
+    <p class="data-note">新增按钮从本版启用后开始统计，历史未标记点击不补算。原 LINE 按钮保留历史数据。明细随所属访问保留，自访问开始起 30 天到期。语言切换项及五个主题分别计数；城市选项、同列滚轮选项、星盘依据等重复控件按功能合计，不采集所选出生资料。目录兼容现有及历史报告版本，未展示的入口为零。站内支付点击不代表到账，LINE 点击不代表已加好友；此表不等于 Meta 转化事件。</p>`;
 }
 function renderAdFunnel(metrics) {
   const steps = [

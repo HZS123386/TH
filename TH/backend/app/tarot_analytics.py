@@ -3,11 +3,12 @@
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Literal, get_args
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .landing_features import device_from_headers
 from .meta_conversions import meta_opted_out, meta_user_data, send_meta_event
@@ -33,6 +34,8 @@ TarotAction = Literal[
 ]
 TAROT_PAGES = get_args(TarotPage)
 TAROT_ACTIONS = get_args(TarotAction)
+TAROT_BUTTONS = json.loads(Path(__file__).with_name("tarot_button_events.json").read_text(encoding="utf-8"))
+TAROT_BUTTON_EVENTS = frozenset(f"button:{button['id']}" for button in TAROT_BUTTONS)
 
 
 class PageObservation(Input):
@@ -44,6 +47,18 @@ class PageObservation(Input):
 class ActionObservation(Input):
     id: UUID
     event: TarotAction | Literal["visit"]
+
+
+class ButtonObservation(Input):
+    id: UUID
+    event: str = Field(pattern=r"^button:[a-z0-9_-]{1,64}$")
+
+    @field_validator("event")
+    @classmethod
+    def known_button(cls, value):
+        if value not in TAROT_BUTTON_EVENTS:
+            raise ValueError("unknown_tarot_button")
+        return value
 
 
 class RenderObservation(Input):
@@ -60,7 +75,7 @@ def log_tarot_timing(event, **measurements):
 
 
 class TarotActivity(Input):
-    observations: list[PageObservation | ActionObservation | RenderObservation] = Field(min_length=1, max_length=40)
+    observations: list[PageObservation | ActionObservation | ButtonObservation | RenderObservation] = Field(min_length=1, max_length=40)
 
 
 class TarotMetaReveal(Input):

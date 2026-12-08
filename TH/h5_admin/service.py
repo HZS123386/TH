@@ -20,10 +20,10 @@ from pydantic import Field
 
 from backend.app.accounts import DUMMY_PASSWORD_HASH, password_matches
 from backend.app.i18n import MESSAGES
-from backend.app.landing_features import REPORT_BUTTONS, VISIT_RETENTION_SECONDS, owner_for
+from backend.app.landing_features import ALL_ASTRO_BUTTONS, VISIT_RETENTION_SECONDS, owner_for
 from backend.app.life_reports import LifeInput
 from backend.app.schemas import H5AppLoginInput, Input
-from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_PAGES
+from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGES
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 
 COOKIE = "fate_admin"
@@ -99,6 +99,7 @@ BASE = f"""WITH active_visits AS (
  FROM report_model_usage u JOIN reports r ON r.id=u.report_id
 ), page_stays AS NOT MATERIALIZED (
  SELECT visit_id,page_view_id,page,MAX(visible_ms) visible_ms FROM landing_visit_activity
+ WHERE action<>'button_click'
  GROUP BY visit_id,page_view_id,page
 ), visits AS (
  SELECT v.id,v.visited_at created,substr(v.owner,6,12) visitor,v.source,v.campaign,v.region_code entry_region,
@@ -346,15 +347,15 @@ class H5Admin:
         rows = self.rows("""
             SELECT a.button_id, COUNT(*) AS clicks, COUNT(DISTINCT v.owner) AS people
             FROM landing_visit_activity a JOIN active_visits v ON v.id=a.visit_id
-            WHERE a.button_id IS NOT NULL AND a.page='preview_report' AND a.kind='action'
-              AND a.action IN ('click_line','copy_claim_code')
+            WHERE a.button_id IS NOT NULL AND a.kind='action'
+              AND a.action IN ('button_click','click_line','copy_claim_code')
               AND LEAST(a.occurred_at,a.received_at)>=%s
               AND (%s::double precision IS NULL OR LEAST(a.occurred_at,a.received_at)<%s)
             GROUP BY a.button_id
         """, (start, end, end))
         counts = {row["button_id"]: row for row in rows}
         return {"items": [{**button, "clicks": counts.get(button["id"], {}).get("clicks", 0),
-                           "people": counts.get(button["id"], {}).get("people", 0)} for button in REPORT_BUTTONS]}
+                           "people": counts.get(button["id"], {}).get("people", 0)} for button in ALL_ASTRO_BUTTONS]}
 
     def page_diagnostics(self, days):
         since = max(self.cutoff(days), time.time() - VISIT_RETENTION_SECONDS)
@@ -400,6 +401,9 @@ class H5Admin:
             "pages": [events.get(page, {"event": page, "people": 0, "times": 0,
                                        "total_ms": None, "average_ms": None}) for page in TAROT_PAGES],
             "actions": [events.get(action, {"event": action, "people": 0, "times": 0}) for action in TAROT_ACTIONS],
+            "buttons": [{**button, **events.get(f"button:{button['id']}", {
+                "event": f"button:{button['id']}", "people": 0, "times": 0,
+            })} for button in TAROT_BUTTONS],
             "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
         }
 

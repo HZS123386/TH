@@ -54,12 +54,11 @@ after(async () => {
   await browserProcess?.kill();
 });
 
-test('the React landing sends one Meta PageView per load and one reading click per visitor', async () => {
+test('the React landing uses the new Pixel without treating report generation as checkout', async () => {
   const origin = 'https://ipplay.top';
   const context = await browser.newContext({serviceWorkers:'block'});
   const serverConversions = [];
-  const pixelId = '2150104392567893';
-  const browserClick = ['trackSingle',pixelId,'AddToCart'];
+  const pixelId = '1140354352111829';
   let sdkLoads = 0;
   try {
     await context.route('**/*', async route => {
@@ -84,23 +83,22 @@ test('the React landing sends one Meta PageView per load and one reading click p
       await expect(page.locator('#birth-submit')).toBeVisible();
       const events = await page.evaluate(() => Array.from(window.fbq?.queue || [], args => Array.from(args)));
       assert.deepEqual(events, [
-        ['set','autoConfig',false,pixelId], ['init',pixelId], ['track','PageView'],
+        ['set','autoConfig',false,pixelId], ['init',pixelId], ['trackSingle',pixelId,'PageView'],
       ]);
       await page.locator('#birth-submit').click();
-      const conversions = () => page.evaluate(() => window.fbq.queue.map(args => Array.from(args)).filter(args => args.includes('AddToCart')));
-      if (path === '/') await expect.poll(conversions).toEqual([browserClick]);
       await page.locator('#birth-submit').click();
-      await page.evaluate(() => fateMetaClickWork);
-      assert.deepEqual(await conversions(),path === '/' ? [browserClick] : []);
+      assert.deepEqual(await page.evaluate(() => window.fbq.queue.map(args => Array.from(args))),events);
     }
     assert.equal(sdkLoads,2);
     await page.goto(origin + '/thai-landing/report.html?lang=zh');
-    assert.equal(await page.evaluate(() => typeof window.fbq), 'undefined');
+    assert.deepEqual(await page.evaluate(() => window.fbq.queue.map(args => Array.from(args))),[
+      ['set','autoConfig',false,pixelId], ['init',pixelId], ['trackSingle',pixelId,'PageView'],
+    ]);
     await page.addInitScript(() => Object.defineProperty(navigator,'globalPrivacyControl',{value:true}));
     await page.goto(origin + '/?lang=zh');
     await page.locator('#birth-submit').click();
     assert.equal(await page.evaluate(() => typeof window.fbq), 'undefined');
-    assert.equal(sdkLoads,2);
+    assert.equal(sdkLoads,3);
     assert.deepEqual(serverConversions,[]);
   } finally {
     await context.close();

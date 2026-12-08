@@ -73,7 +73,10 @@ export async function buildLanding({release=false,noPub=false}={}){
   await cp(path.join(flutterRoot,'assets'),path.join(generated,'assets','assets'),{recursive:true});
   await rm(path.join(generated,'runtime'),{recursive:true,force:true});
   await cp(path.join(projectRoot,'tmp','react-runtime'),path.join(generated,'runtime'),{recursive:true});
-  const browserSource=await readFile(path.join(flutterRoot,'web','browser.js'),'utf8');
+  const buttons=JSON.parse(await readFile(path.join(projectRoot,'..','TH','backend','content','astrology-buttons.json'),'utf8'));
+  const buttonPages=Object.fromEntries(buttons.map(({id,page})=>[id,page]));
+  const browserSource=`window.fateAstrologyButtons=${JSON.stringify(buttonPages)};\n`+await readFile(path.join(flutterRoot,'web','browser.js'),'utf8');
+  await writeFile(path.join(generated,'browser.js'),browserSource);
   const indexPath=path.join(generated,'index.html');
   let index=await readFile(indexPath,'utf8');
   index=index.replace('$FLUTTER_BASE_HREF',basePath)

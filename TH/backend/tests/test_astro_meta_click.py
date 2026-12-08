@@ -10,7 +10,7 @@ def test_no_script_page_view_respects_tracking_preferences_and_site(postgres_url
                     follow_redirects=False) as client:
         response = client.get(path, headers={"Sec-Fetch-Site": "same-origin"})
         assert response.status_code == 302
-        assert response.headers["location"] == "https://www.facebook.com/tr?id=2150104392567893&ev=PageView&noscript=1"
+        assert response.headers["location"] == "https://www.facebook.com/tr?id=1140354352111829&ev=PageView&noscript=1"
         assert response.headers["cache-control"] == "no-store"
         for headers in ({"DNT": "1"}, {"Sec-GPC": "1"}, {"Sec-Fetch-Site": "cross-site"}, {"Host": "fatehoro.top"}):
             skipped = client.get(path, headers=headers)

@@ -150,7 +150,8 @@ def test_report_buttons_count_clicks_and_dedupe_each_browser_across_visits(admin
     result = http.get(path, params={"start_date": day, "end_date": day})
     assert result.status_code == 200
     items = {item["id"]: item for item in result.json()["items"]}
-    assert len(items) == 7
+    from backend.app.landing_features import ALL_ASTRO_BUTTONS
+    assert len(items) == len(ALL_ASTRO_BUTTONS)
     assert (items["report_line_main"]["clicks"], items["report_line_main"]["people"]) == (3, 1)
     assert (items["report_hook_1"]["clicks"], items["report_hook_1"]["people"]) == (1, 1)
     assert (items["report_hook_2"]["clicks"], items["report_hook_2"]["people"]) == (1, 1)
@@ -164,6 +165,78 @@ def test_report_buttons_count_clicks_and_dedupe_each_browser_across_visits(admin
     assert http.get(path, params={"start_date": day, "end_date": (yesterday - timedelta(days=1)).isoformat()}).status_code == 422
     with app.state.store.connect() as db:
         assert db.execute("SELECT COUNT(*) AS n FROM landing_visit_activity WHERE button_id IS NOT NULL").fetchone()["n"] == 9
+
+
+def test_astrology_button_registry_counts_clicks_and_people_without_changing_funnel(admin):
+    from backend.app.landing_features import ASTRO_BUTTONS
+
+    http, app = admin
+    stamp = time.time()
+    visit = str(uuid4())
+    headers = {"X-Report-Key": "a" * 32}
+    buttons = {item["id"]: item for item in ASTRO_BUTTONS}
+    assert len(buttons) == len(ASTRO_BUTTONS)
+
+    def click(button, sequence):
+        return {"sequence": sequence, "page_view_id": str(uuid4()), "page": buttons[button]["page"],
+                "action": "button_click", "button_id": button, "kind": "action", "state": "visible",
+                "occurred_at": stamp, "visible_ms": 0}
+
+    events = [click(button, i) for i, button in enumerate(buttons, 1)]
+    for offset in range(0, len(events), 20):
+        body = {"id": visit, "events": events[offset:offset + 20]}
+        for _ in range(2):
+            response = http.post("/api/landing/visits", headers=headers, json=body)
+            assert response.status_code == 200, response.text
+    # Same browser in another visit is another click, but not another person.
+    for owner in ("a", "b"):
+        response = http.post("/api/landing/visits", headers={"X-Report-Key": owner * 32},
+                             json={"id": str(uuid4()), "events": [click("payment_pay", 1)]})
+        assert response.status_code == 200
+    for changes in ({"button_id": "unknown"}, {"button_id": None}, {"page": "birth_form"},
+                    {"kind": "state"}, {"kind": "dwell"}, {"action": "view"}):
+        response = http.post("/api/landing/visits", headers=headers,
+                             json={"id": visit, "events": [{**click("payment_pay", 999), **changes}]})
+        assert response.status_code == 422
+    login(http)
+    totals = {item["id"]: item for item in http.get("/api/admin/report-buttons").json()["items"]}
+    assert (totals["payment_pay"]["clicks"], totals["payment_pay"]["people"]) == (3, 2)
+    for button in buttons.keys() - {"payment_pay"}:
+        assert (totals[button]["clicks"], totals[button]["people"]) == (1, 1)
+        assert totals[button]["group"] == buttons[button]["group"]
+    assert totals["report_line_main"]["clicks"] == 0
+    # Pay clicks are not report generation, successful payment, or LINE conversion events.
+    with app.state.life_reports.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) AS n FROM landing_visit_activity WHERE visit_id=%s AND action IN "
+                          "('click_generate_report','click_line','payment_result')", (visit,)).fetchone()["n"] == 0
+
+
+def test_astrology_button_categories_do_not_add_page_entries_or_duplicate_dwell(admin):
+    http, _ = admin
+    visit, view = str(uuid4()), str(uuid4())
+    event = {"page_view_id": view, "page": "full_report", "action": "view",
+             "kind": "action", "state": "visible", "occurred_at": time.time(), "visible_ms": 0}
+    response = http.post("/api/landing/visits", headers=life_fixtures.HEADERS, json={
+        "id": visit, "events": [
+            {**event, "sequence": 1},
+            {**event, "sequence": 2, "kind": "dwell", "visible_ms": 15000},
+            {**event, "sequence": 3, "page": "report", "action": "button_click",
+             "button_id": "report_evidence", "visible_ms": 15000},
+        ],
+    })
+    assert response.status_code == 200, response.text
+    login(http)
+    detail = http.get("/api/admin/visits/" + visit).json()
+    assert detail["visit"]["visible_ms"] == 15000
+    assert detail["visit"]["last_page"] == "full_report"
+    assert detail["pages"] == [{"page": "full_report", "visible_ms": 15000, "entries": 1}]
+    assert detail["events"][-1]["button_id"] == "report_evidence"
+    assert http.get("/api/admin/page-diagnostics?days=7").json()["pages"] == [
+        {"page": "full_report", "entries": 1, "visible_ms": 15000, "average_ms": 15000},
+    ]
+    button = next(row for row in http.get("/api/admin/report-buttons").json()["items"]
+                  if row["id"] == "report_evidence")
+    assert (button["clicks"], button["people"]) == (1, 1)
 
 
 def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_astrology(admin):
@@ -207,6 +280,52 @@ def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_as
     assert (action["people"], action["times"]) == (1, 2)
     assert http.get("/api/admin/visit-funnel").json() == astrology_before
     assert post("a", {"id": str(uuid4()), "event": "visit"}, visit_total="198809") == 204
+
+
+def test_tarot_button_clicks_count_each_activation_and_deduplicate_people(admin):
+    http, app = admin
+    from backend.app.tarot_analytics import TAROT_BUTTONS
+
+    headers = login(http)
+    before = http.get("/api/admin/tarot-activity?days=7").json()
+
+    def click(visitor, button, event_id=None, **extra):
+        return http.post("/api/tarot/activity", headers={"X-Tarot-Visitor": visitor * 32}, json={
+            "observations": [{"id": event_id or str(uuid4()), "event": f"button:{button}", **extra}],
+        })
+
+    event_id = str(uuid4())
+    assert click("a", "payment_open", event_id).status_code == 204
+    assert click("a", "payment_open", event_id).status_code == 204  # Delivery retry, not another click.
+    assert click("a", "payment_open").status_code == 204
+    assert click("b", "payment_open").status_code == 204
+    assert click("a", "payment_submit").status_code == 204
+    assert click("a", "line_open").status_code == 204
+    assert click("a", "private-or-unknown-button").status_code == 422
+    assert click("a", "payment_open", question="Do not store private questions").status_code == 422
+
+    # An older click affects all-time counts but not the selected recent interval.
+    older_id = str(uuid4())
+    assert click("c", "payment_open", older_id).status_code == 204
+    with app.state.store.connect() as db:
+        db.execute("UPDATE tarot_activity SET recorded_at=CURRENT_TIMESTAMP - INTERVAL '8 days' WHERE id=%s", (older_id,))
+
+    stats = http.get("/api/admin/tarot-activity?days=7").json()
+    buttons = {row["id"]: row for row in stats["buttons"]}
+    assert len(buttons) == len(TAROT_BUTTONS)
+    assert (buttons["payment_open"]["people"], buttons["payment_open"]["times"]) == (2, 3)
+    assert (buttons["payment_submit"]["people"], buttons["payment_submit"]["times"]) == (1, 1)
+    assert (buttons["line_open"]["people"], buttons["line_open"]["times"]) == (1, 1)
+    assert buttons["payment_resume"]["times"] == buttons["payment_resume"]["people"] == 0
+    assert all(row["group"] and row["label"] for row in buttons.values())
+    assert stats["actions"] == before["actions"]
+    assert stats["pages"] == before["pages"]
+    assert stats["visits"] == before["visits"]
+    all_time = http.get("/api/admin/tarot-activity?days=0").json()
+    all_open = next(row for row in all_time["buttons"] if row["id"] == "payment_open")
+    assert (all_open["people"], all_open["times"]) == (3, 4)
+    assert http.post("/api/admin/logout", headers=headers).status_code == 200
+    assert http.get("/api/admin/tarot-activity").status_code == 401
 
 
 def test_visit_funnels_only_count_tagged_form_and_historical_welcome_entries(admin, monkeypatch):

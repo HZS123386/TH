@@ -13,12 +13,15 @@ from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
-ASTRO_META_PIXEL_ID = "2150104392567893"
+ASTRO_META_PIXEL_ID = "1140354352111829"
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 _report_buttons = json.loads((Path(__file__).resolve().parents[1] / "content/report-buttons.json").read_text(encoding="utf-8"))
 REPORT_BUTTONS = [_report_buttons["lineMain"], _report_buttons["claimCopy"], *_report_buttons["hooks"]]
 REPORT_BUTTON_ACTIONS = {item["id"]: "copy_claim_code" if item["id"] == _report_buttons["claimCopy"]["id"] else "click_line"
                          for item in REPORT_BUTTONS}
+ASTRO_BUTTONS = json.loads((Path(__file__).resolve().parents[1] / "content/astrology-buttons.json").read_text(encoding="utf-8"))
+ASTRO_BUTTON_PAGES = {item["id"]: item["page"] for item in ASTRO_BUTTONS}
+ALL_ASTRO_BUTTONS = [*ASTRO_BUTTONS, *({**item, "group": "LINE 报告领取", "page": "preview_report"} for item in REPORT_BUTTONS)]
 
 
 def owner_for(key):
@@ -51,7 +54,7 @@ class VisitActivity(Input):
     # Accept the old generic report page so queued visits can still upload after an update.
     page: Literal["welcome", "birth_form", "consent", "history", "privacy", "support", "unobserved",
                   "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "report", "payment"]
-    action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
+    action: Literal["view", "button_click", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
                     "order_failed", "invalid_phone", "open_cashier", "cashier_failed", "check_payment", "return_payment",
@@ -101,6 +104,10 @@ class ActivityEvent(VisitActivity):
 
     @model_validator(mode="after")
     def button_fields(self):
+        if self.action == "button_click":
+            if self.kind != "action" or not self.button_id or ASTRO_BUTTON_PAGES.get(self.button_id) != self.page:
+                raise ValueError("Invalid astrology button click")
+            return self
         if self.button_id is not None and (
                 self.page != "preview_report" or self.kind != "action"
                 or REPORT_BUTTON_ACTIONS.get(self.button_id) != self.action):
@@ -157,7 +164,9 @@ def record_visit(db, body, owner, *, device_type=None):
         """, (str(body.id), activity.sequence, str(activity.page_view_id), activity.page, activity.action,
               activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms, activity.button_id))
         if inserted.rowcount:
-            activities.append(activity)
+            # Button pages describe the control's category, not a page transition.
+            if activity.action != "button_click":
+                activities.append(activity)
             if activity.failure_code:
                 db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,report_id,owner,visit_id)
                     VALUES(%s,%s,%s,0,%s,0,'',%s,%s)""",

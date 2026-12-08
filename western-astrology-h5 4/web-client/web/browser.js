@@ -259,14 +259,14 @@ let fateActivity, fateActivitySequence = 0, fatePending = [], fateDropped = {};
 let fateUnstored = new Map(), fateRemoved = new Set(), fateStoredKeys = new Set(), fateStoredDropped = {}, fateOverflow = {};
 let fateSending = 0, fateRetryAt = 0, fateRetryCount = 0, fateSendTimer, fateDwellTimer;
 const fateTrackingAllowed = () => window.navigator?.globalPrivacyControl !== true && window.navigator?.doNotTrack !== '1';
-const fateMetaPixelId = '2150104392567893';
+const fateMetaPixelId = '1140354352111829';
 const fateMetaSite = location.protocol === 'https:' && location.host === 'ipplay.top';
-function isFateMetaLanding() {
-  return fateMetaSite && ['/', '/index.html', '/thai-landing/', '/thai-landing/index.html'].includes(location.pathname);
+function isFateMetaPage() {
+  return fateMetaSite && ['/', '/index.html', '/report.html', '/thai-landing/', '/thai-landing/index.html', '/thai-landing/report.html'].includes(location.pathname);
 }
 let fateMetaPixelStarted = false;
 function trackFatePageView() {
-  if (fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed()) return;
+  if (fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
   try {
     if (!window.fbq) {
       const fbq = function () {
@@ -281,83 +281,26 @@ function trackFatePageView() {
       script.src = 'https://connect.facebook.net/en_US/fbevents.js';
       document.head.append(script);
     }
-    // Send explicit landing events without automatic form or history tracking.
+    // Send explicit events without automatic form or history tracking.
     window.fbq.disablePushState = true;
     window.fbq('set', 'autoConfig', false, fateMetaPixelId);
     window.fbq('init', fateMetaPixelId);
-    window.fbq('track', 'PageView');
+    window.fbq('trackSingle', fateMetaPixelId, 'PageView');
     fateMetaPixelStarted = true;
   } catch {
     // A tracking failure must never block report generation.
   }
 }
 trackFatePageView();
-const fateReadingClickKey = 'fate-meta-' + fateMetaPixelId + '-reading-click';
-let fateReadingClickQueued = false, fateMetaClickWork;
-
-function rememberFateReadingClick() {
-  fateReadingClickQueued = true;
-  try { window.localStorage.setItem(fateReadingClickKey, '1'); } catch {}
-}
-
-function queueFateReadingClick() {
-  if (!fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed()) return false;
+function trackFateCheckoutClick(amount, currency) {
+  if (!fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
+  if (!Number.isSafeInteger(amount) || amount <= 0 || currency !== 'THB') return;
   try {
-    if (window.localStorage.getItem(fateReadingClickKey) === '1') fateReadingClickQueued = true;
-  } catch {}
-  if (fateReadingClickQueued) return true;
-  try {
-    window.fbq('trackSingle', fateMetaPixelId, 'AddToCart');
-  } catch { return false; }
-  rememberFateReadingClick();
-  return true;
-}
-
-function openFateClickStore() {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('fate-meta-pixel-' + fateMetaPixelId, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('add-to-cart');
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-async function queueFirstFateReadingClick() {
-  const owner = fateOwnerKey();
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner));
-  const marker = fateHex(new Uint8Array(digest));
-  const db = await openFateClickStore();
-  try {
-    await new Promise((resolve, reject) => {
-      const transaction = db.transaction('add-to-cart', 'readwrite');
-      const store = transaction.objectStore('add-to-cart');
-      const read = store.get(marker);
-      read.onsuccess = () => {
-        if (!fateTrackingAllowed()) return;
-        // A confirmed legacy click counts. Pending or expired clicks count only on a fresh press.
-        if (read.result === true) rememberFateReadingClick();
-        else if (queueFateReadingClick()) store.put(true, marker);
-      };
-      transaction.oncomplete = resolve;
-      transaction.onabort = () => reject(transaction.error);
-    });
-  } finally {
-    db.close();
+    // The pay button queues this synchronously; never wait for the Pixel before opening the wallet.
+    window.fbq('trackSingle', fateMetaPixelId, 'InitiateCheckout', { value: amount / 100, currency });
+  } catch {
+    // An unavailable or blocked Pixel must not interrupt payment.
   }
-}
-
-function trackFateViewReadingClick() {
-  if (!fateMetaPixelStarted || !isFateMetaLanding() || !fateTrackingAllowed() || fateReadingClickQueued) return Promise.resolve();
-  if (!fateMetaClickWork) {
-    // Release the caller after 300 ms. A pending lookup may still find a confirmed legacy click.
-    let timer;
-    const deadline = new Promise(resolve => { timer = setTimeout(resolve, 300); });
-    const recording = queueFirstFateReadingClick()
-      .catch(() => { queueFateReadingClick(); })
-      .finally(() => { clearTimeout(timer); fateMetaClickWork = undefined; });
-    fateMetaClickWork = Promise.race([recording, deadline]);
-  }
-  return fateMetaClickWork;
 }
 const fateState = () => document.visibilityState === 'hidden' ? 'hidden' : 'visible';
 const fateEventKey = item => `${item.visit.id}:${item.event.sequence}`;
@@ -544,6 +487,32 @@ function recordFateRuntime(action) {
     fateActivity?.runtimeErrors.add(action);
   } catch { /* Diagnostics must not interfere with startup or error handling. */ }
 }
+function recordFateButtonClick(id) {
+  try {
+    const page = Object.hasOwn(window.fateAstrologyButtons || {}, id) && window.fateAstrologyButtons[id];
+    if (!page || !fateTrackingAllowed() || fateHttpsUpgrading) return;
+    if (!fateActivity) {
+      const visit = fateVisitContext(), key = visit && fateOwnerKey();
+      if (!key) return;
+      window.fateH5.trackActivity(JSON.stringify({...visit, activity: {page, action:'view'}}), key, '/api/landing/visits');
+    }
+    recordFateActivity('action', fateState(), 'button_click', {page, button_id:id});
+    // Keep the click on navigation/payment departures without waiting for analytics.
+    void flushFateActivity(true);
+  } catch { /* Button actions must work even if analytics is unavailable. */ }
+}
+const fateClickedButtons = new WeakMap();
+document.addEventListener('click', event => {
+  if (!event.isTrusted) return;
+  const target = event.target?.closest?.('[data-astro-button]');
+  if (!target || target.hasAttribute('data-astro-manual') || target.closest(':disabled,[aria-disabled="true"]')) return;
+  // Capture before React disables/removes a pressed button; ignore cancelled/blocked clicks on bubbling.
+  fateClickedButtons.set(event, target.getAttribute('data-astro-button'));
+}, true);
+document.addEventListener('click', event => {
+  const id = fateClickedButtons.get(event);
+  if (id && !event.defaultPrevented) recordFateButtonClick(id);
+});
 function scheduleFateDwell() {
   clearTimeout(fateDwellTimer);
   if (fateActivity && fateState() === 'visible') fateDwellTimer = setTimeout(() => {
@@ -591,7 +560,8 @@ window.fateH5 = {
   warmReportExperience: warmFateReportExperience,
   reportExperienceStarting() { return fateReportAppStarting; },
   trackRuntime: recordFateRuntime,
-  trackViewReadingClick: trackFateViewReadingClick,
+  trackCheckoutClick: trackFateCheckoutClick,
+  trackButtonClick: recordFateButtonClick,
   visitContext() { return JSON.stringify(fateVisitContext() || {}); },
   trackFailure(path, code, method) {
     recordFateActivity('action', fateState(), 'request_failed', { failure_path: path, failure_code: code, failure_method: method });

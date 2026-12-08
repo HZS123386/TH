@@ -26,6 +26,7 @@
     "verify:roxy": "node scripts/python.mjs scripts/verify-roxy.py",
     "test:e2e": "playwright test",
     "test:tarot": "node scripts/test-tarot-build.mjs",
+    "test:tarot-buttons": "node --test scripts/test-tarot-buttons.mjs",
     "format": "prettier --write ."
   },
   "dependencies": {

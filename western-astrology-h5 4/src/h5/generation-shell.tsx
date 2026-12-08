@@ -33,7 +33,8 @@ declare global {
       today?:(zone:string)=>string;
       visitContext?:()=>string;
       warmReportExperience?:()=>Promise<unknown>;
-      trackViewReadingClick?:()=>Promise<void>;
+      trackCheckoutClick?:(amount:number,currency:string)=>void;
+      trackButtonClick?:(id:string)=>void;
     };
     fateBoot?:{fail?:(reason?:string)=>void;ready?:()=>void};
     fateWarmReactReport?:()=>Promise<unknown>;
@@ -81,7 +82,7 @@ function InformationPage({kind}:{kind:'privacy'|'support'}) {
   const title=kind==='privacy'?copy.privacyTitle:copy.supportTitle;
   const paragraphs=kind==='privacy'?copy.privacy:copy.support;
   useEffect(()=>{document.title=`FATE — ${title}`;window.fateBoot?.ready?.()},[title]);
-  return <main className="fate-information-page"><div className="fate-generation-status-brand">✦ FATE</div><h1>{title}</h1>{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}<a href="./">{copy.back}</a></main>;
+  return <main className="fate-information-page"><div className="fate-generation-status-brand">✦ FATE</div><h1>{title}</h1>{paragraphs.map(paragraph=><p key={paragraph}>{paragraph}</p>)}<a data-astro-button={kind+'_back'} href="./">{copy.back}</a></main>;
 }
 
 function reportIdFromLocation() {
@@ -328,9 +329,9 @@ function GenerationShell({host}:{host:HTMLElement}) {
     </section>
     {(terminal || failure) && <div className="fate-react-report-error" role="alert">
       {failure && <p>{failure}</p>}
-      {report?.can_retry_preview && <button className="me-2" type="button" onClick={retryPreview} disabled={retrying}>{copy?.generation?.retry}</button>}
-      {terminal ? <a href={'./?lang='+encodeURIComponent(language)} onClick={() => saveSubmission(null)}>{copy?.generation?.back}</a>
-        : <button type="button" onClick={() => location.reload()}>{copy?.generation?.retry}</button>}
+      {report?.can_retry_preview && <button data-astro-button="generation_retry" className="me-2" type="button" onClick={retryPreview} disabled={retrying}>{copy?.generation?.retry}</button>}
+      {terminal ? <a data-astro-button="generation_back" href={'./?lang='+encodeURIComponent(language)} onClick={() => saveSubmission(null)}>{copy?.generation?.back}</a>
+        : <button data-astro-button="generation_reload" type="button" onClick={() => location.reload()}>{copy?.generation?.retry}</button>}
     </div>}
   </div>;
 }

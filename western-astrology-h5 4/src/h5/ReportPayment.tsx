@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import type {ReactNode} from 'react';
+import type {ReactElement,ReactNode} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {lifeLabels} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
@@ -125,10 +125,11 @@ function clearPending() {
   try { sessionStorage.removeItem(pendingKey); } catch { /* Embedded browsers may disable Web Storage. */ }
 }
 
+export type PaymentButton = ReactElement<{'data-astro-button'?:string}>;
 type ReportPaymentProps = {
   report:LifeReport;
   onReport:(report:LifeReport)=>void;
-  children:(paymentEntry:ReactNode, unlockButton?:ReactNode)=>ReactNode;
+  children:(paymentEntry:ReactNode, unlockButton?:PaymentButton)=>ReactNode;
 };
 
 export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
@@ -241,6 +242,8 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   async function startCheckout(checkout:'pay'|'resume') {
     if(starting.current||creating.current)return;
     starting.current=true;
+    // Only a deliberate pay/resume click is a checkout conversion, never order preparation or polling.
+    try{if(!report.payment_simulation)window.fateH5?.trackCheckoutClick?.(report.price.amount,report.price.currency);}catch{}
     setPhase('opening');setError('');
     writePending(report.id);
     track(checkout==='resume'?'check_payment':'create_order');
@@ -313,7 +316,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     return children(<p className="report-payment-entry" role="status">{notice(new URL(checkoutOrigin).host)}</p>);
   }
   if(!enabled)return children(payForLine?<p className="report-payment-error" role="status">{copy.life_payment_unavailable}</p>:null);
-  const unlockButton = <button type="button" className="report-payment-button" aria-haspopup="dialog"
+  const unlockButton = <button data-astro-button="payment_open" type="button" className="report-payment-button" aria-haspopup="dialog"
     onClick={event=>{trigger.current=event.currentTarget;void openCheckout();}}>{copy.pay||labels.unlock}</button>;
   return children(<div className="report-payment-entry">
     <p>{payForLine?lineCopy.hint:copy.entryHint||labels.once}</p>
@@ -332,29 +335,29 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
           <fieldset className="report-wallets">
             <legend>{lineCopy.method}</legend>
             <label className="report-wallet">
-              <input type="radio" name="report-wallet" value={trueMoney} defaultChecked/>
+              <input data-astro-button="payment_truemoney" type="radio" name="report-wallet" value={trueMoney} defaultChecked/>
               <img src="assets/assets/images/payment-truemoney.webp" alt="" width="28" height="28"/>
               <span>TrueMoney</span>
             </label>
           </fieldset>
-          <button type="button" className="report-payment-button" onClick={()=>void startCheckout('pay')}>{lineCopy.pay}</button>
+          <button data-astro-button="payment_pay" type="button" className="report-payment-button" onClick={()=>void startCheckout('pay')}>{lineCopy.pay}</button>
         </div>}
         {isSunlands&&(phase==='resume'||(phase==='waiting'&&order?.resumeUrl))&&<div className="report-payment-methods">
-          <button type="button" className="report-payment-button" onClick={()=>void startCheckout('resume')}>{lineCopy.resume}</button>
+          <button data-astro-button="payment_resume" type="button" className="report-payment-button" onClick={()=>void startCheckout('resume')}>{lineCopy.resume}</button>
         </div>}
-        {phase==='methods'&&report.price.mode==='payso_test'&&<button type="button" className="report-payment-button" onClick={openHosted}>{copy.paysoOpen||copy.continuePayment}</button>}
+        {phase==='methods'&&report.price.mode==='payso_test'&&<button data-astro-button="payment_hosted" type="button" className="report-payment-button" onClick={openHosted}>{copy.paysoOpen||copy.continuePayment}</button>}
         {phase==='methods'&&report.payment_simulation===true&&report.price.mode==='direct'&&<div className="report-test-card">
-          <button type="button" onClick={()=>setCard({number:'4242 4242 4242 4242',expiry:'12/30',code:'123'})}>{copy.fillCard}</button>
+          <button data-astro-button="payment_test_fill" type="button" onClick={()=>setCard({number:'4242 4242 4242 4242',expiry:'12/30',code:'123'})}>{copy.fillCard}</button>
           <input aria-label={copy.cardNumber} inputMode="numeric" value={card.number} onChange={event=>setCard({...card,number:event.target.value})}/>
           <input aria-label={copy.expiry} inputMode="numeric" value={card.expiry} onChange={event=>setCard({...card,expiry:event.target.value})}/>
           <input aria-label={copy.securityCode} inputMode="numeric" value={card.code} onChange={event=>setCard({...card,code:event.target.value})}/>
-          <button type="button" className="report-payment-button" onClick={()=>void simulate()}>{copy.cardConfirm}</button>
+          <button data-astro-button="payment_test_confirm" type="button" className="report-payment-button" onClick={()=>void simulate()}>{copy.cardConfirm}</button>
         </div>}
         {error&&<p className="report-payment-error" role="alert">{error}</p>}
         <div className="report-payment-actions">
-          {!isSunlands&&order&&phase!=='paid'&&phase!=='preparing'&&phase!=='opening'&&<button type="button" onClick={()=>void checkPayment(true)}>{copy.checkPayment}</button>}
-          {phase==='idle'&&canRetry&&<button type="button" onClick={()=>isSunlands?void openCheckout():void prepare(returning.current)}>{copy.retry}</button>}
-          <button type="button" disabled={phase==='preparing'||phase==='opening'} onClick={()=>setOpen(false)}>{copy.close}</button>
+          {!isSunlands&&order&&phase!=='paid'&&phase!=='preparing'&&phase!=='opening'&&<button data-astro-button="payment_check" type="button" onClick={()=>void checkPayment(true)}>{copy.checkPayment}</button>}
+          {phase==='idle'&&canRetry&&<button data-astro-button="payment_retry" type="button" onClick={()=>isSunlands?void openCheckout():void prepare(returning.current)}>{copy.retry}</button>}
+          <button data-astro-button="payment_close" type="button" disabled={phase==='preparing'||phase==='opening'} onClick={()=>setOpen(false)}>{copy.close}</button>
         </div>
       </section>
     </div>}

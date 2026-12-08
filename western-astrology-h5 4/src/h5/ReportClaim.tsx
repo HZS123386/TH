@@ -1,11 +1,11 @@
-import {useEffect, useRef, useState} from 'react';
+import {cloneElement, useEffect, useRef, useState} from 'react';
 import type {ReactNode} from 'react';
 import type {LifeReport} from '../lib/lifeReport';
 import {reportPageCopy} from '../lib/reportContent';
 import marriageCopy from '../../../TH/backend/content/marriage-report.json';
 import relationshipGuide from '../../../TH/backend/content/natal-relationship-guide.json';
 import reportButtons from '../../../TH/backend/content/report-buttons.json';
-import {ReportPayment} from './ReportPayment';
+import {ReportPayment, type PaymentButton} from './ReportPayment';
 
 function trackContact(reportId:string, action:'click_line'|'line_qr_shown'|'open_line_contact'|'copy_claim_code', buttonId?:string) {
   const bridge = window.fateH5;
@@ -28,7 +28,7 @@ function LineLink({reportId, buttonId, label, className}:{reportId:string; butto
     onClick={() => trackContact(reportId,'click_line',buttonId)}>{label}</a>;
 }
 
-function RelationshipGuide({report,canClaim,unlockButton}:{report:LifeReport;canClaim:boolean;unlockButton?:ReactNode}) {
+function RelationshipGuide({report,canClaim,unlockButton}:{report:LifeReport;canClaim:boolean;unlockButton?:PaymentButton}) {
   const copy = relationshipGuide[report.input.profile.language];
   // Fixed preview copy is independent of the saved full-report chapter catalog.
   const fixedChapters = 'previewHooks' in copy ? copy.previewHooks : null;
@@ -45,7 +45,7 @@ function RelationshipGuide({report,canClaim,unlockButton}:{report:LifeReport;can
       <article key={chapter.title} className="relationship-guide-chapter">
         <h3 className="flex items-center justify-center gap-2">{chapter.title}</h3>
         <ul className="list-disc text-start">{chapter.questions.map(question => <li key={question}>{question}</li>)}</ul>
-        {unlockButton ?? (canClaim && <LineLink reportId={report.id} buttonId={reportButtons.hooks[index].id} label={copy.cta}
+        {unlockButton ? cloneElement(unlockButton, {'data-astro-button':'payment_hook_'+(index+1)}) : (canClaim && <LineLink reportId={report.id} buttonId={reportButtons.hooks[index].id} label={copy.cta}
           className="relationship-guide-link inline-flex items-center justify-center"/>)}
       </article>
     )}
@@ -114,7 +114,7 @@ export function ReportClaim({report,onReport}:{report:LifeReport;onReport:(repor
   const relationship = !!report.personal?.relationship && !report.input.relationship;
   const canClaim = report.line_delivery !== 'payment_required';
   const showPayment = !report.line_delivery || !canClaim;
-  const renderContent = (paymentEntry?:ReactNode, unlockButton?:ReactNode) => <>
+  const renderContent = (paymentEntry?:ReactNode, unlockButton?:PaymentButton) => <>
     <section className="report-card report-contact-card">
       {paymentEntry}
       {canClaim && <LineContact marriage={marriage} report={report}/>}

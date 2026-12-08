@@ -11,7 +11,7 @@ type ReadingProps = {report:LifeReport};
 function Evidence({item, report}:{item:LifeSummary; report:LifeReport}) {
   if (!item.evidence?.length) return null;
   return <details className="report-evidence">
-    <summary>{lifeLabels(report).evidence}</summary>
+    <summary data-astro-button="report_evidence">{lifeLabels(report).evidence}</summary>
     {item.evidence.map((fact, i) => <p key={i}><strong>{fact.title}</strong><br/>{fact.detail}</p>)}
   </details>;
 }
@@ -115,10 +115,10 @@ function CompleteReading({report}:ReadingProps) {
   const sections = reportContent(report).filter(section => section.paid && section.ready);
   const contents = personal ? report.catalog : sections;
   return <>
-    <details className="report-saved-free"><summary>{copy.report.freeTitle}</summary><FreeReading report={report}/></details>
+    <details className="report-saved-free"><summary data-astro-button="report_free_toggle">{copy.report.freeTitle}</summary><FreeReading report={report}/></details>
     <nav className="report-inset" aria-label={copy.report.contents}>
       <h2>{copy.report.contents}</h2>
-      <div className="report-links flex flex-wrap gap-2">{contents.map(section => <a key={section.key} href={'#report-' + section.key}>{section.title}</a>)}</div>
+      <div className="report-links flex flex-wrap gap-2">{contents.map(section => <a data-astro-button={'report_toc_'+section.key} key={section.key} href={'#report-' + section.key}>{section.title}</a>)}</div>
     </nav>
     {personal ? <PersonalChapters report={report}/> : sections.map(section => <section key={section.key} className="report-section" id={'report-' + section.key}>
       <h2>{section.title}</h2>

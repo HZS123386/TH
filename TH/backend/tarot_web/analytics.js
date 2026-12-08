@@ -16,6 +16,7 @@
   }
 
   const pending = new Map();
+  const inFlight = new Set();
   const visitTotalListeners = new Set();
   let visitTotal = window.TarotCore.initialVisitTotal;
   let page, overlay, current, startedAt, checkpointTimer, sendTimer;
@@ -150,11 +151,24 @@
     if ((!leaving && sending) || !pending.size) return;
     clearTimeout(sendTimer);
     sendTimer = null;
-    const queued = [...pending.values()];
+    const queued = [...pending.values()].filter(entry => !inFlight.has(entry));
+    if (!queued.length) return;
     const visit = queued.find(entry => entry.event === 'visit');
-    const observations = visit ? [visit] : queued.slice(0, 40);
+    // Flush clicks together with a pending visit before wallet/LINE navigation.
+    // Each request stays within the API's 40-event limit and the queue is bounded.
+    const batches = leaving
+      ? Array.from({ length: Math.ceil(queued.length / 40) }, (_, index) => queued.slice(index * 40, index * 40 + 40))
+      : [visit ? [visit] : queued.slice(0, 40)];
     if (!leaving) sending = true;
-    let retry = false;
+    const results = await Promise.all(batches.map(sendBatch));
+    const retry = results.some(Boolean);
+    if (!leaving) sending = false;
+    if (!suspended && document.visibilityState === 'visible') schedule(retry ? retryDelay : 400);
+    retryDelay = retry ? Math.min(30000, retryDelay * 2) : 1500;
+  }
+
+  async function sendBatch(observations) {
+    for (const entry of observations) inFlight.add(entry);
     try {
       const response = await fetch('/api/tarot/activity', {
         method: 'POST',
@@ -162,23 +176,22 @@
         body: JSON.stringify({ observations }),
         keepalive: true,
       });
-      retry = response.status >= 500 || response.status === 429;
+      const retry = response.status >= 500 || response.status === 429;
       if (!retry) {
         for (const item of observations) {
           if (pending.get(item.id) === item) pending.delete(item.id);
         }
         const total = Number(response.headers.get('X-Tarot-Visit-Total'));
-        if (visit && response.ok && Number.isSafeInteger(total) && total > visitTotal) {
+        if (observations.some(entry => entry.event === 'visit') && response.ok && Number.isSafeInteger(total) && total > visitTotal) {
           visitTotal = total;
           for (const listener of visitTotalListeners) listener(total);
         }
       }
+      return retry;
     } catch {
-      retry = true;
+      return true;
     } finally {
-      if (!leaving) sending = false;
-      if (!suspended && document.visibilityState === 'visible') schedule(retry ? retryDelay : 400);
-      retryDelay = retry ? Math.min(30000, retryDelay * 2) : 1500;
+      for (const entry of observations) inFlight.delete(entry);
     }
   }
 
@@ -217,6 +230,16 @@
     // An in-flight checkpoint may overlap with this last update, so the server keeps the larger total.
     send(true);
   }
+
+  // Observe real activation before React or the fallback handler replaces the UI.
+  // Only fixed IDs are sent; labels, form values, report keys and URLs stay out.
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || suspended || document.visibilityState !== 'visible') return;
+    const button = event.target instanceof Element ? event.target.closest('[data-tarot-button]') : null;
+    if (!button || button.matches(':disabled') || button.closest('[inert], [aria-disabled="true"]')) return;
+    const buttonId = button.getAttribute('data-tarot-button');
+    if (/^[a-z0-9_-]{1,64}$/.test(buttonId ?? '')) queue({ id: id(), event: `button:${buttonId}` });
+  }, { capture: true });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
