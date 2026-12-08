@@ -183,8 +183,14 @@ def test_fortune_topics_unlock_with_distinct_evidence_and_content_progress(clien
     assert len(calls) == 2 and not app.state.life_reports.tasks
     unlocked = http.post(f"/api/life-reports/{report['id']}/unlock", json={}, headers=HEADERS).json()
     assert unlocked["progress"] == {"completed": 0, "total": 8}
-    with app.state.life_reports.store.connect() as db:
-        lease = db.execute("SELECT lease FROM life_reports WHERE id=%s", (report["id"],)).fetchone()["lease"]
+    deadline = time.monotonic() + 5
+    while True:
+        with app.state.life_reports.store.connect() as db:
+            lease = db.execute("SELECT lease FROM life_reports WHERE id=%s", (report["id"],)).fetchone()["lease"]
+        if lease:
+            break
+        assert time.monotonic() < deadline, "the queued report did not enter generation"
+        time.sleep(0.05)
     app.state.life_reports.record_progress(report["id"], lease, {"annual": 25, "overall": 50})
     partial = http.get(f"/api/life-reports/{report['id']}", headers=HEADERS).json()
     assert partial["generation_progress"]["percent"] == 9
@@ -1243,7 +1249,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261204_report_button_clicks"}
+            {"version_num": "20261208_merge_h5_tarot"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

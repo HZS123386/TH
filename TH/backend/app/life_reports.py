@@ -628,8 +628,13 @@ class LifeReports:
         while not self.queue_closing:
             self.queue_wakeup.clear()
             for dispatch in (self.dispatch_full_reports, self.dispatch_previews):
+                if self.queue_closing:
+                    return
                 try:
-                    dispatch()
+                    await dispatch()
+                except psycopg.OperationalError:
+                    logger.warning("Report queue database unavailable: %s", dispatch.__name__)
+                    break
                 except Exception:
                     logger.exception("Report queue dispatch failed: %s", dispatch.__name__)
             try:
@@ -637,38 +642,56 @@ class LifeReports:
             except TimeoutError:
                 pass
 
-    def dispatch_previews(self):
+    async def dispatch_previews(self):
+        active = list(self.preview_tasks)
+        available = max(0, self.settings.life_generation_concurrency - len(active))
+        claims = await asyncio.to_thread(self.claim_previews, active, available)
+        if self.queue_closing and claims:
+            await asyncio.to_thread(self.release_unstarted_claims, [(row["id"], lease) for row, _, lease in claims], is_preview=True)
+            return
+        for row, body, lease in claims:
+            task = asyncio.create_task(self.generate_preview(row, body, row["owner"], row["preview_network"], lease))
+            self.preview_tasks[row["id"]] = task
+            task.add_done_callback(lambda done, report_id=row["id"]: self.job_finished(self.preview_tasks, report_id, done))
+
+    def claim_previews(self, active, available):
         now = time.time()
+        claims = []
         with self.store.connect() as db:
             # Expired leases recover after a crash; old failed reports remain available for manual retry.
             db.execute("UPDATE life_reports SET preview_state='queued',lease='',lease_until=0,generation_progress='{}' "
                        "WHERE preview_state='generating' AND lease_until<%s "
                        "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
-                       "AND preview_network<>'' AND id<>ALL(%s)", (now, LOCAL_NATAL_SOURCES, list(self.preview_tasks)))
+                       "AND preview_network<>'' AND id<>ALL(%s)", (now, LOCAL_NATAL_SOURCES, active))
             rows = db.execute("SELECT * FROM life_reports WHERE preview_state='queued' "
                               "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s)) "
-                              "AND lease_until<%s AND id<>ALL(%s) ORDER BY created,id LIMIT %s",
-                              (LOCAL_NATAL_SOURCES, now, list(self.preview_tasks),
-                               max(0, self.settings.life_generation_concurrency - len(self.preview_tasks)))).fetchall()
-        for row in rows:
-            body = LifeInput.model_validate_json(row["input"])
-            lease = secrets.token_hex(16)
-            with self.store.connect() as db:
-                claimed = db.execute("UPDATE life_reports SET preview_state='generating',lease=%s,lease_until=%s "
-                                     "WHERE id=%s AND preview_state='queued' AND lease_until<%s "
-                                     "AND (preview IS NULL OR preview::jsonb->>'source'=ANY(%s))",
-                                     (lease, now + self.lease_seconds, row["id"], now, LOCAL_NATAL_SOURCES))
-            if claimed.rowcount:
-                task = asyncio.create_task(self.generate_preview(row, body, row["owner"], row["preview_network"], lease))
-                self.preview_tasks[row["id"]] = task
-                task.add_done_callback(lambda done, report_id=row["id"]: self.job_finished(self.preview_tasks, report_id, done))
+                              "AND lease_until<%s AND id<>ALL(%s) ORDER BY created,id LIMIT %s FOR UPDATE SKIP LOCKED",
+                              (LOCAL_NATAL_SOURCES, now, active, available)).fetchall()
+            for row in rows:
+                body = LifeInput.model_validate_json(row["input"])
+                lease = secrets.token_hex(16)
+                db.execute("UPDATE life_reports SET preview_state='generating',lease=%s,lease_until=%s WHERE id=%s",
+                           (lease, time.time() + self.lease_seconds, row["id"]))
+                claims.append((row, body, lease))
+        return claims
 
-    def dispatch_full_reports(self):
-        now = time.time()
+    async def dispatch_full_reports(self):
         active = list(self.tasks)
         available = self.full_concurrency - len(active)
         if available <= 0:
             return
+        claims = await asyncio.to_thread(self.claim_full_reports, active, available)
+        if self.queue_closing and claims:
+            await asyncio.to_thread(self.release_unstarted_claims, [(row["id"], lease) for row, lease in claims], is_preview=False)
+            return
+        for row, lease in claims:
+            report_id = row["id"]
+            task = asyncio.create_task(self.complete(report_id, row["owner"], row["network"], lease))
+            self.tasks[report_id] = task
+            task.add_done_callback(lambda done, report_id=report_id: self.job_finished(self.tasks, report_id, done))
+
+    def claim_full_reports(self, active, available):
+        now = time.time()
         claimed = []
         with self.store.connect() as db:
             # A pending report has already consumed its generation admission.
@@ -701,11 +724,14 @@ class LifeReports:
                 db.execute("UPDATE life_reports SET full_state='generating',lease=%s,lease_until=%s,generation_progress=%s WHERE id=%s",
                            (lease, time.time() + self.lease_seconds, encoded(marks), row["id"]))
                 claimed.append((row, lease))
-        for row, lease in claimed:
-            report_id = row["id"]
-            task = asyncio.create_task(self.complete(report_id, row["owner"], row["network"], lease))
-            self.tasks[report_id] = task
-            task.add_done_callback(lambda done, report_id=report_id: self.job_finished(self.tasks, report_id, done))
+        return claimed
+
+    def release_unstarted_claims(self, claims, *, is_preview):
+        # A shutdown can overlap a claim, but a report whose worker never started needs no retry delay.
+        field, state = ("preview_state", "queued") if is_preview else ("full_state", "pending")
+        with self.store.connect() as db, db.cursor() as cursor:
+            cursor.executemany(f"UPDATE life_reports SET {field}=%s,lease='',lease_until=0 WHERE id=%s AND lease=%s",
+                               [(state, report_id, lease) for report_id, lease in claims])
 
     async def generate_preview(self, row, body, owner, network, lease):
         heartbeat = asyncio.create_task(self.keep_lease(row["id"], lease))
@@ -1825,7 +1851,7 @@ class LifeReports:
     async def close(self):
         self.queue_closing = True
         if self.dispatcher:
-            self.dispatcher.cancel()
+            self.queue_wakeup.set()
             await asyncio.gather(self.dispatcher, return_exceptions=True)
         tasks = [*self.tasks.values(), *self.preview_tasks.values(), *self.writer.inflight.values(), *self.parts_writer.inflight.values()]
         for task in tasks:
@@ -1862,23 +1888,23 @@ def life_report_router(service):
             raise HTTPException(503, str(error)) from None
 
     @router.get("")
-    async def listing(request: Request, key: key_header):
+    def listing(request: Request, key: key_header):
         return {"items": service.list(scopes(key, request)[0])}
 
     @router.get("/submissions/{submission_id}")
-    async def get_submission(submission_id: UUID, request: Request, key: key_header, response: Response):
+    def get_submission(submission_id: UUID, request: Request, key: key_header, response: Response):
         response.headers["Cache-Control"] = "no-store"
         return service.get_submission(scopes(key, request)[0], submission_id)
 
     @router.get("/{report_id}")
     async def get(report_id: str, request: Request, key: key_header, wait_preview: bool = False):
         owner = scopes(key, request)[0]
-        result = service.get(report_id, owner)
+        result = await asyncio.to_thread(service.get, report_id, owner)
         task = service.preview_tasks.get(report_id)
         if wait_preview and result["preview_state"] == "generating" and task and not task.done():
             # Return as soon as the saved preview is ready; a disconnected reader must not cancel its generation.
             await asyncio.wait({task}, timeout=3)
-            result = service.get(report_id, owner)
+            result = await asyncio.to_thread(service.get, report_id, owner)
         return result
 
     @router.post("/{report_id}/retry-preview")

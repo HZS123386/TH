@@ -570,9 +570,13 @@ def test_tarot_registration_persists_cards_and_support_delivery(postgres_url):
         assert http.post(receipt_path, json=body).json() == registration.json()
         assert http.post(receipt_path, json={**body, "language": "th"}).status_code == 409
         assert http.post(lookup, json={"code": code}).status_code == 401
+        recheck = {"code": "000000000001", "check_payment": True}
+        assert http.post(lookup, json=recheck).status_code == 401
 
         csrf = login(http, "support-test")
         assert http.post(lookup, json={"code": code}).status_code == 403
+        assert http.post(lookup, json=recheck).status_code == 403
+        assert http.post(lookup, headers=csrf, json=recheck).status_code == 404
         found = http.post(lookup, headers=csrf, json={"code": code})
         assert found.status_code == 200 and found.headers["Cache-Control"] == "no-store"
         assert found.json()["question"] == body["question"]
@@ -1116,7 +1120,7 @@ def test_check_uses_existing_order_and_original_confirmation_without_order_creat
     http, app = admin
     headers = login(http)
     seen = []
-    async def confirm(order, notification=None):
+    async def confirm(order, notification=None, *, line_delivery=False):
         seen.append(order["reference"])
         return False
     monkeypatch.setattr(app.state.life_reports.card_payments, "confirm_sunlands", confirm)

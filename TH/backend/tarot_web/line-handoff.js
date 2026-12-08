@@ -45,7 +45,8 @@
 
   function paymentPayload(report){
     const {question,language}=report.checkoutReceipt;
-    return {...paymentReportKey(report),...reportCards(report),question,language};
+    return {...paymentReportKey(report),...reportCards(report),question,language,
+      ...(report.drawReference ? {draw_reference:report.drawReference} : {})};
   }
 
   async function requestPayment(path='',body,timeout=25000){

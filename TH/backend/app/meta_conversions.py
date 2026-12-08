@@ -6,6 +6,12 @@ from ipaddress import ip_address
 
 import httpx
 
+TAROT_PURCHASE_PIXEL_ID = "1021036334378854"
+
+
+def meta_opted_out(request):
+    return request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1"
+
 
 def meta_user_data(request):
     data = {"client_user_agent": request.headers.get("user-agent", "")[:1024]}

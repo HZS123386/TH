@@ -614,11 +614,8 @@ class H5Admin:
                 """
                 SELECT t.claim_code, t.report_id, t.question, t.topic, t.spread_id, t.language, t.cards,
                        t.created_at, t.accepted_at, t.sent_at, t.paid_reading, p.reference AS order_reference,
-                       p.sunlands_order_number, p.amount AS order_amount,
-                       CASE WHEN p.provider_order IS NOT NULL THEN 'paid'
-                            WHEN p.sunlands_order::jsonb->>'state'='CREATED' AND
-                                 COALESCE(p.sunlands_order::jsonb->>'paymentStatus', '')<>'CHECK_FAILED' THEN 'pending'
-                            ELSE 'review' END AS order_state
+                       p.sunlands_order_number, p.sunlands_pay_number, p.sunlands_order,
+                       p.provider_order, p.amount AS order_amount
                 FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
                 WHERE (t.claim_code=%s AND (NOT t.checkout_requested OR p.provider_order IS NOT NULL)) OR p.reference=%s
                 """,
@@ -628,16 +625,50 @@ class H5Admin:
         if row:
             reference = row.pop("order_reference")
             group_order = row.pop("sunlands_order_number")
+            pay_number = row.pop("sunlands_pay_number")
+            order_record = row.pop("sunlands_order")
+            provider_order = row.pop("provider_order")
             amount = row.pop("order_amount")
-            state = row.pop("order_state")
             if reference:
+                state = "paid" if provider_order else self.reports.card_payments.tarot_order_state({
+                    "sunlands_order": order_record, "sunlands_order_number": group_order, "sunlands_pay_number": pay_number,
+                })
+                if state in {"creating", "prepared"}:
+                    state = "pending"
                 if state == "paid" and row["paid_reading"] is None:
                     state = "paid_waiting_report"
                 payment = {"reference": reference, "sunlands_order_number": group_order, "amount": amount, "state": state}
+                if state == "review":
+                    details = json.loads(order_record)
+                    checks = details.get("paymentChecks", [])
+                    last_check = checks[-1] if checks else {}
+                    payment["review"] = self.receipt({
+                        "createdAt": details.get("createdAt"), "failureStage": details.get("failureStage"),
+                        "errorType": details.get("errorType"), "gatewayRequestId": details.get("gatewayRequestId"),
+                        "checkedAt": last_check.get("checkedAt"), "errorCode": last_check.get("errorCode"),
+                    })
                 if state != "paid":
                     return {"payment": payment}
                 row["payment"] = payment
         return row
+
+    async def recheck_tarot_receipt(self, reference, actor):
+        if not re.fullmatch(r"[0-9]{12}", reference):
+            raise HTTPException(422, "invalid_order_reference")
+        with self.store.connect() as db:
+            order = db.execute("SELECT * FROM life_card_payments WHERE reference=%s AND tarot_receipt_hash IS NOT NULL",
+                               (reference,)).fetchone()
+            self.audit_tarot_receipt(db, actor, reference, "tarot_payment_check", "客服请求核查塔罗订单", found=order is not None)
+        if not order:
+            return None
+        try:
+            await self.reports.card_payments.recheck_tarot_order(order, source="admin")
+        except HTTPException as error:
+            result = self.lookup_tarot_receipt(reference, actor)
+            if result:
+                result["check_error"] = error.detail
+            return result
+        return self.lookup_tarot_receipt(reference, actor)
 
     def update_tarot_receipt(self, body, actor):
         with self.store.connect() as db:
@@ -1087,8 +1118,9 @@ def admin_router(service):
         return result
 
     @router.post("/line-contacts/tarot-lookup")
-    def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(service.write_session)):
-        result = service.lookup_tarot_receipt(body.code, current["username"])
+    async def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(service.write_session)):
+        result = (await service.recheck_tarot_receipt(body.code, current["username"]) if body.check_payment
+                  else service.lookup_tarot_receipt(body.code, current["username"]))
         if result is None:
             raise HTTPException(404, "admin_tarot_receipt_not_found")
         return result

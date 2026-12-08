@@ -1,5 +1,7 @@
-"""Collect Tarot H5 activity and deliver flip events to Meta."""
+"""Collect Tarot H5 activity and deliver conversion events to Meta."""
 
+import json
+import logging
 import time
 from typing import Literal, get_args
 from uuid import UUID
@@ -8,7 +10,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field
 
 from .landing_features import device_from_headers
-from .meta_conversions import meta_user_data, send_meta_event
+from .meta_conversions import meta_opted_out, meta_user_data, send_meta_event
 from .schemas import Input
 from .storage import Storage
 
@@ -27,6 +29,7 @@ TarotAction = Literal[
     "free_report_generated", "line_message_copied", "line_open_clicked", "report_export",
     "app_handoff", "companion_message", "plan_checked", "suggestion_refresh",
     "consultation_example_selected", "consultation_cta",
+    "question_submit", "reveal",
 ]
 TAROT_PAGES = get_args(TarotPage)
 TAROT_ACTIONS = get_args(TarotAction)
@@ -43,8 +46,21 @@ class ActionObservation(Input):
     event: TarotAction | Literal["visit"]
 
 
+class RenderObservation(Input):
+    id: UUID
+    event: Literal["preview_visible", "full_visible"]
+    report_id: str = Field(pattern=r"^MIRA-[A-Z0-9-]{1,43}$")
+    duration_ms: int = Field(strict=True, ge=0, le=600_000)
+
+
+def log_tarot_timing(event, **measurements):
+    logging.getLogger("uvicorn.error.tarot_timing").info(
+        "tarot_timing %s", json.dumps({"event": event, **measurements}, separators=(",", ":")),
+    )
+
+
 class TarotActivity(Input):
-    observations: list[PageObservation | ActionObservation] = Field(min_length=1, max_length=40)
+    observations: list[PageObservation | ActionObservation | RenderObservation] = Field(min_length=1, max_length=40)
 
 
 class TarotMetaReveal(Input):
@@ -80,12 +96,17 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
         visitor_hash = store.hash(visitor)
         device_type = device_from_headers(request.headers, distinguish_tablets=True) or "unknown"
         entries = sorted(body.observations, key=lambda entry: entry.id)
+        for entry in entries:
+            if isinstance(entry, RenderObservation):
+                log_tarot_timing(entry.event, report_id=entry.report_id, duration_ms=entry.duration_ms, observation_id=entry.id.hex)
         visit_ids = [entry.id for entry in entries if entry.event == "visit"]
         rows = [
             (entry.id, visitor_hash, entry.event,
              entry.visible_ms if isinstance(entry, PageObservation) else None)
-            for entry in entries if entry.event != "visit"
+            for entry in entries if entry.event != "visit" and not isinstance(entry, RenderObservation)
         ]
+        if not rows and not visit_ids:
+            return
         with store.connect() as db, db.cursor() as cursor:
             # Keep one row per observation even when the browser retries or sends older checkpoints late.
             cursor.executemany("""
@@ -113,7 +134,7 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
     @router.post(META_REVEAL_PATH, status_code=204, response_class=Response)
     def record_meta_reveal(body: TarotMetaReveal, request: Request):
         origin = tarot_origin(request, require_https=require_https)
-        if request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1":
+        if meta_opted_out(request):
             raise HTTPException(403, "tarot_meta_opted_out")
         if body.pixel_id != pixel_id or not meta_access_token:
             raise HTTPException(503, "tarot_meta_unavailable")

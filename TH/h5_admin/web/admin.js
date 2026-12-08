@@ -559,6 +559,7 @@ function bindTarotLookup() {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
+    const checkPayment = event.submitter?.value === 'check-payment';
     const code = input.value.trim().toUpperCase();
     if (!/^(?:T(?:[1-9][0-9]{4}|-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))|[0-9]{12})$/.test(code)) {
       output.textContent = '请输入有效的塔罗订单号或领取码。';
@@ -567,22 +568,36 @@ function bindTarotLookup() {
     const session = state.session;
     const viewing = () => output.isConnected && state.session === session && input.value.trim().toUpperCase() === code;
     submit.disabled = true;
-    output.textContent = '正在查询…';
+    output.textContent = checkPayment ? '正在向支付网关核查…' : '正在查询…';
     try {
       const receipt = await api('/line-contacts/tarot-lookup', {
-        method: 'POST', body: { code },
+        method: 'POST', body: { code, check_payment: checkPayment },
       });
       if (!viewing()) return;
       const rows = [];
       if (receipt.payment) {
         const payment = receipt.payment;
         const label = {paid: '已核验到账，网页已解锁', paid_waiting_report: '已核验到账，完整报告待生成',
-          pending: '待确认到账', review: '待核对'};
+          pending: '待确认到账', review: '待核对', retryable: '可由用户重试建单'};
         rows.push(['本地订单号', payment.reference], ['集团订单号', payment.sunlands_order_number || '待取得'],
           ['金额', money(payment.amount)], ['付款状态', label[payment.state]]);
+        if (payment.review) {
+          const review = payment.review;
+          if (review.createdAt) rows.push(['建单时间', fullDate(review.createdAt)]);
+          const stages = {transport: '连接网关', http: '网关响应', parse: '解析回执', business: '网关处理',
+            validation: '校验回执', association: '关联订单'};
+          if (stages[review.failureStage]) rows.push(['异常阶段', stages[review.failureStage]]);
+          if (review.gatewayRequestId) rows.push(['网关请求号', review.gatewayRequestId]);
+          if (review.checkedAt) rows.push(['最近查单时间', fullDate(review.checkedAt)]);
+          if (review.errorCode) rows.push(['核查结果', errors[review.errorCode] || '网关结果待核实']);
+        }
         if (payment.state !== 'paid') {
+          const canCheck = (payment.state === 'pending' || payment.state === 'review') && payment.sunlands_order_number;
           output.innerHTML = `<dl class="detail-fields">${rows.map(([title, value]) =>
-            `<div><dt class="field-label">${title}</dt><dd class="field-value">${esc(value)}</dd></div>`).join('')}</dl>`;
+            `<div><dt class="field-label">${title}</dt><dd class="field-value">${esc(value)}</dd></div>`).join('')}</dl>
+            ${canCheck ? '<button type="submit" class="button" form="tarot-receipt-lookup" value="check-payment">向网关重新核查</button>' : ''}
+            ${payment.state === 'review' && !payment.sunlands_order_number ? '<p class="stat-hint">请按建单时间联系集团核查原单。</p>' : ''}
+            ${receipt.check_error ? `<p class="stat-hint">${esc(errors[receipt.check_error] || '暂未取得可核验的付款结果。')}</p>` : ''}`;
           return;
         }
       }

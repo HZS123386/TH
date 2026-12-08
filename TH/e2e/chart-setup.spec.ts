@@ -133,25 +133,64 @@ test('explicit unknown time is saved without inventing a personal ascendant or h
 test('chart setup saves to the signed-in account and restores on refresh', async ({
   page,
   request,
+  isMobile,
 }, info) => {
+  const username = `chart_${info.project.name}_${Date.now()}`;
+  const password = 'Sabai_test_2026';
   const registered = await request.post('/api/auth/register', {
-    data: { username: `chart_${info.project.name}_${Date.now()}`, password: 'Sabai_test_2026' },
+    data: { username, password },
   });
   expect(registered.ok()).toBe(true);
   const { token } = await registered.json();
   const headers = { Authorization: `Bearer ${token}` };
-  expect((await request.put('/api/profile', { headers, data: profile })).ok()).toBe(true);
-  await page.addInitScript((token) => localStorage.setItem('sabai.session', token), token);
-  await page.goto('/chart');
-  const setup = page.getByRole('dialog', { name: zh.c_chartSetupTitle, exact: true });
-  await expect(setup.getByLabel(zh.name, { exact: true })).toHaveValue('Nok');
-  await setup.getByText(zh.c_male, { exact: true }).click();
-  await setup.getByRole('button', { name: zh.c_viewMyChart, exact: true }).click();
-  await expect(setup).toHaveCount(0);
-  expect((await (await request.get('/api/profile', { headers })).json()).profile.gender).toBe(
-    'male',
+  expect((await request.put('/api/profile', {
+    headers,
+    data: { ...profile, birthplace: 'Bangkok, TH', country_code: 'TH', location_id: 'geonames:1609350' },
+  })).ok()).toBe(true);
+  // The sandbox has no chart provider. Enable only the profile-sync capability in this browser.
+  await page.route('**/api/config', async (route) => {
+    const response = await route.fetch();
+    const config = await response.json();
+    const modules = config.modules.map((module: { id: string; status: string }) =>
+      module.id === 'western_astrology' ? { ...module, status: 'ready' } : module,
+    );
+    await route.fulfill({ response, json: { ...config, modules } });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem('flutter.fate.locale', JSON.stringify('zh'));
+    localStorage.setItem('flutter.fate.app-guide-seen', JSON.stringify(true));
+  });
+  const activateSemantics = () => {
+    const placeholder = page.getByRole('button', { name: 'Enable accessibility' });
+    return isMobile ? placeholder.tap({ force: true }) : placeholder.evaluate((node) => (node as HTMLElement).click());
+  };
+  await page.goto('/#/login');
+  await activateSemantics();
+  for (const [label, value] of [['账号', username], ['密码', password]]) {
+    await page.getByRole('textbox', { name: label, exact: true }).click();
+    await page.keyboard.insertText(value);
+  }
+  const login = page.waitForResponse((response) => response.url().endsWith('/api/auth/login'));
+  await page.getByRole('button', { name: '登录', exact: true }).last().click();
+  expect((await login).ok()).toBe(true);
+  const editBirth = page.getByRole('button', { name: '修改出生资料', exact: true });
+  await editBirth.click();
+  await expect(page.getByRole('button', { name: '09:15', exact: true })).toBeVisible();
+  const unknownTime = page.getByRole('checkbox', { name: '不记得准确时间', exact: true });
+  await unknownTime.click();
+  const updated = page.waitForResponse((response) =>
+    response.url().endsWith('/api/profile') && response.request().method() === 'PUT',
   );
+  await page.getByRole('button', { name: '保存并查看星盘', exact: true }).click();
+  expect((await updated).ok()).toBe(true);
+  expect((await (await request.get('/api/profile', { headers })).json()).profile).toMatchObject({
+    birth_time: null,
+    birth_date: profile.birth_date,
+    location_id: 'geonames:1609350',
+  });
+  await expect(editBirth).toBeVisible();
   await page.reload();
-  await expect(page.getByTestId('natal-birth-card')).toBeVisible();
-  await expect(setup).toHaveCount(0);
+  await activateSemantics();
+  await editBirth.click();
+  await expect(unknownTime).toBeChecked();
 });

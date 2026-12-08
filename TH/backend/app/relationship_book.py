@@ -1,5 +1,6 @@
 """The seven-topic full edition. All positions and citations originate in the calculated chart."""
 import json
+import os
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
@@ -157,7 +158,13 @@ def material(chart, profile):
             sensitivity = ""
         # The asteroid file covers 1800–2399. Moshier supplies the planetary correction.
         if 1800 <= born.year < 2400:
-            swe.set_ephe_path(str(CONTENT / "ephe"))
+            ephe_dir = CONTENT / "ephe"
+            if os.name == "nt" and not str(ephe_dir).isascii() and ephe_dir.drive.casefold() == Path.cwd().drive.casefold():
+                relative = os.path.relpath(ephe_dir)
+                # Swiss Ephemeris on Windows opens files through native narrow paths.
+                if relative.isascii():
+                    ephe_dir = relative
+            swe.set_ephe_path(str(ephe_dir))
             lon = swe.calc_ut(birth_jd, swe.JUNO, swe.FLG_MOSEPH)[0][0]
             points.append({"id": "juno", "name": copy["juno"], "longitude": lon, "position": position(lon, signs),
                            "house": house_label(home(lon, houses), lang)})

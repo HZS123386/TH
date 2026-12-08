@@ -29,7 +29,7 @@
     ['triangle', ['圣三角', 'สามเหลี่ยม'], ['看事情是怎么开始的、现在是什么情况、接下来可能会怎样。', 'ดูว่าเรื่องนี้เริ่มจากอะไร ตอนนี้เป็นยังไง และต่อไปอาจเกิดอะไรขึ้น'],
       [['问题原因', 'สาเหตุของปัญหา'], ['问题状况', 'สภาพปัญหา'], ['将来结果', 'ผลที่อาจเกิดขึ้น']], 'dip'],
     ['other-perspective', ['他心她心', 'มุมมองของอีกฝ่าย'], ['看对方现在的状态、可能在想什么，以及接下来可能会怎么做。', 'ดูว่าตอนนี้อีกฝ่ายเป็นยังไง เขาอาจคิดอะไร และต่อไปอาจทำอะไร'],
-      [['对方当前状态', 'สถานะของอีกฝ่ายตอนนี้'], ['对方真实想法', 'สิ่งที่อีกฝ่ายอาจคิด'], ['行动倾向', 'แนวโน้มการกระทำ']]],
+      [['对方当前状态', 'สถานะของอีกฝ่ายตอนนี้'], ['对方可能的想法', 'สิ่งที่อีกฝ่ายอาจคิด'], ['行动倾向', 'แนวโน้มการกระทำ']]],
     ['crush', ['暗恋牌阵', 'คนที่แอบชอบ'], ['看对方对你的印象、可能怎么想你，以及你可以试着做什么。', 'ดูว่าเขาประทับใจอะไรในตัวคุณ เขาอาจคิดยังไงกับคุณ และคุณลองทำอะไรได้บ้าง'],
       [['TA对你的印象', 'ความประทับใจที่มีต่อคุณ'], ['TA对你的想法', 'สิ่งที่เขาอาจคิดเกี่ยวกับคุณ'], ['指引牌', 'ไพ่แนะนำ']], 'dip'],
     ['love-triangle', ['爱情三角', 'สามมุมของความรัก'], ['看你现在的感受、对方的状态，以及你们接下来可能怎么相处。', 'ดูว่าตอนนี้คุณรู้สึกยังไง อีกฝ่ายเป็นยังไง และต่อไปคุณสองคนอาจเข้าหากันแบบไหน'],
@@ -59,6 +59,15 @@
     positions: positions.map(localized), layout, questionFirst: true,
   }));
   for (const spread of questionSpreads) spreads[spread.id] = spread;
+
+  function localizeSpreadReferences(text, language) {
+    return text.replace(/([a-z0-9_-]+)(\s*牌阵)?/gi, (reference, code, suffix) => {
+      const id = code.toLowerCase();
+      if (!Object.prototype.hasOwnProperty.call(spreads, id)) return reference;
+      const name = spreads[id].name[language];
+      return suffix && !name.endsWith('牌阵') ? name + suffix : name;
+    });
+  }
 
   // Match the question's intent before matching its subject or time frame.
   function validFocus(focus) {
@@ -124,5 +133,5 @@
   function validCards(cards,n){return Array.isArray(cards)&&cards.length===n&&cards.every(c=>c&&typeof c==='object'&&Number.isInteger(c.id)&&c.id>=0&&c.id<22&&typeof c.reversed==='boolean')&&new Set(cards.map(c=>c.id)).size===n}
   function validReport(r){const spreadId=r?.spreadId===undefined?'relationship':r.spreadId;const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;return !!r&&!!spread&&typeof r.id==='string'&&/^MIRA-[A-Z0-9-]+$/.test(r.id)&&typeof r.topic==='string'&&typeof r.question==='string'&&r.question.length<=180&&Number.isFinite(r.created)&&validCards(r.cards,spread.count)&&typeof r.unlocked==='boolean'}
   function makeReport(topic,question,cards,spreadId='relationship'){const spread=Object.prototype.hasOwnProperty.call(spreads,spreadId)?spreads[spreadId]:null;if(!spread)throw new Error('Unknown spread');if(!validCards(cards,spread.count))throw new Error('Select '+spread.count+' different cards');return {id:'MIRA-'+Date.now().toString(36).toUpperCase()+'-'+randomInt(1679616).toString(36).padStart(4,'0').toUpperCase(),topic,question:String(question||'').trim().slice(0,180),spreadId,cards:cards.map(c=>({...c})),created:Date.now(),unlocked:false,plan:[false,false,false],messages:[]}}
-  root.TarotCore={randomInt,shuffle,deckFanRows,validCards,validReport,makeReport,spreads,questionSpreads,clarifyQuestion,cardPositions,validFocuses,payloadCards,initialVisitTotal};
+  root.TarotCore={randomInt,shuffle,deckFanRows,validCards,validReport,makeReport,spreads,questionSpreads,localizeSpreadReferences,clarifyQuestion,cardPositions,validFocuses,payloadCards,initialVisitTotal};
 })(typeof window==='undefined'?globalThis:window);

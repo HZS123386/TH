@@ -509,15 +509,22 @@ function reportDelivery(r){
  }
  const amount=state.amount||checkoutOptions?.amount;
  const busy=paymentJobs.has(r);
- const price=amount?`฿${new Intl.NumberFormat(lang==='th'?'th-TH':'zh-CN',{
+ const displayAmount=amount?new Intl.NumberFormat(lang==='th'?'th-TH':'zh-CN',{
   minimumFractionDigits:amount%100?2:0,maximumFractionDigits:2,
- }).format(amount/100)}`:'';
+ }).format(amount/100):'';
+ const price=displayAmount?`฿${displayAmount}`:'';
+ const unlockAmount=displayAmount||'32';
  const retryWallet=state.wallet_state==='retry';
  const lockedWallet=state.wallet_state&&!retryWallet;
+ const needsReview=state.state==='review';
+ const creating=state.state==='creating';
  let status='';
  if(busy)status=state.action==='create'
   ?t('正在打开付款页面…','กำลังเปิดหน้าชำระเงิน…')
   :t('正在确认到账…','กำลังตรวจสอบการชำระเงิน…');
+ else if(needsReview)status=t('订单待核对，请把下方订单号发给 LINE 客服。','คำสั่งซื้อรอตรวจสอบ โปรดแจ้งเลขที่คำสั่งซื้อด้านล่างแก่ทีมงานทาง LINE');
+ else if(creating)status=t('订单正在建立，请稍等。','กำลังสร้างคำสั่งซื้อ กรุณารอสักครู่');
+ else if(state.state==='retryable')status=t('暂时连不上支付网关，可以重试建单。','เชื่อมต่อระบบชำระเงินไม่ได้ชั่วคราว ลองสร้างคำสั่งซื้ออีกครั้งได้');
  else if(state.error==='tarot_checkout_reading_unavailable'||(typeof state.error==='string'&&state.error.startsWith('roxy_'))){
   status=t('报告服务暂时不可用，请稍后重试。已有订单可以查询付款结果。','บริการคำอ่านยังไม่พร้อมใช้งาน โปรดลองอีกครั้งภายหลัง หากมีคำสั่งซื้อแล้ว สามารถตรวจสอบสถานะการชำระเงินได้');
  }
@@ -537,16 +544,16 @@ function reportDelivery(r){
    <input type="radio" name="tarot-payment-method" value="${code}" ${code===method?'checked':''}>
    <span class="tarot-payment-brand"><img src="${icon}" width="28" height="28" alt=""><span>${label}</span></span>
   </label>`).join('');
- return `<div class="report-purchase-bar"><button type="button" class="primary full" data-action="open-payment-picker" aria-haspopup="dialog" aria-controls="tarot-payment-dialog">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</button></div>
+ return `<div class="report-purchase-bar"><button type="button" class="primary full" data-action="open-payment-picker" aria-haspopup="dialog" aria-controls="tarot-payment-dialog">${needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ'):t(`支付${unlockAmount}泰铢 解锁完整报告`,`ชำระ ${unlockAmount} บาท ปลดล็อกคำอ่านฉบับเต็ม`)}</button></div>
  <dialog id="tarot-payment-dialog" class="tarot-payment-dialog" aria-labelledby="tarot-payment-title">
  <button type="button" class="tarot-payment-close" data-action="close-payment-picker" aria-label="${t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}">×</button>
  <section class="line-receipt-panel">
   <h2 id="tarot-payment-title">${t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
    ${price?`<p class="tarot-payment-price">${esc(price)}</p>`:''}
-   <fieldset class="tarot-payment-options" ${busy||lockedWallet?'disabled':''}>
+   <fieldset class="tarot-payment-options" ${busy||lockedWallet||needsReview||creating?'disabled':''}>
     <legend>${t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>${choices}
    </fieldset>
-   ${state.wallet_state==='check_only'?'':`<button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${retryWallet?t('重新付款','ชำระเงินอีกครั้ง'):state.wallet_state==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}</button>`}
+   ${needsReview||creating||state.wallet_state==='check_only'?'':`<button type="button" class="primary full tarot-payment-submit" data-action="create-payment" ${busy||!checkoutOptions?.enabled?'disabled':''}>${state.state==='retryable'?t('重试建单','ลองสร้างคำสั่งซื้ออีกครั้ง'):retryWallet?t('重新付款','ชำระเงินอีกครั้ง'):state.wallet_state==='resume'?t('继续付款','ชำระเงินต่อ'):t('前往付款','ไปชำระเงิน')}</button>`}
    ${r.checkoutStarted&&state.state!=='none'?`<button type="button" class="text-button" data-action="check-payment" ${busy?'disabled':''}>${t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>`:''}
    ${checkoutOptions===false?`<button type="button" class="text-button" data-action="retry-checkout-options">${t('重新加载','โหลดอีกครั้ง')}</button>`:''}
    <p class="line-receipt-note" role="status">${status}</p>
@@ -611,8 +618,9 @@ function savePaymentReport(r){
 
 async function createPayment(r){
  const method=selectedPaymentMethod(r);
- if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||
-    paidWithoutReading(paymentStates.get(r)?.state)||paymentStates.get(r)?.wallet_state==='check_only'||!checkoutOptions?.enabled)return;
+ const state=paymentStates.get(r);
+ if(!Object.hasOwn(paymentMethods,method)||paymentJobs.has(r)||reportUnlocked(r)||!checkoutOptions?.enabled||
+    paidWithoutReading(state?.state)||['review','creating'].includes(state?.state)||state?.wallet_state==='check_only')return;
  const payload=savePaymentReport(r);
  if(!payload){
   toast(t('浏览器无法保存报告，暂时不能付款。','เบราว์เซอร์บันทึกคำอ่านไม่ได้ จึงยังชำระเงินไม่ได้'));
@@ -657,7 +665,7 @@ async function createPayment(r){
 
 function choosePaymentStatus(r){
  if(currentView!=='report'||activeReport!==r||paymentJobs.has(r)||reportUnlocked(r)||!r.checkoutStarted)return;
- if(paidWithoutReading(paymentStates.get(r)?.state)){
+ if(paidWithoutReading(paymentStates.get(r)?.state)||paymentStates.get(r)?.state==='review'){
   void checkPayment(r);
   return;
  }
@@ -673,7 +681,7 @@ async function restorePayment(r,returned=false){
  paymentJobs.add(r);
  let saved;
  try{
-  saved=await requestPayment('/status',paymentReportKey(r));
+  saved=await requestPayment(returned?'/status?check=true':'/status',paymentReportKey(r));
   applyPaymentResult(r,saved);
  }catch{
   paymentStates.set(r,{...paymentStates.get(r),error:true});
@@ -1064,7 +1072,7 @@ function questionPlanSubject(reading) {
 }
 
 function questionPlanSubjectKey(subject) {
-  return JSON.stringify({version:3,...subject});
+  return JSON.stringify({version:4,...subject});
 }
 
 function questionPlanKey(reading) {
@@ -1075,23 +1083,6 @@ function savedQuestionPlan(reading) {
   if (reading?.questionPlan) return reading.questionPlan;
   const prepared = reading?.preparedQuestionPlan;
   return prepared && prepared.key === questionPlanKey(reading) ? prepared.plan : null;
-}
-
-function questionAnalysisContent(reading) {
-  const prepared = reading.preparedQuestionPlan;
-  const plan = savedQuestionPlan(reading);
-  const currentAnalysis = plan?.analysis ?? (prepared?.subject === questionPlanSubjectKey(questionPlanSubject(reading)) ? prepared.plan.analysis : null);
-  const ready = plan || reading.selected.length;
-  const failed = !ready && questionAnalysisRequest?.reading === reading &&
-    questionAnalysisRequest.key === questionPlanKey(reading) && questionAnalysisRequest.done;
-  const question = questionPlanSubject(reading).question;
-  const text = currentAnalysis ? L(currentAnalysis) : failed
-    ? t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')
-    : t(`好，我们先看看「${question}」。想着你在意的这件事，慢慢静下来。`,
-        `เรามาดูคำถาม “${question}” กัน ค่อย ๆ นึกถึงเรื่องที่คุณใส่ใจ`);
-  return `<p class="spread-analysis-reason">${esc(text)}</p>
-    ${failed ? `<button type="button" class="text-button spread-analysis-retry" data-action="retry-question-plan">${t('重试','ลองใหม่')}</button>`
-      : !ready ? `<p class="spread-analysis-context">${writingDots}${t('正在分析问题并匹配牌阵…','กำลังวิเคราะห์คำถามและเลือกผังไพ่…')}</p>` : ''}`;
 }
 
 function questionPlanPositions(plan) {
@@ -1106,17 +1097,17 @@ async function loadQuestionAnalysis(reading, retry=false) {
   questionAnalysisRequest?.controller.abort();
   const request = {reading, key, controller:new AbortController(), done:false};
   questionAnalysisRequest = request;
-  if (retry) $('#spread-analysis-content').innerHTML = questionAnalysisContent(reading);
+  if (retry) render();
   const subject = questionPlanSubject(reading);
   const subjectKey = questionPlanSubjectKey(subject);
   const previous = reading.preparedQuestionPlan?.subject === subjectKey ? reading.preparedQuestionPlan.plan : null;
   const spread = spreadOf(reading);
   const automatic = !reading.spreadChosen;
-  const defaultSpreads = Core.questionSpreads.filter(option=>option.count===Core.spreads.universal.count);
   const spreadInput = automatic
-    ? {spread_options:Object.fromEntries(defaultSpreads.map(option=>[option.id,option.positions]))}
+    ? {spread_options:Object.fromEntries(Core.questionSpreads.map(option=>[option.id,option.positions]))}
     : {spread_id:spread.id,position_names:spread.positions,
-      ...(previous ? {core_question:previous.core_question,intent:previous.intent} : {})};
+      ...(previous?.core_question ? {core_question:previous.core_question,intent:previous.intent,
+        question_context:previous.question_context} : {})};
   const timer = setTimeout(() => request.controller.abort(), 20000);
   try {
     const response = await fetch('/api/tarot/question-analysis', {
@@ -1125,14 +1116,14 @@ async function loadQuestionAnalysis(reading, retry=false) {
     });
     if (!response.ok) return;
     const {plan,spread_id} = await response.json();
-    const chosen = automatic ? defaultSpreads.find(option=>option.id===spread_id) : spread;
+    const chosen = automatic ? Core.questionSpreads.find(option=>option.id===spread_id) : spread;
     if (draft === reading && questionAnalysisRequest === request && questionPlanKey(reading) === key &&
         chosen && plan?.positions?.length === chosen.count) {
       if (automatic) {
         reading.spreadId=chosen.id;
         reading.recommendedSpreadId=chosen.id;
         track('spread_matched');
-      } else if (previous) plan.analysis = previous.analysis;
+      }
       reading.topic=topicForQuestion(reading.question,chosen.id);
       request.key=questionPlanKey(reading);
       reading.preparedQuestionPlan = {key:request.key, subject:subjectKey, plan};
@@ -1161,9 +1152,11 @@ function spreadSheet(id, title, content) {
 
 function spreadAnalysisPage() {
   const info = spreadOf(draft);
-  const recommended = info.id === draft.recommendedSpreadId && Boolean(savedQuestionPlan(draft));
-  const ready = savedQuestionPlan(draft) || draft.selected.length;
-  const picking = !ready && !draft.spreadChosen;
+  const plan = savedQuestionPlan(draft);
+  const recommended = info.id === draft.recommendedSpreadId && Boolean(plan);
+  const ready = plan || draft.selected.length;
+  const failed = !ready && questionAnalysisRequest?.reading === draft &&
+    questionAnalysisRequest.key === questionPlanKey(draft) && questionAnalysisRequest.done;
   const question = esc(draft.question);
   const originalQuestion = esc(draft.originalQuestion || draft.question);
   const hasBackground = Boolean(normalizeSpreadBackground(draft.background));
@@ -1176,16 +1169,19 @@ function spreadAnalysisPage() {
   return `<div class="flow-shell spread-analysis">
     <div class="spread-analysis-thread">
       <p class="spread-question">${originalQuestion}</p>
+      <div aria-live="polite">
+      ${ready?`<div class="spread-analysis-result">
       <section class="spread-analysis-response" aria-labelledby="spread-analysis-title">
         <h1 id="spread-analysis-title">${t('问题分析','ทำความเข้าใจคำถาม')}</h1>
-        <div id="spread-analysis-content" aria-live="polite">${questionAnalysisContent(draft)}</div>
+        <p class="spread-analysis-reason">${esc(plan?Core.localizeSpreadReferences(L(plan.analysis),lang)
+          :t('按这个牌阵来看你的问题。','มาดูคำถามของคุณด้วยผังไพ่นี้'))}</p>
         <button class="spread-analysis-choice" type="button" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker"
           aria-labelledby="spread-choice-label spread-choice-value">
           <span class="spread-analysis-label" id="spread-choice-label">${t('当前牌阵','ผังไพ่ที่เลือก')}</span>
           <span class="spread-analysis-change" id="spread-choice-value">
             ${recommended?`<span class="spread-recommendation">${t('推荐','แนะนำ')}</span>`:''}
-            <strong>${picking?t('正在匹配','กำลังเลือกผังไพ่'):esc(L(info.name))}</strong>
-            ${picking?'':`<small>${info.count} ${t('张','ใบ')}</small>`}
+            <strong>${esc(L(info.name))}</strong>
+            <small>${info.count} ${t('张','ใบ')}</small>
             <span class="sr-only">${t('更换牌阵','เปลี่ยนผังไพ่')}</span>
           </span>
         </button>
@@ -1194,15 +1190,21 @@ function spreadAnalysisPage() {
         <h2 id="spread-confirm-title">${t('你的问题','คำถามของคุณ')}</h2>
         <p>${question}</p>
       </section>
+      </div>`:failed?`<div class="spread-analysis-error">
+        <p>${t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')}</p>
+        <button type="button" class="text-button spread-analysis-retry" data-action="retry-question-plan">${t('重试','ลองใหม่')}</button>
+        <button type="button" class="text-button spread-analysis-retry" data-action="spread-picker" aria-haspopup="dialog" aria-controls="spread-picker">${t('选择牌阵','เลือกผังไพ่')}</button>
+      </div>`:`<p class="spread-analysis-status" role="status">${writingDots}${t('正在分析问题…','กำลังวิเคราะห์คำถาม…')}</p>`}
+      </div>
     </div>
-    <footer class="spread-analysis-actions">
+    ${ready?`<footer class="spread-analysis-actions">
       <p class="spread-background-hint" id="spread-background-hint" ${hasBackground?'hidden':''}>${t('有哪段经过想让米拉一起考虑？','มีรายละเอียดอะไรที่อยากให้มิราช่วยพิจารณาไหม?')}</p>
       <button class="text-button spread-background-button" type="button" data-action="spread-background" aria-haspopup="dialog" aria-controls="spread-background"${hasBackground?'':' aria-describedby="spread-background-hint"'}>
         ${icon('chat')}${t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')}
         <small ${hasBackground?'':'hidden'}>${t('已填写','เพิ่มแล้ว')}</small>
       </button>
-      <button class="primary full" type="button" data-action="begin-draw" ${ready?'':'disabled'}>${t('开始抽牌','เริ่มเลือกไพ่')}</button>
-    </footer>
+      <button class="primary full" type="button" data-action="begin-draw">${t('开始抽牌','เริ่มเลือกไพ่')}</button>
+    </footer>`:''}
     ${spreadSheet('spread-picker',t('选择牌阵','เลือกผังไพ่'),`<div class="spread-picker-list">${choices}</div>`)}
     ${spreadSheet('spread-background',t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)'),`<form id="spread-background-form">
       <label class="field-label" for="spread-background-text">${t('有什么和问题有关的细节，可以补在这里。','เล่ารายละเอียดที่เกี่ยวข้องกับคำถามได้ที่นี่')}</label>
