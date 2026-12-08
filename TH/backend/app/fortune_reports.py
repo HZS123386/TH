@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .config import Settings
 from .fortune_narrative import content, narrative
 from .opastro_adapter import digest
+from .providers import report_ssl_context
 from .storage import Storage
 
 VERSION = "wanjai-grounded-fortune-3"
@@ -161,6 +162,7 @@ def validate_story(raw: str, value: dict, language: str):
 class FortuneReports:
     def __init__(self, store: Storage, settings: Settings, slots: asyncio.Semaphore):
         self.store, self.settings, self.slots = store, settings, slots
+        self._ssl_context = report_ssl_context()
 
     @property
     def provider(self):
@@ -247,7 +249,7 @@ class FortuneReports:
             payload["reasoning_effort"] = config.reasoning_effort
         if self.provider == "kimi" and config.model.startswith("kimi-k"):
             payload["reasoning_effort"] = "low"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(27, connect=5)) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(27, connect=5), verify=self._ssl_context) as client:
             response = await client.post(config.base_url.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {config.key}"}, json=payload)
             if response.status_code != 200 or len(response.content) > 250000:
                 raise InvalidReport("upstream")

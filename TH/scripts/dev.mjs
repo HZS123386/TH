@@ -37,7 +37,17 @@ if (postgresContainer) {
   }
 }
 const apiPort = process.env.SABAI_API_PORT || '8000';
-const apiOnly = process.argv.includes('--api-only') || process.argv.includes('--tarot');
+const tarotOnly = process.argv.includes('--tarot');
+const apiOnly = process.argv.includes('--api-only') || tarotOnly;
+if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
+  const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
+    stdio: 'inherit', windowsHide: true,
+  });
+  if (built.status !== 0 || !existsSync('backend/tarot_web/dist/index.html')) {
+    console.error('无法构建塔罗页面，请检查 TH 的前端依赖。');
+    process.exit(1);
+  }
+}
 const webPort = process.env.SABAI_WEB_PORT || process.env.FATE_APP_PORT || '5176';
 const previewArgs = process.argv.includes('--skip-build') ? ['--skip-build'] : [];
 const previewEnv = { ...process.env, FATE_API_UPSTREAM: `http://127.0.0.1:${apiPort}` };

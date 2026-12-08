@@ -292,14 +292,14 @@
       cardReadings:rendered, deep,
     };
   }
-  async function readOverviewEvents(response, onCard) {
+  async function readTarotEvents(response, onEvent) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     try {
       while (true) {
         const {value, done} = await reader.read();
-        if (done) throw new Error('Report stream ended before the result');
+        if (done) throw new Error('Tarot stream ended before the result');
         buffer += decoder.decode(value, {stream:true});
         let boundary;
         while ((boundary = buffer.indexOf('\n\n')) !== -1) {
@@ -307,9 +307,9 @@
           buffer = buffer.slice(boundary+2);
           if (!frame.startsWith('data: ')) continue;
           const event = JSON.parse(frame.slice(6));
-          if (event.type === 'card') onCard(event.index,event.text);
-          if (event.type === 'result') return event.report;
-          if (event.type === 'error') throw new Error('Overview generation failed');
+          if (event.type === 'result') return event;
+          if (event.type === 'error') throw new Error('Tarot generation failed');
+          onEvent(event);
         }
       }
     } finally {
@@ -342,7 +342,9 @@
       });
       if (!result.ok) throw new Error('Overview generation failed');
       const overview = result.headers.get('content-type')?.includes('text/event-stream')
-        ? await readOverviewEvents(result,onCard) : await result.json();
+        ? (await readTarotEvents(result,event=>{
+          if(event.type==='card')onCard(event.index,event.text);
+        })).report : await result.json();
       if (fullReportTest) {
         const reading = overview?.test_reading;
         if (reading?.language !== language || reading.cards?.length !== report.cards.length || !reading.synthesis?.length) {
@@ -391,5 +393,5 @@
     return lines.join('\n');
   }
 
-  window.TarotReading = Object.freeze({build, formatText, requestOverview});
+  window.TarotReading = Object.freeze({build, formatText, requestOverview, readTarotEvents});
 })();

@@ -639,8 +639,10 @@ class H5Admin:
                 if state == "paid" and row["paid_reading"] is None:
                     state = "paid_waiting_report"
                 payment = {"reference": reference, "sunlands_order_number": group_order, "amount": amount, "state": state}
+                details = json.loads(order_record)
+                if exception := details.get("tarotPaymentReview"):
+                    payment["settlement_review"] = self.receipt(exception)
                 if state == "review":
-                    details = json.loads(order_record)
                     checks = details.get("paymentChecks", [])
                     last_check = checks[-1] if checks else {}
                     payment["review"] = self.receipt({
@@ -910,7 +912,8 @@ class H5Admin:
         allowed = {"state", "gateway", "endpoint", "createdAt", "updatedAt", "paidAt", "paymentStatus", "orderNumber", "payNumber",
                    "itemNo", "productNo", "currency", "httpStatus", "elapsedMs", "failureStage", "errorType", "errorCode",
                    "validationErrors", "responseSummary", "responseHash", "gatewayRequestId", "attemptCount", "attemptStartedAt",
-                   "status", "checkedAt", "source", "attempts", "paymentChecks", "associationConflict"}
+                   "status", "checkedAt", "source", "attempts", "paymentChecks", "associationConflict",
+                   "code", "bankOrderNumbers", "reportedPaidAmount"}
         result = {key: value for key, value in raw.items() if key in allowed}
         for key in ("attempts", "paymentChecks"):
             if key in result:

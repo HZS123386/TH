@@ -16,6 +16,7 @@ import psycopg
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .bazi_localization import displayed_evidence, factor_translation
 from .bazi import structure, ten_god
+from .providers import report_ssl_context
 
 VERSION = "bazi-grounded-reading-3"
 logger = logging.getLogger(__name__)
@@ -281,6 +282,7 @@ class BaziReports:
 
     def __init__(self, store, settings, slots):
         self.store, self.settings, self.slots = store, settings, slots
+        self._ssl_context = report_ssl_context()
         self.inflight = {}
 
     @property
@@ -470,6 +472,7 @@ class BaziReports:
         try:
             finished = False
             async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
+                                         verify=self._ssl_context,
                                          **({"proxy": config.proxy_url} if config.proxy_url else {})) as client:
                 async with client.stream("POST", config.base_url.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {config.key}"}, json=payload) as response:
                     if response.status_code != 200:
