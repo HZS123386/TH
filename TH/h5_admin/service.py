@@ -23,7 +23,7 @@ from backend.app.i18n import MESSAGES
 from backend.app.landing_features import ALL_ASTRO_BUTTONS, VISIT_RETENTION_SECONDS, owner_for
 from backend.app.life_reports import LifeInput
 from backend.app.schemas import H5AppLoginInput, Input
-from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGES
+from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_PAGES
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 
 COOKIE = "fate_admin"
@@ -401,9 +401,6 @@ class H5Admin:
             "pages": [events.get(page, {"event": page, "people": 0, "times": 0,
                                        "total_ms": None, "average_ms": None}) for page in TAROT_PAGES],
             "actions": [events.get(action, {"event": action, "people": 0, "times": 0}) for action in TAROT_ACTIONS],
-            "buttons": [{**button, **events.get(f"button:{button['id']}", {
-                "event": f"button:{button['id']}", "people": 0, "times": 0,
-            })} for button in TAROT_BUTTONS],
             "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
         }
 

@@ -282,52 +282,6 @@ def test_tarot_activity_counts_browser_visits_and_checkpoints_separately_from_as
     assert post("a", {"id": str(uuid4()), "event": "visit"}, visit_total="198809") == 204
 
 
-def test_tarot_button_clicks_count_each_activation_and_deduplicate_people(admin):
-    http, app = admin
-    from backend.app.tarot_analytics import TAROT_BUTTONS
-
-    headers = login(http)
-    before = http.get("/api/admin/tarot-activity?days=7").json()
-
-    def click(visitor, button, event_id=None, **extra):
-        return http.post("/api/tarot/activity", headers={"X-Tarot-Visitor": visitor * 32}, json={
-            "observations": [{"id": event_id or str(uuid4()), "event": f"button:{button}", **extra}],
-        })
-
-    event_id = str(uuid4())
-    assert click("a", "payment_open", event_id).status_code == 204
-    assert click("a", "payment_open", event_id).status_code == 204  # Delivery retry, not another click.
-    assert click("a", "payment_open").status_code == 204
-    assert click("b", "payment_open").status_code == 204
-    assert click("a", "payment_submit").status_code == 204
-    assert click("a", "line_open").status_code == 204
-    assert click("a", "private-or-unknown-button").status_code == 422
-    assert click("a", "payment_open", question="Do not store private questions").status_code == 422
-
-    # An older click affects all-time counts but not the selected recent interval.
-    older_id = str(uuid4())
-    assert click("c", "payment_open", older_id).status_code == 204
-    with app.state.store.connect() as db:
-        db.execute("UPDATE tarot_activity SET recorded_at=CURRENT_TIMESTAMP - INTERVAL '8 days' WHERE id=%s", (older_id,))
-
-    stats = http.get("/api/admin/tarot-activity?days=7").json()
-    buttons = {row["id"]: row for row in stats["buttons"]}
-    assert len(buttons) == len(TAROT_BUTTONS)
-    assert (buttons["payment_open"]["people"], buttons["payment_open"]["times"]) == (2, 3)
-    assert (buttons["payment_submit"]["people"], buttons["payment_submit"]["times"]) == (1, 1)
-    assert (buttons["line_open"]["people"], buttons["line_open"]["times"]) == (1, 1)
-    assert buttons["payment_resume"]["times"] == buttons["payment_resume"]["people"] == 0
-    assert all(row["group"] and row["label"] for row in buttons.values())
-    assert stats["actions"] == before["actions"]
-    assert stats["pages"] == before["pages"]
-    assert stats["visits"] == before["visits"]
-    all_time = http.get("/api/admin/tarot-activity?days=0").json()
-    all_open = next(row for row in all_time["buttons"] if row["id"] == "payment_open")
-    assert (all_open["people"], all_open["times"]) == (3, 4)
-    assert http.post("/api/admin/logout", headers=headers).status_code == 200
-    assert http.get("/api/admin/tarot-activity").status_code == 401
-
-
 def test_visit_funnels_only_count_tagged_form_and_historical_welcome_entries(admin, monkeypatch):
     http, app = admin
     now = time.time()

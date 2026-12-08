@@ -204,7 +204,7 @@ def tarot_receipt_router(readings, payments):
                 return paid_result(receipt, saved, request_hash)
             if payments.tarot_order_state(saved) not in {"pending", "prepared"}:
                 return order_status(saved)
-            order = payments.existing_sunlands(None, tarot_receipt_hash=request_hash)
+            order = payments.existing_sunlands(None, tarot_receipt_hash=request_hash, for_checkout=method is None)
         result = {"amount": order["amount"], "order_reference": order["reference"]}
         if method is None:
             await payments.prepare_sunlands_checkout(order, language, device_type, gateway=gateway)

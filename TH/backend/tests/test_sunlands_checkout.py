@@ -450,6 +450,63 @@ def test_tarot_uncertain_creation_reuses_the_original_order(postgres_url, monkey
         assert payments.verified_sunlands_order(order) == has_group_number
 
 
+def test_tarot_prepare_recovers_an_uncertain_order_without_creating_or_launching_another(postgres_url, monkeypatch, sunlands_phone_response):
+    origin = "http://127.0.0.1:8000"
+    item = "123456789"
+    number = "OFFLINE_PHONE_ORDER_001"
+    settings = Settings(database_url=postgres_url, app_env="development", sunlands_order_only=True,
+                        sunlands_app_secret="fixture-secret", sunlands_order_mobile="13000000000", sunlands_province_id="4",
+                        sunlands_item_no=item, sunlands_product_no="123456", tarot_checkout_enabled=True,
+                        tarot_sunlands_return_url=origin + "/tarot/")
+    checkout = {"report_id": "MIRA-RECOVER-PREPARE", "request_key": "a" * 32,
+                "question": "测试订单", "spread_id": "single", "language": "zh", "topic": "general",
+                "cards": [{"id": 0, "reversed": False}]}
+    calls = []
+
+    def upstream(request):
+        calls.append(request.url.path)
+        if request.url.path == SUNLANDS_CREATE_ORDER:
+            payload = json.loads(sunlands_phone_response)
+            # The gateway created an order but omitted the amount in its first reply.
+            payload["data"]["totalAmount"] = None
+            payload["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
+            return httpx.Response(200, json=payload)
+        if request.method == "HEAD":
+            assert request.url.params["orderNumber"] == number
+            return httpx.Response(302, headers={"Location": f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=test"})
+        if request.url.path == SUNLANDS_QUERY_ORDER:
+            return httpx.Response(200, json={"retCode": "0", "data": [{
+                "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key,
+                "currency": "THB", "orderType": "NORMAL", "orderStatus": "UNPAID",
+                "totalAmount": "32.00", "paidAmount": "0.00", "unpaidAmount": "32.00",
+                "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": "UNPAID",
+                                  "totalAmount": "32.00", "payInfo": {"currency": "THB", "paidAmount": "0.00", "totalAmount": "32.00"}}],
+            }]})
+        assert request.url.path == SUNLANDS_LOAD_CHECKOUT
+        form = parse_qs(request.content.decode())
+        assert form["orderNumber"] == [number] and form["sign"] == ["test"]
+        return httpx.Response(200, json={"code": "1", "data": {
+            "orderNumber": number, "currency": "THB", "totalAmount": "32.00", "waitPaidAmount": "32.00",
+            "payBankList": [{"payMethodCode": "FM_ANTOM_TRUEMONEY", "payMaxLimitAmount": "32.00"}],
+        }})
+
+    monkeypatch.setattr(TarotReadings, "enabled", property(lambda _: True))
+    monkeypatch.setattr(TarotReadings, "queue_checkout", lambda *_: None)
+    app = create_app(settings)
+    payments = sunlands_order_only(app, monkeypatch, upstream)
+    with TestClient(app, base_url=origin) as http:
+        result = http.post("/api/tarot/payment/prepare", json=checkout)
+        assert result.status_code == 200, result.text
+        prepared = result.json()
+        assert prepared == {"state": "prepared", "amount": 3200, "order_reference": prepared["order_reference"]}
+        assert http.post("/api/tarot/payment/prepare", json=checkout).json() == prepared
+        assert calls == [SUNLANDS_CREATE_ORDER, SUNLANDS_QUERY_ORDER,
+                         "/trade/web/trade/payDirect.action", SUNLANDS_LOAD_CHECKOUT]
+        order = payments.from_sunlands_number(number)
+        assert not payments.verified_sunlands_order(order)
+        assert json.loads(order["sunlands_order"])["tarotWallet"] is None
+
+
 def test_tarot_gateway_keeps_parallel_orders_and_cookies_separate(monkeypatch):
     settings = Settings(sunlands_order_only=True, sunlands_app_secret="fixture-secret")
     payments = LifeCardPayments(None, settings)

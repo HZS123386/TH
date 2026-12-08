@@ -946,15 +946,7 @@ function renderTarotActivity(data) {
       ${table(['操作', '操作人数（去重）', '操作次数'], data.actions.map(row =>
         `<tr><th scope="row">${esc(actions[row.event])}</th><td>${number(row.people)}</td><td>${number(row.times)}</td></tr>`), true)}
     </section>
-    <p class="data-note">同一浏览器重复操作照常计次。点击打开 LINE 统计的是站内点击。</p>
-    <section class="panel table-panel" aria-label="塔罗按钮点击统计">
-      <div class="panel-header"><h3>塔罗按钮点击统计 · ${number((data.buttons ?? []).length)} 个固定 ID</h3></div>
-      ${table(['所在位置', '按钮', '按钮 ID', '点击人数（去重）', '点击次数'], (data.buttons ?? []).map(row =>
-        `<tr><td>${esc(row.group)}</td><th scope="row">${esc(row.label)}</th><td><code>${esc(row.id)}</code></td>
-        <td>${number(row.people)}</td><td>${number(row.times)}</td></tr>`), true)}
-    </section>
-    <p class="data-note">从新版上线开始记录真实按钮点击，自动恢复、预建订单和轮询不计点击。按服务器收到时间及上方日期范围筛选；同一浏览器对同一按钮在范围内只计 1 人，每次点击照常计次。中文、泰文和备用页面共用 ID；不同按钮的人数不能相加作为总人数。清除浏览器记录或换设备后会作为新访客。</p>
-    <p class="data-note">按钮点击与上方业务操作分别统计，请勿相加。付款按钮点击不等于建单成功或到账，打开 LINE 不等于已添加好友。历史未采集的点击无法补算。</p>`;
+    <p class="data-note">同一浏览器重复操作照常计次。点击打开 LINE 统计的是站内点击。</p>`;
   $('#previous-page').addEventListener('click', () => { state.page--; loadView(); });
   $('#next-page').addEventListener('click', () => { state.page++; loadView(); });
 }
