@@ -1120,7 +1120,7 @@ def test_check_uses_existing_order_and_original_confirmation_without_order_creat
     http, app = admin
     headers = login(http)
     seen = []
-    async def confirm(order, notification=None, *, line_delivery=False):
+    async def confirm(order, notification=None, *, line_delivery=False, gateway=None):
         seen.append(order["reference"])
         return False
     monkeypatch.setattr(app.state.life_reports.card_payments, "confirm_sunlands", confirm)
