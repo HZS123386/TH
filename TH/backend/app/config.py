@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+from psycopg.conninfo import conninfo_to_dict
 
 
 @dataclass
@@ -79,6 +80,8 @@ class Settings:
     sunlands_merchant_notify_uri: str = ""
     tarot_checkout_enabled: bool = False
     tarot_full_report_test: bool = False
+    tarot_staged_test: bool = False
+    tarot_report_provider: str = ""
     tarot_sunlands_return_url: str = ""
     tarot_sunlands_dev_return_url: str = ""
     tarot_sunlands_item_no: str = ""
@@ -91,12 +94,24 @@ class Settings:
     report_support_password_hash: str = field(default="", repr=False)
     tarot_meta_pixel_id: str = "4517930138423951"
     tarot_meta_capi_access_token: str = field(default="", repr=False)
+    tarot_unlock_meta_capi_access_token: str = field(default="", repr=False)
     astro_meta_capi_access_token: str = field(default="", repr=False)
+
+    def __post_init__(self):
+        if self.tarot_staged_test:
+            connection = conninfo_to_dict(self.database_url)
+            name = connection.get("dbname", "")
+            local = {"localhost", "127.0.0.1", "::1"}
+            if (self.app_env != "development" or not (name == "fate_test" or name.startswith("fate_test_"))
+                    or connection.get("host") not in local or connection.get("hostaddr") not in (local | {None})
+                    or connection.get("service")):
+                raise RuntimeError("Staged Tarot requires an isolated local development database.")
 
     @classmethod
     def from_env(cls):
         load_dotenv()
-        defaults = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "", "kimi": "https://api.moonshot.cn/v1"}
+        defaults = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "",
+                    "kimi": "https://api.moonshot.cn/v1", "doubao": "https://ark.cn-beijing.volces.com/api/v3"}
         return cls(
             database_url=os.getenv("DATABASE_URL", ""),
             app_env=os.getenv("APP_ENV", "development"),
@@ -166,6 +181,8 @@ class Settings:
             sunlands_merchant_notify_uri=os.getenv("SUNLANDS_MERCHANT_NOTIFY_URI", ""),
             tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
+            tarot_staged_test=os.getenv("TAROT_STAGED_TEST", "false").lower() == "true",
+            tarot_report_provider=os.getenv("TAROT_REPORT_PROVIDER", "").strip().lower(),
             tarot_sunlands_return_url=os.getenv("TAROT_SUNLANDS_RETURN_URL", ""),
             tarot_sunlands_dev_return_url=os.getenv("TAROT_SUNLANDS_DEV_RETURN_URL", ""),
             tarot_sunlands_item_no=os.getenv("TAROT_SUNLANDS_ITEM_NO", ""),
@@ -178,5 +195,6 @@ class Settings:
             report_support_password_hash=os.getenv("REPORT_SUPPORT_PASSWORD_HASH", ""),
             tarot_meta_pixel_id=os.getenv("TAROT_META_PIXEL_ID", "4517930138423951").strip(),
             tarot_meta_capi_access_token=os.getenv("TAROT_META_CAPI_ACCESS_TOKEN", "").strip(),
+            tarot_unlock_meta_capi_access_token=os.getenv("TAROT_UNLOCK_META_CAPI_ACCESS_TOKEN", "").strip(),
             astro_meta_capi_access_token=os.getenv("ASTRO_META_CAPI_ACCESS_TOKEN", "").strip(),
         )

@@ -102,6 +102,50 @@ body.report-v9 .report-story-shell .chapter-answer{padding-top:4px}
 body.report-v9 .report-story-shell .chapter-answer>.tarot-reading-label{margin:0 0 5px;color:var(--chapter-dark);font:600 14px/1.5 var(--sans)}
 body.report-v9 .report-story-shell .tarot-report-plan>summary{color:var(--chapter-dark)}
 body.report-v9 .report-story-shell .chapter-answer>p{font-size:14px;line-height:2;color:#55435c;margin-bottom:17px;white-space:pre-line}
+body.report-v9 .report-story-shell .chapter-answer--masked {
+  --chapter-mask-overlap:58px;
+  --chapter-preview-gap:4px;
+  display:grid;
+  grid-template-rows:auto 1fr 1fr;
+}
+body.report-v9 .report-story-shell .chapter-answer--masked>p {
+  grid-row:2;
+  min-height:calc(2em + var(--chapter-mask-overlap));
+  margin-bottom:var(--chapter-preview-gap);
+  mask-image:linear-gradient(to bottom,
+    #000 calc(100% - var(--chapter-mask-overlap) - 7px),
+    transparent calc(100% - var(--chapter-mask-overlap)));
+}
+body.report-v9 .report-story-shell .chapter-half-mask {
+  grid-row:3;
+  position:relative;
+  isolation:isolate;
+  min-height:3.5em;
+  margin-top:calc(-1 * (var(--chapter-preview-gap) + var(--chapter-mask-overlap)));
+  overflow:hidden;
+  border-radius:6px;
+  background:#fffaf132;
+  pointer-events:none;
+  user-select:none;
+}
+/* Reuse only the public excerpt to draw the blurred letterforms. */
+body.report-v9 .report-story-shell .chapter-half-mask::before {
+  content:attr(data-preview-copy);
+  position:absolute;
+  inset:0;
+  font-size:14px;
+  line-height:2;
+  white-space:pre-line;
+  color:#55435c9c;
+  filter:blur(2.7px);
+}
+body.report-v9 .report-story-shell .chapter-half-mask::after {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:linear-gradient(#fffaf10d,#fffaf154);
+  backdrop-filter:blur(1px);
+}
 body.report-v9 .report-story-shell .chapter-plan{border-top:1px solid #ceb28c75;margin-top:20px;padding-top:17px}
 body.report-v9 .report-story-shell .chapter-plan>h4{font:500 19px/1.7 var(--serif);color:#35777d;margin:0 0 12px}
 body.report-v9 .report-story-shell .report-chapter .plan-list>label{background:#e8f3ee;border:1px solid #9bbab161;border-radius:4px;padding:13px 11px}

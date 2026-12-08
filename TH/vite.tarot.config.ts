@@ -32,6 +32,12 @@ async function assetFiles(directory: string, prefix = ''): Promise<Array<{ name:
 function tarotAssets(): Plugin {
   return {
     name: 'fate-tarot-assets',
+    buildStart() {
+      if (this.meta.watchMode) {
+        for (const file of domainFiles) this.addWatchFile(path.join(tarotRoot, file));
+        this.addWatchFile(path.join(tarotRoot, 'assets'));
+      }
+    },
     async generateBundle() {
       const sources = await Promise.all(domainFiles.map(file => readFile(path.join(tarotRoot, file), 'utf8')));
       const source = sources.join('\n;\n');
@@ -49,7 +55,7 @@ function tarotAssets(): Plugin {
         this.emitFile({ type: 'asset', fileName: asset.name, source: asset.source });
       }
     },
-    async closeBundle() {
+    async writeBundle() {
       const compressible = new Set(['.html', '.js', '.css', '.json', '.svg']);
       for (const relative of await readdir(buildRoot, { recursive: true })) {
         const file = path.join(buildRoot, relative);

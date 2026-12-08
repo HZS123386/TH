@@ -145,7 +145,7 @@ pnpm build
 pnpm test:e2e
 ```
 
-浏览器测试在 Windows 默认使用已安装的 Edge。其他平台先运行 `pnpm exec playwright install chromium`；也可用 `PLAYWRIGHT_CHANNEL` 指定浏览器渠道。测试使用独立的 `data/e2e.db`，不读取日常开发数据库；前端与 API 分别使用 5174、8001 端口，并关闭 API 自动重载。日常开发服务使用 5173、8000，可与测试并行运行；请保持测试端口空闲。
+浏览器测试在 Windows 默认使用已安装的 Edge。其他平台先运行 `pnpm exec playwright install chromium`，也可用 `PLAYWRIGHT_CHANNEL` 指定浏览器。测试从 `FATE_TEST_DATABASE_URL` 或 `TH/data/.postgres-test.env` 连接本机的 `fate_test` 或 `fate_test_*` PostgreSQL 库，每次建立独立 schema。测试服务使用独立的账号、报告和队列表，默认模拟模型并关闭外部支付。前端和 API 分别监听 5174、8001，保留这两个端口给测试。若现有 `app/build/web` 已经构建，可用 `FATE_E2E_SKIP_BUILD=1` 复用它。
 
 构建后可只运行后端，由 FastAPI 提供 `dist` 中的页面：
 

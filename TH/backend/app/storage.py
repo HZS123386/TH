@@ -29,13 +29,17 @@ class Storage:
             db.execute("SET LOCAL lock_timeout = '5s'")
             yield db
 
+    def database_ready(self):
+        with psycopg.connect(self._database_url, connect_timeout=2, autocommit=True) as db:
+            db.execute("SELECT 1")
+
     def verify_schema(self):
         try:
             with self.connect() as db:
                 version = db.execute("SELECT version_num FROM alembic_version").fetchone()
         except psycopg.Error:
             raise RuntimeError("PostgreSQL is unavailable or the FATE schema has not been installed.") from None
-        if version is None or version["version_num"] != "20261204_tarot_visit_total":
+        if version is None or version["version_num"] != "20261208_tarot_staged_reports":
             raise RuntimeError("Apply the FATE PostgreSQL migrations before starting the backend.")
 
     def login(self, hours: int):

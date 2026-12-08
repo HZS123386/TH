@@ -19,7 +19,7 @@ const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 const server = createServer(async (req, res) => {
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { res.writeHead(400).end(); return; }
-  if (url.pathname.startsWith('/api/') || url.pathname === '/health') {
+  if (url.pathname.startsWith('/api/') || url.pathname === '/health' || url.pathname === '/ready') {
     const target = new URL(url.pathname + url.search, backend);
     const send = target.protocol === 'https:' ? httpsRequest : httpRequest;
     const upstream = send(target, { method: req.method, headers: { ...req.headers, host: target.host } }, (response) => {

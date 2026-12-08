@@ -319,7 +319,7 @@
 
   async function requestOverview(report, language, fullReportTest = false, onCard) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 58000);
+    const timeout = setTimeout(() => controller.abort(), (fullReportTest || report.drawReference) ? 85000 : 58000);
     try {
       if (!report.drawReference && !fullReportTest) {
         const status = await fetch('/api/tarot/status', {signal: controller.signal});
@@ -372,6 +372,7 @@
     ];
     if (report.id) lines.push(t('报告编号：', 'เลขที่รายงาน: ') + report.id);
     if (report.claimCode) lines.push(t('领取码：', 'รหัสรับรายงาน: ') + report.claimCode);
+    if (paidReading?.summary) lines.push('', paidReading.summary);
     const separator = '————————————————';
     reading.cardReadings.forEach((card, i) => {
       const heading = t(`${card.position}：【${card.name}】（${card.orientation}）`, `${card.position}: ${card.name} (${card.orientation})`);
@@ -383,7 +384,9 @@
       const sections = full ? card.sections : card.sections.slice(0, 2);
       for (const section of sections) lines.push('', section.title+t('：', ':'), section.text);
     });
-    lines.push('', separator, '', t('【整体综合】', '【สรุปภาพรวม】'), ...reading.synthesis);
+    const synthesis = paidReading ? paidReading.synthesis || [] : reading.synthesis;
+    if (synthesis.length) lines.push('', separator, '', t('【整体综合】', '【สรุปภาพรวม】'), ...synthesis);
+    if (paidReading?.next_step) lines.push('', t('【我该怎么做】', '【ฉันควรทำอย่างไรต่อ】'), paidReading.next_step);
     lines.push('', t('娱乐与自我探索用，非事实预测。', 'เพื่อความบันเทิงและสำรวจตัวเอง ไม่ใช่การทำนายข้อเท็จจริง'));
     return lines.join('\n');
   }

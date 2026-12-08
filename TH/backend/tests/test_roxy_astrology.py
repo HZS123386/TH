@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
+from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -134,6 +135,18 @@ def settings(postgres_url):
     return Settings(database_url=postgres_url, life_astrology_provider="roxy", roxy_enabled=True, h5_checkout_enabled=True,
                     roxy_api_key="roxy-server-test-key", providers={"qwen": ProviderConfig("writer-test-key", "https://model.example/v1", "qwen3.7-plus")},
                     bazi_reports_per_minute=100, bazi_reports_per_day=100)
+
+
+def wait_for_saved_full(client, path):
+    deadline = monotonic() + 12
+    while True:
+        response = client.get(path, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        if result["full_state"] in ("ready", "unavailable", "limited", "unconfigured"):
+            return result
+        assert monotonic() < deadline, result
+        sleep(0.05)
 
 
 @pytest.fixture
@@ -338,10 +351,7 @@ def test_report_unlock_contains_all_six_topics_without_recalculating(postgres_ur
         order = created.json()
         confirmed = client.post(path + "/payment/simulate", headers=HEADERS, json={"reference": order["reference"]})
         assert confirmed.json() == {"paid": True}
-        async def finish():
-            await asyncio.gather(*client.app.state.life_reports.tasks.values())
-        client.portal.call(finish)
-        full = client.get(path, headers=HEADERS).json()
+        full = wait_for_saved_full(client, path)
         assert full["full_state"] == "ready", full
         assert [c["key"] for c in full["chapters"]] == list(CHAPTERS)
         assert len(full["plan"]["phases"]) == 3 and full["progress"] == {"completed": 6, "total": 6}
