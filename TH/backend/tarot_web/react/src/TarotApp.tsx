@@ -15,9 +15,12 @@ type PositionPlan = {sequence:number; name:Localized; question:Localized};
 type QuestionPlan = {core_question:string|null; intent:Intent|null; question_context?:QuestionContext;
   analysis:Localized; positions:PositionPlan[]};
 type DrawReference = {request_key:string; revision:number; report_id:string};
+type DrawPlanning = {reference:DrawReference; language:Language};
+type TarotStreamEvent = {type:string; spread_id?:string};
 type EntryMode = 'question-first'|'cards-first';
 type Clarification = {prompt:Localized;options:{label:Localized;question:Localized}[]};
 type DrawDraft = {question:string; topic:string; spreadId:string; background:string; plan?:QuestionPlan; reference?:DrawReference;
+  planning?:DrawPlanning; spreadLocked?:boolean; revealRequested?:boolean;
   entryMode?:EntryMode; originalQuestion?:string; deck?:CardPick[]; selected?:number[]};
 type Report = {
   id:string; topic:string; question:string; spreadId:string; cards:CardPick[]; created:number;
@@ -50,7 +53,7 @@ type Payment = {
 type PaymentKey = {request_key:string;report_id:string};
 type PaymentReturnKey = {return_token:string;report_id:string};
 type PaymentPayload = PaymentKey & {question:string; language:Language; topic:string; spread_id:string; cards:CardPick[]};
-type View = 'home' | 'spread' | 'draw' | 'reflection' | 'report' | 'archive' | 'guide' | 'chat';
+type View = 'home' | 'draw' | 'reflection' | 'report' | 'archive' | 'guide' | 'chat';
 
 declare global {
   interface Navigator { globalPrivacyControl?: boolean }
@@ -67,10 +70,10 @@ declare global {
       validCards:(cards:unknown,count:number)=>boolean;
       spreads:Record<string,Spread>;
       questionSpreads:Spread[];
-      localizeSpreadReferences:(text:string,language:Language)=>string;
     };
     TarotReading:{
       build:(report:Report,language:Language,paidReading?:PaidReading)=>Reading;
+      readTarotEvents:<T>(response:Response,onEvent:(event:TarotStreamEvent)=>void)=>Promise<T>;
       requestOverview:{
         (report:Report,language:Language,fullReportTest:true,onCard?:(index:number,text:string)=>void):Promise<PaidReading>;
         (report:Report,language:Language,fullReportTest?:false,onCard?:(index:number,text:string)=>void):Promise<Overview|null>;
@@ -273,18 +276,30 @@ function ClarificationOptions({choice,language,onChoose,onKeep}:{choice:Clarific
   </section>;
 }
 
-async function postTarot<T>(action:string, body:unknown, signal=AbortSignal.timeout(20000)):Promise<T> {
+async function postTarot<T>(action:string, body:unknown, signal=AbortSignal.timeout(20000),
+  onEvent?:(event:TarotStreamEvent)=>void):Promise<T> {
   const response=await fetch(`/api/tarot/${action}`,{
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal,
+    method:'POST', headers:{'Content-Type':'application/json',...(onEvent?{Accept:'text/event-stream'}:{})},
+    body:JSON.stringify(body), signal,
   });
   if(!response.ok)throw new Error(`Tarot ${action} failed`);
+  if(onEvent&&response.headers.get('content-type')?.includes('text/event-stream')){
+    const result=await window.TarotReading.readTarotEvents<{analysis:T}>(response,onEvent);
+    return result.analysis;
+  }
   return response.status===204?undefined as T:response.json();
+}
+
+function newDrawReference():DrawReference {
+  const key=window.TarotLine.newRequestKey;
+  return {request_key:key(),revision:1,report_id:`MIRA-${key().toUpperCase()}`};
 }
 
 function useHashRoute(reports:Report[]) {
   const parse = (): {view:View; id?:string} => {
     const [raw,id] = location.hash.slice(1).split('/');
-    if(raw==='spread'||raw==='draw'||raw==='reflection'||raw==='archive'||raw==='guide')return {view:raw};
+    if(raw==='spread'||raw==='draw')return {view:'draw'};
+    if(raw==='reflection'||raw==='archive'||raw==='guide')return {view:raw};
     if((raw==='report'||raw==='chat')&&id){
       try{return {view:raw,id:decodeURIComponent(id)}}catch{return {view:'home'}}
     }
@@ -302,14 +317,10 @@ function useHashRoute(reports:Report[]) {
   return route;
 }
 
-function Header({language,consulting,setLanguage,onArchive}:{language:Language;consulting:boolean;setLanguage:(value:Language)=>void;onArchive:()=>void}) {
+function Header({language,setLanguage,onArchive}:{language:Language;setLanguage:(value:Language)=>void;onArchive:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   return <header className="site-header" id="site-header">
-    {consulting?<div className="spread-session">
-      <a className="icon-button spread-session-back" href="#home" aria-label={t('返回','กลับ')}><Icon name="back"/></a>
-      <span className="spread-session-portrait"><img src="assets/mira-home-cutout.webp" width="32" height="32" alt=""/></span>
-      <span className="spread-session-name"><strong>{t('月光米拉','มิรา')}</strong><small>{t('塔罗咨询中','กำลังปรึกษาไพ่')}</small></span>
-    </div>:<a className="brand" href="#home" aria-label={t('FATE 首页','หน้าแรก FATE')}><span>✦ FATE</span><small>TAROT STUDIO</small></a>}
+    <a className="brand" href="#home" aria-label={t('FATE 首页','หน้าแรก FATE')}><span>✦ FATE</span><small>TAROT STUDIO</small></a>
     <div className="header-actions">
       <button className="icon-button" type="button" onClick={onArchive} aria-label={t('我的报告','คำอ่านของฉัน')}><Icon name="book"/></button>
       <button className="lang-switch" type="button" onClick={()=>setLanguage(language==='zh'?'th':'zh')}>{language==='zh'?'中文 / TH':'ไทย / 中文'}</button>
@@ -324,26 +335,22 @@ function DrawPresence({language,visitTotal}:{language:Language;visitTotal:number
   return <p className="draw-presence">{prefix}<span data-tarot-visit-total="">{visitTotal}</span>{suffix}</p>;
 }
 
-function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTotal:number;
-  onStart:(question:string,topic:string,original?:string)=>void;onPrivacy:()=>void}) {
+function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:Language;visitTotal:number;
+  initialQuestion:string;onStart:(question:string,topic:string)=>void;onPrivacy:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const prompts=window.TAROT_CONTENT.studioPrompts;
-  const [question,setQuestion]=useState('');
+  const [question,setQuestion]=useState(initialQuestion);
   const [batch,setBatch]=useState(0);
-  const [choice,setChoice]=useState<Clarification|null>(null);
   const [motionEnabled,setMotionEnabled]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const input=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>{
     document.body.classList.toggle('motion-paused',!motionEnabled);
     return()=>document.body.classList.remove('motion-paused');
   },[motionEnabled]);
-  const begin=(value:string)=>onStart(value,'general',question.trim());
   const submit=(event:FormEvent)=>{
     event.preventDefault();
     const value=question.trim();
-    if(!value)return;
-    const result=window.TarotCore.clarifyQuestion(value);
-    if(result)setChoice(result);else begin(value);
+    if(value)onStart(value,'general');
   };
   return <main id="app" tabIndex={-1} className="studio-shell">
     <div className="studio-welcome">
@@ -366,7 +373,7 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
       <h2 className="sr-only" id="topics-title">{t('不知道怎么问？','ยังไม่รู้จะถามอะไร?')}</h2>
       <div className="suggestion-list" id="studio-suggestion-list" aria-live="polite">
         {prompts[batch].map(item=><button type="button" key={item.zh} className="suggestion-row" onClick={()=>{
-          setQuestion(localText(item,language));setChoice(null);input.current?.focus();
+          setQuestion(localText(item,language));input.current?.focus();
         }}><span>{localText(item,language)}</span><Icon name="arrow"/></button>)}
       </div>
       <button type="button" className="suggestion-swap" aria-controls="studio-suggestion-list" onClick={()=>setBatch(value=>(value+1)%prompts.length)}><Icon name="refresh"/>{t('换一换','เปลี่ยน')}</button>
@@ -381,11 +388,10 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
           <label className="sr-only" htmlFor="question-text">{t('和米拉说说，你在意的事','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง')}</label>
           <div className="composer-box">
             <textarea ref={input} id="question-text" required maxLength={180} rows={2} value={question}
-              onChange={event=>{setQuestion(event.target.value);setChoice(null)}} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
+              onChange={event=>setQuestion(event.target.value)} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
             <button className="composer-submit" type="submit" hidden={!question.trim()} aria-label={t('提问抽牌','ถามแล้วเลือก')}><Icon name="send"/></button>
           </div>
           <div className="field-meta"><span id="character-count">{question.length}/180</span></div>
-          {choice&&<ClarificationOptions choice={choice} language={language} onChoose={begin} onKeep={()=>begin(question.trim())}/>}
           <p className="studio-ai-note">{t('以上内容均由AI生成，仅供参考和借鉴','เนื้อหาข้างต้นสร้างโดย AI ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p>
         </form>
       </section>
@@ -394,137 +400,18 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
   </main>;
 }
 
-function SpreadAnalysis({language,draft,onConfirm}:{language:Language;draft:DrawDraft;
-  onConfirm:(spreadId:string,background:string,plan:QuestionPlan)=>Promise<void>}) {
-  const t=(zh:string,th:string)=>language==='th'?th:zh;
-  const {spreads,questionSpreads,localizeSpreadReferences}=window.TarotCore;
-  const [background,setBackground]=useState(draft.background);
-  const [backgroundText,setBackgroundText]=useState(draft.background);
-  const picker=useRef<HTMLDialogElement>(null);
-  const backgroundDialog=useRef<HTMLDialogElement>(null);
-  const [selected,setSelected]=useState(draft.reference?draft.spreadId:'');
-  const [result,setResult]=useState<{key:string;answer:{id:string;plan:QuestionPlan}|null}|null>(null);
-  const [saveFailed,setSaveFailed]=useState(false);
-  const [retry,setRetry]=useState(0);
-  const [saving,setSaving]=useState(false);
-  const pending=useRef(false);
-  const previous=useRef(draft.plan?{background:draft.background,plan:draft.plan}:null);
-  const original=draft.originalQuestion||draft.question;
-  const analysisKey=JSON.stringify([original,draft.question,background,language,selected,retry]);
-  // Changing the input hides the previous result before the next request starts.
-  const resolved=result?.key===analysisKey?result:null;
-  const answer=resolved?.answer;
-
-  useEffect(()=>{
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),26000);
-    let current=true;
-    setSaveFailed(false);
-    const earlier=previous.current?.background===background?previous.current.plan:null;
-    const input=selected?{
-      spread_id:selected,position_names:spreads[selected].positions,
-      ...(earlier?.core_question?{core_question:earlier.core_question,intent:earlier.intent,
-        question_context:earlier.question_context}:{}),
-    }:{spread_options:Object.fromEntries(questionSpreads.map(spread=>[spread.id,spread.positions]))};
-    void postTarot<{spread_id?:string;plan?:QuestionPlan}>('question-analysis',
-      {question:original,clarified_question:original===draft.question?undefined:draft.question,background,language,...input},controller.signal).then(result=>{
-      if(!current)return;
-      const id=selected||result.spread_id||'';
-      if(!result.plan||!spreads[id]||result.plan.positions.length!==spreads[id].count)throw new Error('Invalid position plan');
-      previous.current={background,plan:result.plan};
-      setResult({key:analysisKey,answer:{id,plan:result.plan}});
-    }).catch(()=>{if(current)setResult({key:analysisKey,answer:null})}).finally(()=>clearTimeout(timer));
-    return()=>{current=false;clearTimeout(timer);controller.abort()};
-  },[analysisKey,background,draft.question,language,original,questionSpreads,selected,spreads]);
-
-  async function confirm() {
-    if(!answer||pending.current)return;
-    pending.current=true;
-    setSaving(true);
-    setSaveFailed(false);
-    try{await onConfirm(answer.id,background,answer.plan)}
-    catch{setSaveFailed(true)}
-    finally{pending.current=false;setSaving(false)}
-  }
-
-  const currentId=answer?.id||selected;
-  return <main id="app" tabIndex={-1}>
-    <div className="flow-shell spread-analysis">
-      <div className="spread-analysis-thread">
-        <p className="spread-question">{original}</p>
-        <div aria-live="polite">
-          {answer?<div className="spread-analysis-result">
-            <section className="spread-analysis-response" aria-labelledby="spread-analysis-title">
-              <h1 id="spread-analysis-title">{t('问题分析','ทำความเข้าใจคำถาม')}</h1>
-              <p className="spread-analysis-reason">{localizeSpreadReferences(localText(answer.plan.analysis,language),language)}</p>
-              <button className="spread-analysis-choice" type="button" disabled={saving} aria-haspopup="dialog" aria-controls="spread-picker"
-                onClick={()=>picker.current?.showModal()}>
-                <span className="spread-analysis-label">{t('当前牌阵','ผังไพ่ที่เลือก')}</span>
-                <span className="spread-analysis-change">
-                  {!selected&&<span className="spread-recommendation">{t('推荐','แนะนำ')}</span>}
-                  <strong>{localText(spreads[answer.id].name,language)}</strong>
-                  <small>{spreads[answer.id].count} {t('张','ใบ')}</small>
-                </span>
-              </button>
-            </section>
-            <section className="spread-analysis-confirm" aria-labelledby="spread-confirm-title">
-              <h2 id="spread-confirm-title">{t('你的问题','คำถามของคุณ')}</h2>
-              <p>{draft.question}</p>
-            </section>
-          </div>:resolved?<div className="spread-analysis-error">
-            <p>{t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')}</p>
-            <button type="button" className="text-button spread-analysis-retry" onClick={()=>setRetry(value=>value+1)}>{t('重试','ลองใหม่')}</button>
-            <button type="button" className="text-button spread-analysis-retry" aria-haspopup="dialog" aria-controls="spread-picker"
-              onClick={()=>picker.current?.showModal()}>{t('选择牌阵','เลือกผังไพ่')}</button>
-          </div>:<p className="spread-analysis-status" role="status">
-            <span className="tarot-card-writing" aria-hidden="true"><i/><i/><i/></span>
-            {t('正在分析问题…','กำลังวิเคราะห์คำถาม…')}
-          </p>}
-        </div>
-      </div>
-      {answer&&<footer className="spread-analysis-actions">
-        {!background&&<p className="spread-background-hint">{t('有哪段经过想让米拉一起考虑？','มีรายละเอียดอะไรที่อยากให้มิราช่วยพิจารณาไหม?')}</p>}
-        <button type="button" className="text-button spread-background-button" disabled={saving} aria-haspopup="dialog" aria-controls="spread-background"
-          onClick={()=>{setBackgroundText(background);backgroundDialog.current?.showModal()}}>
-          <Icon name="chat"/>{t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')}
-          {background&&<small>{t('已填写','เพิ่มแล้ว')}</small>}
-        </button>
-        {saveFailed&&<p role="alert">{t('暂时无法保存抽牌信息，请重试。','บันทึกข้อมูลการเลือกไพ่ไม่ได้ กรุณาลองใหม่')}</p>}
-        <button type="button" className="primary full" disabled={saving} onClick={()=>void confirm()}>
-          {saving?t('正在保存…','กำลังบันทึก…'):t('开始抽牌','เริ่มเลือกไพ่')}
-        </button>
-      </footer>}
-      <Sheet dialog={picker} id="spread-picker" title={t('选择牌阵','เลือกผังไพ่')} closeLabel={t('关闭','ปิด')}>
-        <div className="spread-picker-list">{questionSpreads.map(spread=><button type="button" key={spread.id}
-          className={spread.id===currentId?'selected':''} aria-pressed={spread.id===currentId}
-          onClick={()=>{if(spread.id!==currentId)setSelected(spread.id);picker.current?.close()}}>
-          <span><strong>{localText(spread.name,language)}</strong><small>{localText(spread.description,language)}</small></span>
-          <span className="spread-mini-cards" data-spread-layout={spread.layout||'row'} aria-hidden="true">
-            {spread.positions.map((_,index)=><i key={index}>✦</i>)}
-          </span>
-        </button>)}</div>
-      </Sheet>
-      <Sheet dialog={backgroundDialog} id="spread-background" title={t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')} closeLabel={t('关闭','ปิด')}>
-        <form id="spread-background-form" onSubmit={event=>{
-          event.preventDefault();setBackground(backgroundText.trim());backgroundDialog.current?.close();
-        }}>
-          <label className="field-label" htmlFor="spread-background-text">{t('有什么和问题有关的细节，可以补在这里。','เล่ารายละเอียดที่เกี่ยวข้องกับคำถามได้ที่นี่')}</label>
-          <textarea id="spread-background-text" rows={3} maxLength={240} value={backgroundText} onChange={event=>setBackgroundText(event.target.value)}/>
-          <button type="submit" className="primary full">{t('保存背景','บันทึกบริบท')}</button>
-        </form>
-      </Sheet>
-    </div>
-  </main>;
-}
-
-function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
-  onComplete:(cards:CardPick[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
+function Draw({language,draft,reflecting,planningError,onRetry,onSelection,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
+  planningError:boolean;onRetry:()=>void;
+  onSelection:(deck:CardPick[],selected:number[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
   onReflect:(question:string,cards:CardPick[],original?:string)=>Promise<void>}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const {question}=draft;
   const spread=window.TarotCore.spreads[draft.spreadId];
-  const [deck,setDeck]=useState<CardPick[]>(()=>draft.deck||window.TarotCore.shuffle());
-  const [selected,setSelected]=useState<number[]>(()=>draft.selected||[]);
+  const drawReady=!question||draft.spreadLocked||Boolean(draft.reference&&draft.plan);
+  const [initialDeck]=useState<CardPick[]>(()=>draft.deck||window.TarotCore.shuffle());
+  const deck=draft.deck||initialDeck;
+  const selected=draft.selected||[];
+  const fanRows=useMemo(()=>window.TarotCore.deckFanRows(),[]);
   const [reflection,setReflection]=useState('');
   const [reflectionChoice,setReflectionChoice]=useState<Clarification|null>(null);
   const [busy,setBusy]=useState(false);
@@ -541,8 +428,8 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   useEffect(()=>()=>shuffleMotion.current?.cancel(),[]);
 
   function shuffleCards() {
-    setDeck(window.TarotCore.shuffle());
-    setSelected([]);
+    if(!drawReady||draft.revealRequested)return;
+    onSelection(window.TarotCore.shuffle(),[]);
     shuffleMotion.current?.cancel();
     if(motionEnabled&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
       shuffleMotion.current=deckGrid.current?.animate?.([
@@ -555,8 +442,10 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   }
 
   function selectCard(index:number) {
-    setSelected(current=>current.includes(index)?current.filter(value=>value!==index)
-      :current.length<spread.count?[...current,index]:current);
+    if(!drawReady||draft.revealRequested)return;
+    const next=selected.includes(index)?selected.filter(value=>value!==index)
+      :selected.length<spread.count?[...selected,index]:selected;
+    onSelection(deck,next);
   }
   async function finishReflection(prompt:string,original=prompt) {
     if(pending.current)return;
@@ -568,8 +457,7 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
     finally{pending.current=false;setBusy(false)}
   }
   const reveal=()=>{
-    if (selected.length!==spread.count) return;
-    if(question)onComplete(selectedCards);else onReveal(deck,selected);
+    if (drawReady&&!draft.revealRequested&&selected.length===spread.count)onReveal(deck,selected);
   };
   if(reflecting)return <main id="app" tabIndex={-1}>
     <div className="flow-shell reflection-shell">
@@ -614,44 +502,53 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   return <main id="app" tabIndex={-1}>
     <div className="flow-shell draw-shell compact-draw">
       <header className="draw-topbar">
-        <a className="back-button" href={question?'#spread':'#home'} aria-label={t('返回','กลับ')}><Icon name="back"/></a>
+        <a className="back-button" href="#home" aria-label={t('返回','กลับ')}><Icon name="back"/></a>
         <h1>{t('让问题在心中浮现','นึกถึงคำถามในใจ')}</h1>
       </header>
-      <p className="draw-step" role="status">
-        {remaining?t(`抽第${selected.length+1}张牌`,`เลือกไพ่ใบที่ ${selected.length+1}`):t('选牌完成','เลือกไพ่ครบแล้ว')}
-      </p>
+      <div className="draw-step">
+        <span role="status">
+          {planningError?t('暂时无法完成问题分析。','ยังวิเคราะห์คำถามไม่สำเร็จ'):
+            draft.revealRequested?t('正在完成问题分析，报告会自动打开…','กำลังวิเคราะห์คำถาม แล้วจะเปิดคำอ่านให้โดยอัตโนมัติ…'):
+            !drawReady?t('正在分析问题…','กำลังวิเคราะห์คำถาม…'):
+            <>{question&&<>{localText(spread.name,language)} · </>}
+              {remaining?t(`抽第${selected.length+1}张牌`,`เลือกไพ่ใบที่ ${selected.length+1}`):t('选牌完成','เลือกไพ่ครบแล้ว')}</>}
+        </span>
+        {planningError&&<button className="draw-plan-retry text-button" type="button" onClick={onRetry}>
+          {t('重试','ลองใหม่')}
+        </button>}
+      </div>
       <div className="draw-stage">
-        <div className="selected-slots" data-count={spread.count} data-labels="below" data-spread-layout={spread.layout||'row'}
+        {drawReady&&<div className="selected-slots" data-count={spread.count} data-labels="below" data-spread-layout={spread.layout||'row'}
           aria-label={t('牌位','ตำแหน่งไพ่')} aria-live="polite">
           {labels.map((label,index)=><div className="draw-slot" key={index}>
             <div className={`card-slot${selectedCards[index]?' filled':''}`} title={label}>
               {selectedCards[index]?<button type="button" className="slot-remove"
                 aria-label={t(`重新选择第${index+1}张牌 · ${label}`,`เลือกใหม่ใบที่ ${index+1} · ${label}`)}
-                onClick={()=>selectCard(selected[index])}>{back}</button>:<span className="slot-empty" aria-hidden="true">◇</span>}
+                disabled={draft.revealRequested} onClick={()=>selectCard(selected[index])}>{back}</button>:<span className="slot-empty" aria-hidden="true">◇</span>}
             </div>
             <span className="slot-label">{label}</span>
           </div>)}
-        </div>
+        </div>}
         <div className="deck-toolbar">
-          <strong>{t('已选','เลือกแล้ว')} <b>{selected.length}</b> / {spread.count}</strong>
+          {drawReady&&<strong>{t('已选','เลือกแล้ว')} <b>{selected.length}</b> / {spread.count}</strong>}
           <div className="deck-tools">
             <button type="button" className="text-button motion-toggle" aria-pressed={motionEnabled} onClick={()=>{
               if(motionEnabled)shuffleMotion.current?.cancel();
               setMotionEnabled(!motionEnabled);
             }}>{motionEnabled?t('暂停动效','หยุดภาพ'):t('开启动效','เปิดภาพ')}</button>
-            <button type="button" className="text-button" onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
+            <button type="button" className="text-button" disabled={!drawReady||draft.revealRequested} onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
           </div>
         </div>
-        <p className="draw-motion-status">{remaining?t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')
-          :t('牌已选好，可以亮牌。','เลือกครบแล้ว เปิดไพ่ได้เลย')}</p>
+        {drawReady&&!draft.revealRequested&&<p className="draw-motion-status">{remaining?t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')
+          :t('牌已选好，可以亮牌。','เลือกครบแล้ว เปิดไพ่ได้เลย')}</p>}
         <div ref={deckGrid} className="deck-grid" aria-label={t('塔罗牌组','สำรับไพ่ทาโรต์')}>
-          {window.TarotCore.deckFanRows().map((row,rowIndex)=><div className="deck-fan-row" key={rowIndex}>
+          {fanRows.map((row,rowIndex)=><div className="deck-fan-row" key={rowIndex}>
             {row.map(({index,angle,drop})=>{
               const picked=selected.indexOf(index);
               return <button type="button" className={`deck-card${picked>=0?' selected':''}`} key={index}
                 style={{'--fan-angle':`${angle}deg`,'--fan-drop':`${drop}px`} as CSSProperties}
                 aria-label={t(`选择第${index+1}张牌`,`เลือกไพ่ใบที่ ${index+1}`)} aria-pressed={picked>=0}
-                disabled={picked<0&&remaining===0} onClick={()=>selectCard(index)}>
+                disabled={!drawReady||draft.revealRequested||(picked<0&&remaining===0)} onClick={()=>selectCard(index)}>
                 {back}{picked>=0&&<span className="deck-picked">{picked+1}</span>}
               </button>;
             })}
@@ -660,8 +557,10 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
       </div>
       <div className="draw-footer">
         <p className="payment-note">{t('提问、抽牌和基础解读免费','ถาม เลือกไพ่ และอ่านเบื้องต้นฟรี')}</p>
-        <button type="button" className="primary full" disabled={remaining!==0} onClick={reveal}>
-          {remaining?t(`再选${remaining}张牌`,`เลือกอีก ${remaining} ใบ`):question?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):t('翻开三张牌','เปิดไพ่ทั้งสามใบ')}
+        <button type="button" className="primary full" disabled={!drawReady||draft.revealRequested||remaining!==0} onClick={reveal}>
+          {draft.revealRequested?t('牌已选好','เลือกไพ่แล้ว'):
+            !drawReady?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):
+            remaining?t(`再选${remaining}张牌`,`เลือกอีก ${remaining} ใบ`):question?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):t('翻开三张牌','เปิดไพ่ทั้งสามใบ')}
         </button>
       </div>
     </div>
@@ -1299,11 +1198,13 @@ function ReadyApp() {
     const reports=[...(Array.isArray(current.reports)?current.reports:[]),...(Array.isArray(original.reports)?original.reports:[])];
     const draft=current.draft;
     if(draft){
+      const count=window.TarotCore.spreads[draft.spreadId]?.count||3;
       if(!window.TarotCore.validCards(draft.deck,22))delete draft.deck;
-      if(!draft.deck||!Array.isArray(draft.selected)||draft.selected.length>3||
+      if(!draft.deck||!Array.isArray(draft.selected)||draft.selected.length>count||
         new Set(draft.selected).size!==draft.selected.length||!draft.selected.every(index=>Number.isInteger(index)&&index>=0&&index<22)){
         delete draft.selected;
       }
+      if(draft.selected?.length!==count)delete draft.revealRequested;
     }
     return {
       language:current.language||original.lang,
@@ -1314,7 +1215,18 @@ function ReadyApp() {
   },[]);
   const [language,setLanguageState]=useState<Language>(requested==='th'||requested==='zh'?requested:stored.language==='th'?'th':'zh');
   const [reports,setReports]=useState<Report[]>(stored.reports);
-  const [draft,setDraft]=useState<DrawDraft|null>(stored.draft&&window.TarotCore.spreads[stored.draft.spreadId]?stored.draft:null);
+  const [draft,setDraft]=useState<DrawDraft|null>(()=>{
+    const saved=stored.draft;
+    if(!saved||!window.TarotCore.spreads[saved.spreadId])return null;
+    if(saved.question&&!saved.reference&&!saved.planning){
+      return {...saved,planning:{reference:newDrawReference(),language}};
+    }
+    return saved;
+  });
+  const currentDraft=useRef(draft);
+  const storedValues=useRef({reports,language});
+  const [planningAttempt,setPlanningAttempt]=useState(0);
+  const [failedPlanning,setFailedPlanning]=useState<{requestKey:string;attempt:number}|null>(null);
   const [visitTotal,setVisitTotal]=useState(window.TarotCore.initialVisitTotal);
   useEffect(()=>{
     const analytics=window.TarotAnalytics;
@@ -1333,12 +1245,14 @@ function ReadyApp() {
   useEffect(()=>{document.documentElement.lang=language==='th'?'th':'zh-CN'},[language]);
   useEffect(()=>{
     if(route.view==='archive'&&!archive.current?.open)archive.current?.showModal();
+    if(location.hash==='#spread')history.replaceState(history.state,'','#draw');
     // The report URL may already be set while React still sees the reflection route.
     if(route.view==='reflection'&&!canReflect&&location.hash.split('/')[0]==='#reflection'){
       location.hash=draft?'#draw':'#home';
     }
   },[route.view,canReflect,draft]);
-  const persist=(nextReports=reports,nextLanguage=language,nextDraft=draft)=>{
+  const persist=(nextReports=storedValues.current.reports,nextLanguage=storedValues.current.language,nextDraft=currentDraft.current)=>{
+    storedValues.current={reports:nextReports,language:nextLanguage};
     try {
       localStorage.setItem(STORAGE_KEY,JSON.stringify({language:nextLanguage,reports:nextReports,draft:nextDraft}));
       return true;
@@ -1353,29 +1267,87 @@ function ReadyApp() {
     url.searchParams.set('lang',next);
     history.replaceState(null,'',url);
   };
-  const save=(report:Report,nextDraft=draft)=>{
-    const next=keepReports([report,...reports.filter(item=>item.id!==report.id)]);
+  const save=(report:Report,nextDraft=currentDraft.current)=>{
+    const next=keepReports([report,...storedValues.current.reports.filter(item=>item.id!==report.id)]);
     setReports(next);
-    return persist(next,language,nextDraft);
+    return persist(next,storedValues.current.language,nextDraft);
   };
-  const start=(question:string,topic:string,originalQuestion=question)=>{
-    drawSave.current=null;
-    const next:DrawDraft={question,topic,spreadId:'universal',background:'',originalQuestion,
-      entryMode:question?'question-first':'cards-first'};
+  const setCurrentDraft=(next:DrawDraft|null)=>{
+    currentDraft.current=next;
     setDraft(next);
+  };
+  const start=(question:string,topic:string)=>{
+    const previous=currentDraft.current;
+    if(previous&&question&&(previous.originalQuestion||previous.question)===question&&previous.topic===topic){
+      if(location.hash!=='#draw'&&previous.planning)setPlanningAttempt(value=>value+1);
+      location.hash='#draw';
+      return;
+    }
+    drawSave.current=null;
+    const next:DrawDraft={question,topic,spreadId:'universal',background:'',originalQuestion:question,
+      entryMode:question?'question-first':'cards-first',
+      ...(question?{planning:{reference:newDrawReference(),language}}:{})};
+    setCurrentDraft(next);
     persist(reports,language,next);
     window.TarotAnalytics?.action?.('question_submit');
-    location.hash=question?'#spread':'#draw';
+    location.hash='#draw';
   };
+
+  const planning=route.view==='draw'?draft?.planning:undefined;
+  useEffect(()=>{
+    const starting=currentDraft.current;
+    if(!starting||!planning||starting.reference)return;
+    persist();
+    const controller=new AbortController();
+    const timeout=window.setTimeout(()=>controller.abort(),28000);
+    let current=true;
+    const {spreads,questionSpreads}=window.TarotCore;
+    const original=starting.originalQuestion||starting.question;
+    const spreadOptions=Object.fromEntries(questionSpreads.map(spread=>[spread.id,spread.positions]));
+    const activeDraft=()=>{
+      const latest=currentDraft.current;
+      return current&&location.hash==='#draw'&&latest?.planning===planning?latest:null;
+    };
+    const verifySpread=(latest:DrawDraft,spreadId:string)=>{
+      if(!spreadOptions[spreadId]||(latest.spreadLocked&&spreadId!==latest.spreadId)){
+        throw new Error('Mismatched draw spread');
+      }
+    };
+    void postTarot<{spread_id?:string;plan?:QuestionPlan}>('question-analysis',{
+      question:original,clarified_question:original===starting.question?undefined:starting.question,
+      background:starting.background,language:planning.language,spread_options:spreadOptions,draw_reference:planning.reference,
+    },controller.signal,event=>{
+      const latest=activeDraft();
+      if(!latest||event.type!=='spread'||!event.spread_id)return;
+      verifySpread(latest,event.spread_id);
+      if(!latest.spreadLocked){
+        setCurrentDraft({...latest,spreadId:event.spread_id,spreadLocked:true});
+        persist();
+      }
+    }).then(({spread_id,plan})=>{
+      const latest=activeDraft();
+      if(!latest)return;
+      if(!spread_id||!plan||plan.positions.length!==spreads[spread_id]?.count)throw new Error('Invalid position plan');
+      verifySpread(latest,spread_id);
+      const next={...latest,spreadId:spread_id,plan,reference:planning.reference,planning:undefined};
+      if(next.revealRequested&&next.deck&&next.selected?.length===spreads[spread_id].count){
+        complete(next,next.selected.map(index=>next.deck![index]));
+      }else{
+        setCurrentDraft(next);
+        persist();
+      }
+    }).catch(()=>{
+      if(activeDraft())setFailedPlanning({requestKey:planning.reference.request_key,attempt:planningAttempt});
+    }).finally(()=>clearTimeout(timeout));
+    return()=>{current=false;clearTimeout(timeout);controller.abort()};
+  },[planning,planningAttempt]);
 
   async function savePlan(next:DrawDraft, plan:QuestionPlan, cards?:CardPick[]) {
     const {question,background,spreadId}=next;
     const original=next.originalQuestion||question;
     const signature=JSON.stringify([original,question,background,spreadId,cards]);
     if(drawSave.current?.signature!==signature){
-      const line=window.TarotLine;
-      drawSave.current={signature,plan,reference:{request_key:line.newRequestKey(),revision:1,
-        report_id:`MIRA-${line.newRequestKey().toUpperCase()}`}};
+      drawSave.current={signature,plan,reference:newDrawReference()};
     }
     const saved=drawSave.current;
     await postTarot('draw-drafts',{...saved.reference,spread_id:spreadId,original_question:original,
@@ -1383,15 +1355,8 @@ function ReadyApp() {
     return {...next,plan:saved.plan,reference:saved.reference};
   }
 
-  async function confirmSpread(spreadId:string,background:string,plan:QuestionPlan) {
-    if(!draft)return;
-    const next=await savePlan({...draft,spreadId,background},plan);
-    setDraft(next);
-    persist(reports,language,next);
-    location.hash='#draw';
-  }
-
   function complete(current:DrawDraft,cards:CardPick[]) {
+    if(!currentDraft.current)return;
     const report=window.TarotCore.makeReport(current.topic,current.question,cards,current.spreadId);
     report.entryMode=current.entryMode;
     report.originalQuestion=current.originalQuestion;
@@ -1402,17 +1367,31 @@ function ReadyApp() {
     }
     if(current.background)report.background=current.background;
     save(report,null);
-    setDraft(null);
+    setCurrentDraft(null);
     window.TarotAnalytics?.action?.('reveal');
     location.hash=`#report/${encodeURIComponent(report.id)}`;
   }
 
+  function select(deck:CardPick[],selected:number[]) {
+    const latest=currentDraft.current;
+    if(!latest||latest.revealRequested)return;
+    setCurrentDraft({...latest,deck,selected});
+    persist();
+  }
+
   function reveal(deck:CardPick[],selected:number[]) {
-    if(!draft)return;
-    const next:DrawDraft={...draft,entryMode:'cards-first',deck,selected};
-    setDraft(next);
-    persist(reports,language,next);
-    location.hash='#reflection';
+    const latest=currentDraft.current;
+    if(!latest||latest.revealRequested)return;
+    if(!latest.question){
+      setCurrentDraft({...latest,entryMode:'cards-first',deck,selected});
+      persist();
+      location.hash='#reflection';
+    }else if(latest.plan&&latest.reference){
+      complete(latest,selected.map(index=>deck[index]));
+    }else if(latest.spreadLocked){
+      setCurrentDraft({...latest,deck,selected,revealRequested:true});
+      persist();
+    }
   }
 
   async function reflect(question:string,cards:CardPick[],originalQuestion=question) {
@@ -1432,25 +1411,24 @@ function ReadyApp() {
     }
     if(!plan||plan.positions.length!==cards.length)throw new Error('Invalid three-card plan');
     const next=await savePlan({...draft,question,originalQuestion,spreadId:spread.id},plan,cards);
+    if(currentDraft.current!==draft)return;
     complete(next,cards);
   }
   const report=route.view==='report'||route.view==='chat'?reports.find(item=>item.id===route.id):undefined;
-  const needsAnalysis=draft&&(
-    route.view==='spread'||(route.view==='draw'&&Boolean(draft.question)&&!draft.reference)
-  );
-  const showHome=route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread'));
-  const showDraw=route.view==='draw'&&Boolean(draft)&&!needsAnalysis;
+  const showHome=route.view==='home'||route.view==='archive'||(!draft&&route.view==='draw');
+  const showDraw=route.view==='draw'&&Boolean(draft);
   useEffect(()=>{
     document.body.dataset.view=showHome?'home':route.view;
   },[route.view,showHome]);
   return <div className={`relative ${showDraw?'min-h-[100dvh]':'min-h-screen'}`}>
     <a className="sr-only skip-link" href="#app">Skip</a>
-    <Header language={language} consulting={Boolean(needsAnalysis)} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
-    {showHome&&<Home language={language} visitTotal={visitTotal} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
-    {needsAnalysis&&<SpreadAnalysis language={language} draft={draft} onConfirm={confirmSpread}/>}
+    <Header language={language} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
+    {showHome&&<Home language={language} visitTotal={visitTotal}
+      initialQuestion={draft?.question?(draft.originalQuestion||draft.question):''} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
     {draft&&(showDraw||(route.view==='reflection'&&canReflect))&&<Draw
-      language={language} draft={draft} reflecting={route.view==='reflection'} onComplete={cards=>complete(draft,cards)}
-      onReveal={reveal} onReflect={reflect}/>}
+      language={language} draft={draft} reflecting={route.view==='reflection'}
+      planningError={Boolean(planning&&failedPlanning?.requestKey===planning.reference.request_key&&failedPlanning.attempt===planningAttempt)}
+      onRetry={()=>setPlanningAttempt(value=>value+1)} onSelection={select} onReveal={reveal} onReflect={reflect}/>}
     {route.view==='report'&&report&&<ReportView key={report.id} language={language} report={report} onSave={save}/>}
     {route.view==='report'&&!report&&paymentReturn&&route.id===paymentReturn.reportId&&<WalletReturn
       language={language} reportId={paymentReturn.reportId} token={paymentReturn.token}/>}

@@ -15,7 +15,7 @@ from backend.app.main import create_app
 from backend.app.storage import Storage
 from backend.app.tarot_readings import (
     PRODUCT_SPREADS, WORD_CARD_MEANINGS, TarotOverviewRequest, TarotReadings, TarotRequest, TarotWriter,
-    public_card_excerpt, publish_card_interpretations, tarot_public_text,
+    public_card_excerpt, publish_card_interpretations, quick_tarot_spread, tarot_public_text,
 )
 
 
@@ -114,6 +114,9 @@ def tarot_transport(tarot_settings, monkeypatch):
         prompts.append(bundle)
         behavior.setdefault("instructions", []).append(payload["messages"][0]["content"])
         if bundle.get("stage") == "question_analysis":
+            if gate := behavior.get("plan_gate"):
+                behavior["plan_started"].set()
+                assert await asyncio.to_thread(gate.wait, 8)
             story = behavior.pop("first_plan", behavior["plan"])
         elif bundle.get("stage") == "spread_focus":
             story = {"positions": behavior["focus"]}
@@ -531,6 +534,77 @@ def test_tarot_matches_main_intent_and_returns_fixed_position_names(tarot_client
     assert [position["name"] for position in result["plan"]["positions"]] == names
     assert set(prompts[0]["spread_roles"]) == set(PRODUCT_SPREADS)
     assert "spread_options" not in prompts[0]
+
+
+@pytest.mark.parametrize(("question", "spread"), [
+    ("未来三个月，感情会有什么变化？", "timeline"),
+    ("未来三个月，我和前任还有复合机会吗？", "reunion"),
+    ("อีกสามเดือนความสัมพันธ์ของฉันจะเปลี่ยนไปอย่างไร?", "timeline"),
+    ("ฉันกับแฟนเก่ายังมีโอกาสกลับมาคบกันไหม?", "reunion"),
+    ("接下来两周，我的整体运势怎么样？", "short-term"),
+    ("未来十年，我的整体运势怎么样？", None),
+    ("我们目前算什么关系，我该等他还是相亲？", None),
+    ("未来三个月，感情会有什么变化？主要想问他为什么不回消息。", None),
+    ("我不想复合，我只想知道为什么一直想起前任", None),
+])
+def test_quick_tarot_spread_requires_an_unambiguous_full_question(question, spread):
+    assert quick_tarot_spread(question) == spread
+
+
+@pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
+def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, postgres_url):
+    client, prompts, behavior = tarot_client
+    positions = [
+        {"zh": "过去", "th": "อดีต"}, {"zh": "现在", "th": "ปัจจุบัน"}, {"zh": "未来", "th": "อนาคต"},
+    ]
+    reference = {"request_key": "2d" * 16, "revision": 1, "report_id": "MIRA-AUTO-TIMELINE"}
+    body = {"question": "未来三个月，感情会有什么变化？", "language": "zh",
+            "spread_options": {"timeline": positions}, "draw_reference": reference}
+    behavior["plan"] = {
+        "spread_id": "timeline", "intent": "trend",
+        "restated_question": "你未来三个月的感情会怎么变",
+        "translated_question": "ความรักของคุณในอีกสามเดือนจะเปลี่ยนอย่างไร",
+        "question_context": {"topic": "感情"},
+        "position_questions": [
+            {"zh": "过去感情经历了什么", "th": "ที่ผ่านมาเกิดอะไรขึ้นกับความรัก"},
+            {"zh": "感情现在走到哪一步", "th": "ตอนนี้ความรักอยู่ตรงไหน"},
+            {"zh": "未来三个月感情会怎么变", "th": "ความรักจะเปลี่ยนอย่างไรในอีกสามเดือน"},
+        ],
+    }
+    behavior["plan_gate"], behavior["plan_started"] = Event(), Event()
+    endpoint = "/api/tarot/question-analysis"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(client.post, endpoint, json=body, headers={"Accept": "text/event-stream"})
+        try:
+            assert behavior["plan_started"].wait(5)
+            with Storage(postgres_url).connect() as db:
+                frozen = db.execute("SELECT report_id, spread_id, question_plan FROM tarot_draw_drafts").fetchone()
+            assert frozen == {"report_id": None, "spread_id": "timeline", "question_plan": None}
+            second = executor.submit(client.post, endpoint, json=body)
+            changed = client.post(endpoint, json={**body, "question": "下个月工作怎么样？"})
+            assert changed.status_code == 409
+        finally:
+            behavior["plan_gate"].set()
+        original, duplicate = first.result(), second.result()
+
+    assert original.status_code == duplicate.status_code == 200
+    events = [json.loads(line.removeprefix("data: ")) for line in original.text.splitlines() if line.startswith("data: ")]
+    assert events[0] == {"type": "spread", "spread_id": "timeline"}
+    assert events[1] == {"type": "result", "analysis": duplicate.json()}
+    result = duplicate.json()
+    assert result["spread_id"] == "timeline"
+    assert result["plan"]["question_context"]["scope"]["timeframe"] == "未来三个月"
+    retry = client.post(endpoint, json=body)
+    assert retry.json() == result and retry.headers["server-timing"] == "draft_reuse"
+    assert client.post(endpoint, json={**body, "question": "下个月工作怎么样？"}).status_code == 409
+    assert len(prompts) == 1
+    assert "draw_reference" not in prompts[0]
+    assert prompts[0]["fixed_spread"] == "timeline" and set(prompts[0]["spread_roles"]) == {"timeline"}
+    with Storage(postgres_url).connect() as db:
+        rows = db.execute("""
+            SELECT report_id, original_question, spread_id FROM tarot_draw_drafts
+            """).fetchall()
+    assert rows == [{"report_id": reference["report_id"], "original_question": body["question"], "spread_id": "timeline"}]
 
 
 def test_tarot_open_work_question_retries_a_presumed_next_task(tarot_client):
