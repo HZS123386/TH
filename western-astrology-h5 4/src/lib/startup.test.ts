@@ -95,17 +95,18 @@ const pixelId = "1140354352111829";
 const metaEvents = (page: ReturnType<typeof openDocument>) =>
   Array.from(page.window.fbq?.queue ?? [], (args: ArrayLike<unknown>) => Array.from(args));
 const checkoutEvent = ["trackSingle", pixelId, "InitiateCheckout", { value: 32, currency: "THB" }];
+const pageViewEvent = ["trackSingle", pixelId, "PageView"];
 
-it.each(["/", "/index.html", "/report.html", "/thai-landing/", "/thai-landing/index.html", "/thai-landing/report.html"])("initializes the new Pixel on %s and queues checkout only on an explicit call", path => {
+it.each(["/", "/index.html", "/report.html", "/thai-landing/", "/thai-landing/index.html", "/thai-landing/report.html"])("prepares the Pixel on %s and sends both events only on an explicit payment click", path => {
   const page = openDocument(new Map(), false, { url: "https://ipplay.top" + path });
-  const initial = [["set", "autoConfig", false, pixelId], ["init", pixelId], ["trackSingle", pixelId, "PageView"]];
+  const initial = [["set", "autoConfig", false, pixelId], ["init", pixelId]];
   expect(metaEvents(page)).toEqual(initial);
   page.emit("online");
   page.emit("pageshow", { persisted: true });
   expect(metaEvents(page)).toEqual(initial);
   expect(page.h5.trackViewReadingClick).toBeUndefined();
   expect(page.h5.trackCheckoutClick(3200, "THB")).toBeUndefined();
-  expect(metaEvents(page)).toEqual([...initial, checkoutEvent]);
+  expect(metaEvents(page)).toEqual([...initial, pageViewEvent, checkoutEvent]);
   expect(page.document.head.append).toHaveBeenCalledTimes(1);
 });
 
@@ -113,7 +114,7 @@ it("does not wait for storage or the SDK and allows subsequent deliberate checko
   const page = openDocument(new Map(), true, { url: "https://ipplay.top/thai-landing/report.html" });
   page.h5.trackCheckoutClick(3200, "THB");
   page.h5.trackCheckoutClick(3200, "THB");
-  expect(metaEvents(page).slice(3)).toEqual([checkoutEvent, checkoutEvent]);
+  expect(metaEvents(page).slice(2)).toEqual([pageViewEvent, checkoutEvent, pageViewEvent, checkoutEvent]);
   page.window.fbq = () => { throw Error("Pixel blocked"); };
   expect(() => page.h5.trackCheckoutClick(3200, "THB")).not.toThrow();
 });
@@ -131,7 +132,7 @@ it("ignores other sites and privacy opt-outs", () => {
     const page = openDocument(new Map(), false, { url: "https://ipplay.top/" });
     Object.assign(page.window.navigator, preference);
     page.h5.trackCheckoutClick(3200, "THB");
-    expect(metaEvents(page)).toHaveLength(3);
+    expect(metaEvents(page)).toHaveLength(2);
   }
 });
 
@@ -140,7 +141,7 @@ it("does not send invalid prices or arbitrary report data to Meta", () => {
   for (const [amount, currency] of [[NaN, "THB"], [0, "THB"], [-3200, "THB"], [3200.5, "THB"], [3200, "USD"], [3200, { birth_date: "private" }]]) {
     page.h5.trackCheckoutClick(amount, currency);
   }
-  expect(metaEvents(page)).toHaveLength(3);
+  expect(metaEvents(page)).toHaveLength(2);
 });
 
 it("button analytics rejects unknown IDs, respects opt-outs and never turns visibility into clicks", async () => {
@@ -544,7 +545,8 @@ it("keeps the landing form independent from Flutter startup", () => {
 });
 
 it("publishes every H5 route from the React-only entry", () => {
-  expect(buildSource).toContain("writeFile(indexPath,index.replace('<!-- FATE_LANDING_PIXEL -->',noScriptPixel))");
+  expect(buildSource).toContain("writeFile(indexPath,index)");
+  expect(buildSource).not.toContain("/api/landing/pixel/page-view");
   expect(buildSource).toContain("writeFile(path.join(generated,'report.html'),index)");
   expect(buildSource).toContain("writeFile(path.join(generated,page),index)");
   expect(buildSource).not.toContain("flutter(['build','web'");

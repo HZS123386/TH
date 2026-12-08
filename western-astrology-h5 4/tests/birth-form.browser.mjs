@@ -935,7 +935,8 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
-    await expect.poll(()=>pixelEvents.filter(event=>event[2]==='PageView').length).toBe(1);
+    await expect.poll(()=>pixelEvents.filter(event=>event[0]==='init').length).toBe(1);
+    assert.equal(pixelEvents.filter(event=>event[2]==='PageView').length,0);
     assert.deepEqual(conversions(),[]);
     await page.locator('.report-payment-entry>.report-payment-button').click();
     const dialog=page.getByRole('dialog',{name:'解锁完整报告'});
@@ -945,9 +946,11 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     await expect(dialog.getByRole('textbox')).toHaveCount(0);
     await expect.poll(()=>calls.filter(call=>call.signature.includes(base+'/payment')).length).toBe(1);
     assert.deepEqual(conversions(),[]);
+    assert.equal(pixelEvents.filter(event=>event[2]==='PageView').length,0);
     await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
     await expect(page).toHaveURL(walletUrl);
     await expect.poll(conversions).toEqual([checkoutEvent]);
+    assert.equal(pixelEvents.filter(event=>event[2]==='PageView').length,1);
     assert.deepEqual(calls.filter(call=>call.signature.includes(base+'/payment')), [
       {signature:'POST '+base+'/payment',body:{}},
       {signature:'POST '+base+'/payment/start',body:{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'}},
@@ -966,6 +969,7 @@ test('the astrology checkout uses server contact without phone inputs and keeps 
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.locator('.report-claim-number')).toHaveText('65689');
     assert.deepEqual(conversions(),[checkoutEvent]);
+    assert.equal(pixelEvents.filter(event=>event[2]==='PageView').length,1);
     assert.equal(calls.filter(call=>call.signature==='POST '+base+'/payment').length,1);
     assert.equal(calls.filter(call=>call.signature==='POST '+base+'/payment/start').length,1);
   } finally {await page.close();}
@@ -1250,8 +1254,10 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
   const walletUrl='https://wallet.example.test/original-order';
   const trueMoneyUrl='https://wallet.example.test/truemoney-same-order';
   const checkoutCalls=[];
+  const paymentClickEvents=[];
   let paid=false;
   try {
+    await page.exposeFunction('recordPaymentClick',args=>paymentClickEvents.push(args));
     await page.route('**/*',async route=>{
       const request=route.request(),address=new URL(request.url());
       if(address.href===walletUrl||address.href===trueMoneyUrl)return route.fulfill({contentType:'text/html',body:'<h1>Original order</h1>'});
@@ -1278,6 +1284,9 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
+    await page.evaluate(()=>{
+      window.fateH5.trackCheckoutClick=(...args)=>window.recordPaymentClick(args);
+    });
     await page.locator('.report-payment-entry>.report-payment-button').click();
     const dialog=page.getByRole('dialog');
     const chooseMethod=scenario==='retry'||scenario==='prepared';
@@ -1286,6 +1295,7 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
     await expect(chooseMethod?pay:resume).toBeVisible();
     const preparation=scenario==='prepared'?[{method:'POST',path:'/payment',body:{}}]:[];
     await expect.poll(()=>checkoutCalls).toEqual(preparation);
+    assert.deepEqual(paymentClickEvents,[]);
     if(!chooseMethod)await expect(dialog.getByRole('radio')).toHaveCount(0);
     if(scenario==='resume'){
       for(const width of [320,390]){
@@ -1295,6 +1305,7 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
       }
     }
     await (chooseMethod?pay:resume).click();
+    await expect.poll(()=>paymentClickEvents).toEqual([[3200,'THB']]);
     if(scenario==='resume'||chooseMethod){
       await expect(page).toHaveURL(scenario==='resume'?walletUrl:trueMoneyUrl);
     }else if(scenario==='paid'){

@@ -265,7 +265,7 @@ function isFateMetaPage() {
   return fateMetaSite && ['/', '/index.html', '/report.html', '/thai-landing/', '/thai-landing/index.html', '/thai-landing/report.html'].includes(location.pathname);
 }
 let fateMetaPixelStarted = false;
-function trackFatePageView() {
+function prepareFateMetaPixel() {
   if (fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
   try {
     if (!window.fbq) {
@@ -285,18 +285,20 @@ function trackFatePageView() {
     window.fbq.disablePushState = true;
     window.fbq('set', 'autoConfig', false, fateMetaPixelId);
     window.fbq('init', fateMetaPixelId);
-    window.fbq('trackSingle', fateMetaPixelId, 'PageView');
     fateMetaPixelStarted = true;
   } catch {
     // A tracking failure must never block report generation.
   }
 }
-trackFatePageView();
+// Prepare the SDK before checkout so tracking never delays the wallet redirect.
+// Page views and checkout events are sent only by the actual pay/resume button.
+prepareFateMetaPixel();
 function trackFateCheckoutClick(amount, currency) {
   if (!fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
   if (!Number.isSafeInteger(amount) || amount <= 0 || currency !== 'THB') return;
   try {
-    // The pay button queues this synchronously; never wait for the Pixel before opening the wallet.
+    // Queue both requested events synchronously, before the payment request or redirect.
+    window.fbq('trackSingle', fateMetaPixelId, 'PageView');
     window.fbq('trackSingle', fateMetaPixelId, 'InitiateCheckout', { value: amount / 100, currency });
   } catch {
     // An unavailable or blocked Pixel must not interrupt payment.

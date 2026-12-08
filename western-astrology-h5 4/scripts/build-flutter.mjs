@@ -126,8 +126,7 @@ export async function buildLanding({release=false,noPub=false}={}){
   const formStyle = await readFile(path.join(flutterRoot,'web','birth-form.css'),'utf8');
   index=index.replace('<!-- FATE_BIRTH_COPY -->',()=>`<script>window.fateBirthCopies=${JSON.stringify(copies).replaceAll('<','\\u003c')}</script>`)
     .replace('<link rel="stylesheet" href="birth-form.css">',()=>`<style>${formStyle}</style>`);
-  const noScriptPixel = '<noscript><img src="/api/landing/pixel/page-view" width="1" height="1" alt="" style="display:none" referrerpolicy="no-referrer"></noscript>';
-  await writeFile(indexPath,index.replace('<!-- FATE_LANDING_PIXEL -->',noScriptPixel));
+  await writeFile(indexPath,index);
   // Landing, report, privacy and support are all React routes.
   await writeFile(path.join(generated,'report.html'),index);
   for (const page of ['privacy.html','support.html']) {

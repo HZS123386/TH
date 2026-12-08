@@ -13,7 +13,6 @@ from .schemas import Input
 
 NOTICE_VERSION = "h5-data-use-3"
 VISIT_RETENTION_SECONDS = 30 * 86400
-ASTRO_META_PIXEL_ID = "1140354352111829"
 Key = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
 _report_buttons = json.loads((Path(__file__).resolve().parents[1] / "content/report-buttons.json").read_text(encoding="utf-8"))
 REPORT_BUTTONS = [_report_buttons["lineMain"], _report_buttons["claimCopy"], *_report_buttons["hooks"]]
@@ -26,10 +25,6 @@ ALL_ASTRO_BUTTONS = [*ASTRO_BUTTONS, *({**item, "group": "LINE 报告领取", "p
 
 def owner_for(key):
     return "life:" + hashlib.sha256(key.encode()).hexdigest()
-
-
-def meta_tracking_opted_out(request: Request) -> bool:
-    return request.headers.get("sec-gpc") == "1" or request.headers.get("dnt") == "1"
 
 
 def device_from_headers(headers, *, distinguish_tablets=False):
@@ -259,14 +254,9 @@ def landing_router(service):
         return {"ok": True, "recorded": service.event(visit_id, body, owner_for(key))}
 
     @router.get("/pixel/page-view", response_class=Response, include_in_schema=False)
-    def no_script_page_view(request: Request):
-        headers = {"Cache-Control": "no-store"}
-        if (request.url.scheme != "https" or request.url.netloc != "ipplay.top"
-                or request.headers.get("sec-fetch-site") not in (None, "same-origin")
-                or meta_tracking_opted_out(request)):
-            return Response(status_code=204, headers=headers)
-        headers["Location"] = f"https://www.facebook.com/tr?id={ASTRO_META_PIXEL_ID}&ev=PageView&noscript=1"
-        return Response(status_code=302, headers=headers)
+    def retired_no_script_page_view():
+        # Cached HTML must not send a PageView without a deliberate payment click.
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @router.post("/pixel/add-to-cart", status_code=410, response_class=Response, include_in_schema=False)
     def retired_add_to_cart():
