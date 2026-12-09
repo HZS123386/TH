@@ -55,7 +55,7 @@
           event = {
             eventId: id(),
             eventTime: Math.floor(Date.now() / 1000),
-            sourcePath: location.pathname === '/' ? '/' : '/tarot/',
+            sourcePath: pixel.sourcePath ?? (location.pathname === '/' ? '/' : '/tarot/'),
             submitted: false,
           };
           events.add(event, revealKey);

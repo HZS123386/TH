@@ -93,18 +93,20 @@ declare global {
       reportVisible?:(event:'preview_visible'|'full_visible',reportId:string,durationMs:number)=>void;
       recordVisit:()=>void;
       onVisitTotal:(listener:(total:number)=>void)=>()=>void;
+      trackReveal:()=>void;
     };
-    TarotPixel?:{id:string; retryPageView?:()=>Promise<boolean>; trackPurchase:(event:PurchaseEvent)=>void};
+    TarotPixel?:{id:string; sourcePath?:'/'; retryPageView?:()=>Promise<boolean>; trackPurchase:(event:PurchaseEvent)=>void};
     fbq?:((...args:unknown[])=>void)&{callMethod?:(...args:unknown[])=>void;queue?:unknown[][];push?:unknown;loaded?:boolean;version?:string;disablePushState?:boolean};
     _fbq?:Window['fbq'];
   }
 }
 
-const lineClaim = /^\/tarot-free(?:\/|$)/.test(location.pathname);
+const lineClaim = /^\/tarot-free(?:\/|$)/.test(location.pathname)||
+  (location.pathname==='/'&&['fatespread.top','www.fatespread.top'].includes(location.hostname));
 const STORAGE_KEY = lineClaim?'fate-mira-tarot-free':'fate-mira-react-v2';
 const PAYMENT_HANDOFF_KEY = 'fate-mira-payment-handoff';
 const MAX_RECENT_REPORTS = 12;
-const PIXEL_ID = '4517930138423951';
+const PIXEL_ID = lineClaim?'1296822022649363':'4517930138423951';
 const PURCHASE_PIXEL_ID = '1021036334378854';
 const keepReports = (reports:Report[]) => reports.filter((report,index)=>index<MAX_RECENT_REPORTS||report.checkoutStarted);
 
@@ -168,6 +170,7 @@ function startPixel() {
   };
   window.TarotPixel = {
     id:PIXEL_ID,
+    sourcePath:lineClaim?'/':undefined,
     retryPageView:load,
     trackPurchase({event_id:eventId,value,currency}) {
       const fbq = window.fbq;
@@ -443,7 +446,9 @@ function Draw({language,draft,reflecting,planningError,onRetry,onSelection,onRev
     finally{pending.current=false;setBusy(false)}
   }
   const reveal=()=>{
-    if (drawReady&&!draft.revealRequested&&selected.length===spread.count)onReveal(deck,selected);
+    if (!drawReady||draft.revealRequested||selected.length!==spread.count)return;
+    if (lineClaim&&question)window.TarotAnalytics?.trackReveal();
+    onReveal(deck,selected);
   };
   if(reflecting)return <main id="app" tabIndex={-1}>
     <div className="flow-shell reflection-shell">
