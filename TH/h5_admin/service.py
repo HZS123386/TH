@@ -1,4 +1,5 @@
 """Authenticated operations on the existing H5 records and services."""
+import asyncio
 from datetime import date, datetime, timedelta
 import hashlib
 import hmac
@@ -216,7 +217,8 @@ def digest(value):
 
 
 class H5Admin:
-    def __init__(self, store, settings, reports):
+    def __init__(self, store, settings, reports, *, tarot_readings=None):
+        self.tarot_readings = tarot_readings
         self.store, self.settings, self.reports = store, settings, reports
 
     def record_failure(self, request, status, duration_ms):
@@ -593,8 +595,9 @@ class H5Admin:
         with self.store.connect() as db:
             row = db.execute(
                 """
-                SELECT t.claim_code, t.report_id, t.question, t.topic, t.spread_id, t.language, t.cards,
-                       t.created_at, t.accepted_at, t.sent_at, t.paid_reading, p.reference AS order_reference,
+                SELECT t.request_hash, t.claim_code, t.report_id, t.question, t.topic, t.spread_id, t.language, t.cards,
+                       t.created_at, t.accepted_at, t.sent_at, t.paid_reading, t.checkout_requested,
+                       p.reference AS order_reference,
                        p.sunlands_order_number, p.sunlands_pay_number, p.sunlands_order,
                        p.provider_order, p.amount AS order_amount
                 FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
@@ -603,7 +606,20 @@ class H5Admin:
                 (code, code),
             ).fetchone()
             self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "查询塔罗订单或领取登记", found=row is not None)
+            if row is not None:
+                request_hash = row.pop("request_hash")
+                if self.tarot_readings and self.settings.tarot_line_claim_enabled and not row["checkout_requested"] and row["paid_reading"] is None:
+                    formal = self.tarot_readings.formal_line_receipt(db, request_hash)
+                    if formal and formal["failure_code"]:
+                        row["report_error"] = formal["failure_code"]
+                        row["frozen_review_requested"] = self.frozen_review_requested(db, row["claim_code"])
+                        row["can_resume_frozen"] = (self.tarot_readings.can_resume_frozen(formal)
+                                                    and not row["frozen_review_requested"])
         if row:
+            checkout_requested = row.pop("checkout_requested")
+            if (self.settings.tarot_line_claim_enabled and not checkout_requested
+                    and row["paid_reading"] is None and row["sent_at"] is None):
+                row["line_report_pending"] = True
             reference = row.pop("order_reference")
             group_order = row.pop("sunlands_order_number")
             pay_number = row.pop("sunlands_pay_number")
@@ -654,15 +670,48 @@ class H5Admin:
     def update_tarot_receipt(self, body, actor):
         with self.store.connect() as db:
             row = db.execute(
-                """SELECT t.accepted_at, t.sent_at FROM tarot_receipts t WHERE t.claim_code=%s
+                """SELECT t.accepted_at, t.sent_at, t.request_hash, t.checkout_requested,
+                          t.paid_reading IS NOT NULL AS report_ready
+                   FROM tarot_receipts t WHERE t.claim_code=%s
                    AND (NOT t.checkout_requested OR (t.paid_reading IS NOT NULL AND EXISTS (
                        SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash AND p.provider_order IS NOT NULL
                    ))) FOR UPDATE""", (body.code,),
             ).fetchone()
             if row is None:
                 raise HTTPException(404, "admin_tarot_receipt_not_found")
-            if body.action == "mark_sent" and row["accepted_at"] is None:
-                raise HTTPException(409, "admin_tarot_receipt_not_accepted")
+            request_hash = row.pop("request_hash")
+            checkout_requested = row.pop("checkout_requested")
+            report_ready = row.pop("report_ready")
+            needs_line_report = (self.settings.tarot_line_claim_enabled and not checkout_requested
+                                 and not report_ready and row["sent_at"] is None)
+            if body.action in ("resume_frozen", "frozen_review"):
+                if not needs_line_report or self.tarot_readings is None:
+                    return row, None
+                formal = self.tarot_readings.formal_line_receipt(db, request_hash)
+                if not formal or not formal["failure_code"]:
+                    return row, None
+                review_requested = self.frozen_review_requested(db, body.code)
+                if body.action == "frozen_review":
+                    if not body.note.strip():
+                        raise HTTPException(422, "admin_tarot_review_note_required")
+                    if not review_requested:
+                        self.audit_tarot_receipt(db, actor, body.code, "tarot_frozen_review_requested", body.note.strip())
+                    return row, None
+                if review_requested or not self.tarot_readings.can_resume_frozen(formal):
+                    raise HTTPException(409, "admin_tarot_review_unavailable")
+                key = (formal["report_id"], formal["input_hash"])
+                if not self.tarot_readings.resume_frozen_receipt(db, key, request_hash, "tarot:" + request_hash):
+                    return row, None
+                if row["accepted_at"] is None:
+                    row["accepted_at"] = time.time()
+                    db.execute("UPDATE tarot_receipts SET accepted_at=%s WHERE claim_code=%s", (row["accepted_at"], body.code))
+                self.audit_tarot_receipt(db, actor, body.code, "tarot_frozen_resumed", "保留已展示正文并继续生成")
+                return row, request_hash
+            if body.action == "mark_sent":
+                if row["accepted_at"] is None:
+                    raise HTTPException(409, "admin_tarot_receipt_not_accepted")
+                if needs_line_report:
+                    raise HTTPException(409, "admin_tarot_report_not_ready")
             field, note = (
                 ("accepted_at", "客服已在 LINE 收到塔罗编号")
                 if body.action == "accept" else ("sent_at", "客服已在 LINE 手工发送塔罗报告")
@@ -671,7 +720,13 @@ class H5Admin:
                 row[field] = max(time.time(), row["accepted_at"] or 0)
                 db.execute(f"UPDATE tarot_receipts SET {field}=%s WHERE claim_code=%s", (row[field], body.code))
                 self.audit_tarot_receipt(db, actor, body.code, f"tarot_receipt_{body.action}", note)
-        return row
+        return row, request_hash if needs_line_report else None
+
+    @staticmethod
+    def frozen_review_requested(db, code):
+        return db.execute("""
+            SELECT 1 FROM admin_audit WHERE report_id=%s AND action='tarot_frozen_review_requested' AND status='succeeded' LIMIT 1
+        """, (code,)).fetchone() is not None
 
     def line_contact_report(self, report_id):
         with self.store.connect() as db:
@@ -981,7 +1036,7 @@ class H5Admin:
                 db.execute("UPDATE admin_audit SET status=%s,code=%s WHERE id=%s", (status, code, identifier))
 
 
-def admin_router(service):
+def admin_router(service, tarot_readings):
     router = APIRouter(prefix="/api/admin", tags=["H5 administration"])
 
     def only_admin(current=Depends(service.session)):
@@ -1099,8 +1154,11 @@ def admin_router(service):
         return result
 
     @router.post("/line-contacts/tarot-status")
-    def update_tarot_receipt(body: TarotReceiptAction, current=Depends(service.write_session)):
-        return service.update_tarot_receipt(body, current["username"])
+    async def update_tarot_receipt(body: TarotReceiptAction, current=Depends(service.write_session)):
+        result, request_hash = await asyncio.to_thread(service.update_tarot_receipt, body, current["username"])
+        if request_hash:
+            tarot_readings.queue_checkout(request_hash)
+        return result
 
     return router
 

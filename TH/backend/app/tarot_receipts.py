@@ -49,7 +49,8 @@ class TarotReceiptLookup(Input):
 
 class TarotReceiptAction(Input):
     code: str = Field(pattern=rf"^{CLAIM_CODE_FORMAT}$")
-    action: Literal["accept", "mark_sent"]
+    action: Literal["accept", "mark_sent", "resume_frozen", "frozen_review"]
+    note: str = Field(default="", max_length=240)
 
 
 def tarot_receipt_router(readings, payments):
@@ -141,9 +142,12 @@ def tarot_receipt_router(readings, payments):
                 "order_reference": order["reference"], **payments.tarot_wallet_status(order)}
 
     @router.post(RECEIPT_PATH)
-    def register_receipt(body: TarotReceiptInput, request: Request):
+    def register_receipt(body: TarotReceiptInput, request: Request, line_claim: bool = False):
         same_origin(request)
-        if settings.tarot_checkout_enabled:
+        if line_claim:
+            if not settings.tarot_line_claim_enabled:
+                raise HTTPException(404, "tarot_line_claim_unavailable")
+        elif settings.tarot_checkout_enabled:
             raise HTTPException(403, "tarot_payment_required")
         receipt = receipt_for(body, store.hash(body.request_key))
         return {"claim_code": receipt["claim_code"]}

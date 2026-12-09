@@ -1,4 +1,4 @@
-import {type CSSProperties, type ReactNode, type RefObject, FormEvent, useEffect, useMemo, useRef, useState} from 'react';
+import {type CSSProperties, type ReactNode, type RefObject, FormEvent, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 
 type Language = 'zh' | 'th';
@@ -15,9 +15,12 @@ type PositionPlan = {sequence:number; name:Localized; question:Localized};
 type QuestionPlan = {core_question:string|null; intent:Intent|null; question_context?:QuestionContext;
   analysis:Localized; positions:PositionPlan[]};
 type DrawReference = {request_key:string; revision:number; report_id:string};
+type DrawPlanning = {reference:DrawReference; language:Language};
+type TarotStreamEvent = {type:string; spread_id?:string};
 type EntryMode = 'question-first'|'cards-first';
 type Clarification = {prompt:Localized;options:{label:Localized;question:Localized}[]};
 type DrawDraft = {question:string; topic:string; spreadId:string; background:string; plan?:QuestionPlan; reference?:DrawReference;
+  planning?:DrawPlanning; spreadLocked?:boolean; revealRequested?:boolean;
   entryMode?:EntryMode; originalQuestion?:string; deck?:CardPick[]; selected?:number[]};
 type Report = {
   id:string; topic:string; question:string; spreadId:string; cards:CardPick[]; created:number;
@@ -50,7 +53,7 @@ type Payment = {
 type PaymentKey = {request_key:string;report_id:string};
 type PaymentReturnKey = {return_token:string;report_id:string};
 type PaymentPayload = PaymentKey & {question:string; language:Language; topic:string; spread_id:string; cards:CardPick[]};
-type View = 'home' | 'spread' | 'draw' | 'reflection' | 'report' | 'archive' | 'guide' | 'chat';
+type View = 'home' | 'draw' | 'reflection' | 'report' | 'archive' | 'guide' | 'chat';
 
 declare global {
   interface Navigator { globalPrivacyControl?: boolean }
@@ -67,18 +70,19 @@ declare global {
       validCards:(cards:unknown,count:number)=>boolean;
       spreads:Record<string,Spread>;
       questionSpreads:Spread[];
-      localizeSpreadReferences:(text:string,language:Language)=>string;
     };
     TarotReading:{
       build:(report:Report,language:Language,paidReading?:PaidReading)=>Reading;
+      readTarotEvents:<T>(response:Response,onEvent:(event:TarotStreamEvent)=>void)=>Promise<T>;
       requestOverview:{
         (report:Report,language:Language,fullReportTest:true,onCard?:(index:number,text:string)=>void):Promise<PaidReading>;
-        (report:Report,language:Language,fullReportTest?:false,onCard?:(index:number,text:string)=>void):Promise<Overview|null>;
+        (report:Report,language:Language,fullReportTest?:false,onCard?:(index:number,text:string)=>void,
+          previous?:Record<number,string>):Promise<Overview|null>;
       };
     };
     TarotLine:{
       addFriendUrl:string; qrPath:string; newRequestKey:()=>string; receiptCode:(report:Report)=>string;
-      register:(report:Report,language:Language)=>Promise<string>;
+      register:(report:Report,language:Language,lineClaim?:boolean)=>Promise<string>;
       defaultPaymentMethod:PaymentMethod; paymentMethods:Record<PaymentMethod,{label:string;icon:string}>;
       paymentReportKey:(report:Report)=>PaymentKey; paymentPayload:(report:Report)=>PaymentPayload;
       requestPayment():Promise<PaymentOptions>;
@@ -96,7 +100,8 @@ declare global {
   }
 }
 
-const STORAGE_KEY = 'fate-mira-react-v2';
+const lineClaim = /^\/tarot-free(?:\/|$)/.test(location.pathname);
+const STORAGE_KEY = lineClaim?'fate-mira-tarot-free':'fate-mira-react-v2';
 const PAYMENT_HANDOFF_KEY = 'fate-mira-payment-handoff';
 const MAX_RECENT_REPORTS = 12;
 const PIXEL_ID = '4517930138423951';
@@ -120,8 +125,8 @@ function capturePaymentReturn() {
   try { return {reportId,token:sessionStorage.getItem(storageKey)||undefined} } catch { return {reportId} }
 }
 
-const paymentReturn = capturePaymentReturn();
-const fullReportTest=location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)&&
+const paymentReturn = lineClaim?undefined:capturePaymentReturn();
+const fullReportTest=!lineClaim&&location.protocol==='http:'&&['127.0.0.1','localhost'].includes(location.hostname)&&
   new URLSearchParams(location.search).get('full_report_test')==='1';
 
 function startPixel() {
@@ -257,18 +262,30 @@ function ClarificationOptions({choice,language,onChoose,onKeep}:{choice:Clarific
   </section>;
 }
 
-async function postTarot<T>(action:string, body:unknown, signal=AbortSignal.timeout(20000)):Promise<T> {
+async function postTarot<T>(action:string, body:unknown, signal=AbortSignal.timeout(20000),
+  onEvent?:(event:TarotStreamEvent)=>void):Promise<T> {
   const response=await fetch(`/api/tarot/${action}`,{
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body), signal,
+    method:'POST', headers:{'Content-Type':'application/json',...(onEvent?{Accept:'text/event-stream'}:{})},
+    body:JSON.stringify(body), signal,
   });
   if(!response.ok)throw new Error(`Tarot ${action} failed`);
+  if(onEvent&&response.headers.get('content-type')?.includes('text/event-stream')){
+    const result=await window.TarotReading.readTarotEvents<{analysis:T}>(response,onEvent);
+    return result.analysis;
+  }
   return response.status===204?undefined as T:response.json();
+}
+
+function newDrawReference():DrawReference {
+  const key=window.TarotLine.newRequestKey;
+  return {request_key:key(),revision:1,report_id:`MIRA-${key().toUpperCase()}`};
 }
 
 function useHashRoute(reports:Report[]) {
   const parse = (): {view:View; id?:string} => {
     const [raw,id] = location.hash.slice(1).split('/');
-    if(raw==='spread'||raw==='draw'||raw==='reflection'||raw==='archive'||raw==='guide')return {view:raw};
+    if(raw==='spread'||raw==='draw')return {view:'draw'};
+    if(raw==='reflection'||raw==='archive'||raw==='guide')return {view:raw};
     if((raw==='report'||raw==='chat')&&id){
       try{return {view:raw,id:decodeURIComponent(id)}}catch{return {view:'home'}}
     }
@@ -286,14 +303,10 @@ function useHashRoute(reports:Report[]) {
   return route;
 }
 
-function Header({language,consulting,setLanguage,onArchive}:{language:Language;consulting:boolean;setLanguage:(value:Language)=>void;onArchive:()=>void}) {
+function Header({language,setLanguage,onArchive}:{language:Language;setLanguage:(value:Language)=>void;onArchive:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   return <header className="site-header" id="site-header">
-    {consulting?<div className="spread-session">
-      <a className="icon-button spread-session-back" href="#home" aria-label={t('返回','กลับ')}><Icon name="back"/></a>
-      <span className="spread-session-portrait"><img src="assets/mira-home-cutout.webp" width="32" height="32" alt=""/></span>
-      <span className="spread-session-name"><strong>{t('月光米拉','มิรา')}</strong><small>{t('塔罗咨询中','กำลังปรึกษาไพ่')}</small></span>
-    </div>:<a className="brand" href="#home" aria-label={t('FATE 首页','หน้าแรก FATE')}><span>✦ FATE</span><small>TAROT STUDIO</small></a>}
+    <a className="brand" href="#home" aria-label={t('FATE 首页','หน้าแรก FATE')}><span>✦ FATE</span><small>TAROT STUDIO</small></a>
     <div className="header-actions">
       <button className="icon-button" type="button" onClick={onArchive} aria-label={t('我的报告','คำอ่านของฉัน')}><Icon name="book"/></button>
       <button className="lang-switch" type="button" onClick={()=>setLanguage(language==='zh'?'th':'zh')}>{language==='zh'?'中文 / TH':'ไทย / 中文'}</button>
@@ -308,26 +321,22 @@ function DrawPresence({language,visitTotal}:{language:Language;visitTotal:number
   return <p className="draw-presence">{prefix}<span data-tarot-visit-total="">{visitTotal}</span>{suffix}</p>;
 }
 
-function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTotal:number;
-  onStart:(question:string,topic:string,original?:string)=>void;onPrivacy:()=>void}) {
+function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:Language;visitTotal:number;
+  initialQuestion:string;onStart:(question:string,topic:string)=>void;onPrivacy:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const prompts=window.TAROT_CONTENT.studioPrompts;
-  const [question,setQuestion]=useState('');
+  const [question,setQuestion]=useState(initialQuestion);
   const [batch,setBatch]=useState(0);
-  const [choice,setChoice]=useState<Clarification|null>(null);
   const [motionEnabled,setMotionEnabled]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const input=useRef<HTMLTextAreaElement>(null);
   useEffect(()=>{
     document.body.classList.toggle('motion-paused',!motionEnabled);
     return()=>document.body.classList.remove('motion-paused');
   },[motionEnabled]);
-  const begin=(value:string)=>onStart(value,'general',question.trim());
   const submit=(event:FormEvent)=>{
     event.preventDefault();
     const value=question.trim();
-    if(!value)return;
-    const result=window.TarotCore.clarifyQuestion(value);
-    if(result)setChoice(result);else begin(value);
+    if(value)onStart(value,'general');
   };
   return <main id="app" tabIndex={-1} className="studio-shell">
     <div className="studio-welcome">
@@ -350,7 +359,7 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
       <h2 className="sr-only" id="topics-title">{t('不知道怎么问？','ยังไม่รู้จะถามอะไร?')}</h2>
       <div className="suggestion-list" id="studio-suggestion-list" aria-live="polite">
         {prompts[batch].map(item=><button type="button" key={item.zh} className="suggestion-row" onClick={()=>{
-          setQuestion(localText(item,language));setChoice(null);input.current?.focus();
+          setQuestion(localText(item,language));input.current?.focus();
         }}><span>{localText(item,language)}</span><Icon name="arrow"/></button>)}
       </div>
       <button type="button" className="suggestion-swap" aria-controls="studio-suggestion-list" onClick={()=>setBatch(value=>(value+1)%prompts.length)}><Icon name="refresh"/>{t('换一换','เปลี่ยน')}</button>
@@ -365,11 +374,10 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
           <label className="sr-only" htmlFor="question-text">{t('和米拉说说，你在意的事','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง')}</label>
           <div className="composer-box">
             <textarea ref={input} id="question-text" required maxLength={180} rows={2} value={question}
-              onChange={event=>{setQuestion(event.target.value);setChoice(null)}} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
+              onChange={event=>setQuestion(event.target.value)} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
             <button className="composer-submit" type="submit" hidden={!question.trim()} aria-label={t('提问抽牌','ถามแล้วเลือก')}><Icon name="send"/></button>
           </div>
           <div className="field-meta"><span id="character-count">{question.length}/180</span></div>
-          {choice&&<ClarificationOptions choice={choice} language={language} onChoose={begin} onKeep={()=>begin(question.trim())}/>}
           <p className="studio-ai-note">{t('以上内容均由AI生成，仅供参考和借鉴','เนื้อหาข้างต้นสร้างโดย AI ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p>
         </form>
       </section>
@@ -378,137 +386,18 @@ function Home({language,visitTotal,onStart,onPrivacy}:{language:Language;visitTo
   </main>;
 }
 
-function SpreadAnalysis({language,draft,onConfirm}:{language:Language;draft:DrawDraft;
-  onConfirm:(spreadId:string,background:string,plan:QuestionPlan)=>Promise<void>}) {
-  const t=(zh:string,th:string)=>language==='th'?th:zh;
-  const {spreads,questionSpreads,localizeSpreadReferences}=window.TarotCore;
-  const [background,setBackground]=useState(draft.background);
-  const [backgroundText,setBackgroundText]=useState(draft.background);
-  const picker=useRef<HTMLDialogElement>(null);
-  const backgroundDialog=useRef<HTMLDialogElement>(null);
-  const [selected,setSelected]=useState(draft.reference?draft.spreadId:'');
-  const [result,setResult]=useState<{key:string;answer:{id:string;plan:QuestionPlan}|null}|null>(null);
-  const [saveFailed,setSaveFailed]=useState(false);
-  const [retry,setRetry]=useState(0);
-  const [saving,setSaving]=useState(false);
-  const pending=useRef(false);
-  const previous=useRef(draft.plan?{background:draft.background,plan:draft.plan}:null);
-  const original=draft.originalQuestion||draft.question;
-  const analysisKey=JSON.stringify([original,draft.question,background,language,selected,retry]);
-  // Changing the input hides the previous result before the next request starts.
-  const resolved=result?.key===analysisKey?result:null;
-  const answer=resolved?.answer;
-
-  useEffect(()=>{
-    const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),26000);
-    let current=true;
-    setSaveFailed(false);
-    const earlier=previous.current?.background===background?previous.current.plan:null;
-    const input=selected?{
-      spread_id:selected,position_names:spreads[selected].positions,
-      ...(earlier?.core_question?{core_question:earlier.core_question,intent:earlier.intent,
-        question_context:earlier.question_context}:{}),
-    }:{spread_options:Object.fromEntries(questionSpreads.map(spread=>[spread.id,spread.positions]))};
-    void postTarot<{spread_id?:string;plan?:QuestionPlan}>('question-analysis',
-      {question:original,clarified_question:original===draft.question?undefined:draft.question,background,language,...input},controller.signal).then(result=>{
-      if(!current)return;
-      const id=selected||result.spread_id||'';
-      if(!result.plan||!spreads[id]||result.plan.positions.length!==spreads[id].count)throw new Error('Invalid position plan');
-      previous.current={background,plan:result.plan};
-      setResult({key:analysisKey,answer:{id,plan:result.plan}});
-    }).catch(()=>{if(current)setResult({key:analysisKey,answer:null})}).finally(()=>clearTimeout(timer));
-    return()=>{current=false;clearTimeout(timer);controller.abort()};
-  },[analysisKey,background,draft.question,language,original,questionSpreads,selected,spreads]);
-
-  async function confirm() {
-    if(!answer||pending.current)return;
-    pending.current=true;
-    setSaving(true);
-    setSaveFailed(false);
-    try{await onConfirm(answer.id,background,answer.plan)}
-    catch{setSaveFailed(true)}
-    finally{pending.current=false;setSaving(false)}
-  }
-
-  const currentId=answer?.id||selected;
-  return <main id="app" tabIndex={-1}>
-    <div className="flow-shell spread-analysis">
-      <div className="spread-analysis-thread">
-        <p className="spread-question">{original}</p>
-        <div aria-live="polite">
-          {answer?<div className="spread-analysis-result">
-            <section className="spread-analysis-response" aria-labelledby="spread-analysis-title">
-              <h1 id="spread-analysis-title">{t('问题分析','ทำความเข้าใจคำถาม')}</h1>
-              <p className="spread-analysis-reason">{localizeSpreadReferences(localText(answer.plan.analysis,language),language)}</p>
-              <button className="spread-analysis-choice" type="button" disabled={saving} aria-haspopup="dialog" aria-controls="spread-picker"
-                onClick={()=>picker.current?.showModal()}>
-                <span className="spread-analysis-label">{t('当前牌阵','ผังไพ่ที่เลือก')}</span>
-                <span className="spread-analysis-change">
-                  {!selected&&<span className="spread-recommendation">{t('推荐','แนะนำ')}</span>}
-                  <strong>{localText(spreads[answer.id].name,language)}</strong>
-                  <small>{spreads[answer.id].count} {t('张','ใบ')}</small>
-                </span>
-              </button>
-            </section>
-            <section className="spread-analysis-confirm" aria-labelledby="spread-confirm-title">
-              <h2 id="spread-confirm-title">{t('你的问题','คำถามของคุณ')}</h2>
-              <p>{draft.question}</p>
-            </section>
-          </div>:resolved?<div className="spread-analysis-error">
-            <p>{t('米拉暂时没能准备好解读，你可以再试一次。','มิรายังเตรียมคำอ่านไม่สำเร็จ ลองใหม่อีกครั้งได้')}</p>
-            <button type="button" className="text-button spread-analysis-retry" onClick={()=>setRetry(value=>value+1)}>{t('重试','ลองใหม่')}</button>
-            <button type="button" className="text-button spread-analysis-retry" aria-haspopup="dialog" aria-controls="spread-picker"
-              onClick={()=>picker.current?.showModal()}>{t('选择牌阵','เลือกผังไพ่')}</button>
-          </div>:<p className="spread-analysis-status" role="status">
-            <span className="tarot-card-writing" aria-hidden="true"><i/><i/><i/></span>
-            {t('正在分析问题…','กำลังวิเคราะห์คำถาม…')}
-          </p>}
-        </div>
-      </div>
-      {answer&&<footer className="spread-analysis-actions">
-        {!background&&<p className="spread-background-hint">{t('有哪段经过想让米拉一起考虑？','มีรายละเอียดอะไรที่อยากให้มิราช่วยพิจารณาไหม?')}</p>}
-        <button type="button" className="text-button spread-background-button" disabled={saving} aria-haspopup="dialog" aria-controls="spread-background"
-          onClick={()=>{setBackgroundText(background);backgroundDialog.current?.showModal()}}>
-          <Icon name="chat"/>{t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')}
-          {background&&<small>{t('已填写','เพิ่มแล้ว')}</small>}
-        </button>
-        {saveFailed&&<p role="alert">{t('暂时无法保存抽牌信息，请重试。','บันทึกข้อมูลการเลือกไพ่ไม่ได้ กรุณาลองใหม่')}</p>}
-        <button type="button" className="primary full" disabled={saving} onClick={()=>void confirm()}>
-          {saving?t('正在保存…','กำลังบันทึก…'):t('开始抽牌','เริ่มเลือกไพ่')}
-        </button>
-      </footer>}
-      <Sheet dialog={picker} id="spread-picker" title={t('选择牌阵','เลือกผังไพ่')} closeLabel={t('关闭','ปิด')}>
-        <div className="spread-picker-list">{questionSpreads.map(spread=><button type="button" key={spread.id}
-          className={spread.id===currentId?'selected':''} aria-pressed={spread.id===currentId}
-          onClick={()=>{if(spread.id!==currentId)setSelected(spread.id);picker.current?.close()}}>
-          <span><strong>{localText(spread.name,language)}</strong><small>{localText(spread.description,language)}</small></span>
-          <span className="spread-mini-cards" data-spread-layout={spread.layout||'row'} aria-hidden="true">
-            {spread.positions.map((_,index)=><i key={index}>✦</i>)}
-          </span>
-        </button>)}</div>
-      </Sheet>
-      <Sheet dialog={backgroundDialog} id="spread-background" title={t('补充背景（可选）','เพิ่มบริบท (ไม่บังคับ)')} closeLabel={t('关闭','ปิด')}>
-        <form id="spread-background-form" onSubmit={event=>{
-          event.preventDefault();setBackground(backgroundText.trim());backgroundDialog.current?.close();
-        }}>
-          <label className="field-label" htmlFor="spread-background-text">{t('有什么和问题有关的细节，可以补在这里。','เล่ารายละเอียดที่เกี่ยวข้องกับคำถามได้ที่นี่')}</label>
-          <textarea id="spread-background-text" rows={3} maxLength={240} value={backgroundText} onChange={event=>setBackgroundText(event.target.value)}/>
-          <button type="submit" className="primary full">{t('保存背景','บันทึกบริบท')}</button>
-        </form>
-      </Sheet>
-    </div>
-  </main>;
-}
-
-function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
-  onComplete:(cards:CardPick[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
+function Draw({language,draft,reflecting,planningError,onRetry,onSelection,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
+  planningError:boolean;onRetry:()=>void;
+  onSelection:(deck:CardPick[],selected:number[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
   onReflect:(question:string,cards:CardPick[],original?:string)=>Promise<void>}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const {question}=draft;
   const spread=window.TarotCore.spreads[draft.spreadId];
-  const [deck,setDeck]=useState<CardPick[]>(()=>draft.deck||window.TarotCore.shuffle());
-  const [selected,setSelected]=useState<number[]>(()=>draft.selected||[]);
+  const drawReady=!question||draft.spreadLocked||Boolean(draft.reference&&draft.plan);
+  const [initialDeck]=useState<CardPick[]>(()=>draft.deck||window.TarotCore.shuffle());
+  const deck=draft.deck||initialDeck;
+  const selected=draft.selected||[];
+  const fanRows=useMemo(()=>window.TarotCore.deckFanRows(),[]);
   const [reflection,setReflection]=useState('');
   const [reflectionChoice,setReflectionChoice]=useState<Clarification|null>(null);
   const [busy,setBusy]=useState(false);
@@ -525,8 +414,8 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   useEffect(()=>()=>shuffleMotion.current?.cancel(),[]);
 
   function shuffleCards() {
-    setDeck(window.TarotCore.shuffle());
-    setSelected([]);
+    if(!drawReady||draft.revealRequested)return;
+    onSelection(window.TarotCore.shuffle(),[]);
     shuffleMotion.current?.cancel();
     if(motionEnabled&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
       shuffleMotion.current=deckGrid.current?.animate?.([
@@ -539,8 +428,10 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   }
 
   function selectCard(index:number) {
-    setSelected(current=>current.includes(index)?current.filter(value=>value!==index)
-      :current.length<spread.count?[...current,index]:current);
+    if(!drawReady||draft.revealRequested)return;
+    const next=selected.includes(index)?selected.filter(value=>value!==index)
+      :selected.length<spread.count?[...selected,index]:selected;
+    onSelection(deck,next);
   }
   async function finishReflection(prompt:string,original=prompt) {
     if(pending.current)return;
@@ -552,8 +443,7 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
     finally{pending.current=false;setBusy(false)}
   }
   const reveal=()=>{
-    if (selected.length!==spread.count) return;
-    if(question)onComplete(selectedCards);else onReveal(deck,selected);
+    if (drawReady&&!draft.revealRequested&&selected.length===spread.count)onReveal(deck,selected);
   };
   if(reflecting)return <main id="app" tabIndex={-1}>
     <div className="flow-shell reflection-shell">
@@ -598,44 +488,53 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
   return <main id="app" tabIndex={-1}>
     <div className="flow-shell draw-shell compact-draw">
       <header className="draw-topbar">
-        <a className="back-button" href={question?'#spread':'#home'} aria-label={t('返回','กลับ')}><Icon name="back"/></a>
+        <a className="back-button" href="#home" aria-label={t('返回','กลับ')}><Icon name="back"/></a>
         <h1>{t('让问题在心中浮现','นึกถึงคำถามในใจ')}</h1>
       </header>
-      <p className="draw-step" role="status">
-        {remaining?t(`抽第${selected.length+1}张牌`,`เลือกไพ่ใบที่ ${selected.length+1}`):t('选牌完成','เลือกไพ่ครบแล้ว')}
-      </p>
+      <div className="draw-step">
+        <span role="status">
+          {planningError?t('暂时无法完成问题分析。','ยังวิเคราะห์คำถามไม่สำเร็จ'):
+            draft.revealRequested?t('正在完成问题分析，报告会自动打开…','กำลังวิเคราะห์คำถาม แล้วจะเปิดคำอ่านให้โดยอัตโนมัติ…'):
+            !drawReady?t('正在分析问题…','กำลังวิเคราะห์คำถาม…'):
+            <>{question&&<>{localText(spread.name,language)} · </>}
+              {remaining?t(`抽第${selected.length+1}张牌`,`เลือกไพ่ใบที่ ${selected.length+1}`):t('选牌完成','เลือกไพ่ครบแล้ว')}</>}
+        </span>
+        {planningError&&<button className="draw-plan-retry text-button" type="button" onClick={onRetry}>
+          {t('重试','ลองใหม่')}
+        </button>}
+      </div>
       <div className="draw-stage">
-        <div className="selected-slots" data-count={spread.count} data-labels="below" data-spread-layout={spread.layout||'row'}
+        {drawReady&&<div className="selected-slots" data-count={spread.count} data-labels="below" data-spread-layout={spread.layout||'row'}
           aria-label={t('牌位','ตำแหน่งไพ่')} aria-live="polite">
           {labels.map((label,index)=><div className="draw-slot" key={index}>
             <div className={`card-slot${selectedCards[index]?' filled':''}`} title={label}>
               {selectedCards[index]?<button type="button" className="slot-remove"
                 aria-label={t(`重新选择第${index+1}张牌 · ${label}`,`เลือกใหม่ใบที่ ${index+1} · ${label}`)}
-                onClick={()=>selectCard(selected[index])}>{back}</button>:<span className="slot-empty" aria-hidden="true">◇</span>}
+                disabled={draft.revealRequested} onClick={()=>selectCard(selected[index])}>{back}</button>:<span className="slot-empty" aria-hidden="true">◇</span>}
             </div>
             <span className="slot-label">{label}</span>
           </div>)}
-        </div>
+        </div>}
         <div className="deck-toolbar">
-          <strong>{t('已选','เลือกแล้ว')} <b>{selected.length}</b> / {spread.count}</strong>
+          {drawReady&&<strong>{t('已选','เลือกแล้ว')} <b>{selected.length}</b> / {spread.count}</strong>}
           <div className="deck-tools">
             <button type="button" className="text-button motion-toggle" aria-pressed={motionEnabled} onClick={()=>{
               if(motionEnabled)shuffleMotion.current?.cancel();
               setMotionEnabled(!motionEnabled);
             }}>{motionEnabled?t('暂停动效','หยุดภาพ'):t('开启动效','เปิดภาพ')}</button>
-            <button type="button" className="text-button" onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
+            <button type="button" className="text-button" disabled={!drawReady||draft.revealRequested} onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
           </div>
         </div>
-        <p className="draw-motion-status">{remaining?t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')
-          :t('牌已选好，可以亮牌。','เลือกครบแล้ว เปิดไพ่ได้เลย')}</p>
+        {drawReady&&!draft.revealRequested&&<p className="draw-motion-status">{remaining?t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')
+          :t('牌已选好，可以亮牌。','เลือกครบแล้ว เปิดไพ่ได้เลย')}</p>}
         <div ref={deckGrid} className="deck-grid" aria-label={t('塔罗牌组','สำรับไพ่ทาโรต์')}>
-          {window.TarotCore.deckFanRows().map((row,rowIndex)=><div className="deck-fan-row" key={rowIndex}>
+          {fanRows.map((row,rowIndex)=><div className="deck-fan-row" key={rowIndex}>
             {row.map(({index,angle,drop})=>{
               const picked=selected.indexOf(index);
               return <button type="button" className={`deck-card${picked>=0?' selected':''}`} key={index}
                 style={{'--fan-angle':`${angle}deg`,'--fan-drop':`${drop}px`} as CSSProperties}
                 aria-label={t(`选择第${index+1}张牌`,`เลือกไพ่ใบที่ ${index+1}`)} aria-pressed={picked>=0}
-                disabled={picked<0&&remaining===0} onClick={()=>selectCard(index)}>
+                disabled={!drawReady||draft.revealRequested||(picked<0&&remaining===0)} onClick={()=>selectCard(index)}>
                 {back}{picked>=0&&<span className="deck-picked">{picked+1}</span>}
               </button>;
             })}
@@ -644,8 +543,10 @@ function Draw({language,draft,reflecting,onComplete,onReveal,onReflect}:{languag
       </div>
       <div className="draw-footer">
         <p className="payment-note">{t('提问、抽牌和基础解读免费','ถาม เลือกไพ่ และอ่านเบื้องต้นฟรี')}</p>
-        <button type="button" className="primary full" disabled={remaining!==0} onClick={reveal}>
-          {remaining?t(`再选${remaining}张牌`,`เลือกอีก ${remaining} ใบ`):question?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):t('翻开三张牌','เปิดไพ่ทั้งสามใบ')}
+        <button type="button" className="primary full" disabled={!drawReady||draft.revealRequested||remaining!==0} onClick={reveal}>
+          {draft.revealRequested?t('牌已选好','เลือกไพ่แล้ว'):
+            !drawReady?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):
+            remaining?t(`再选${remaining}张牌`,`เลือกอีก ${remaining} ใบ`):question?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):t('翻开三张牌','เปิดไพ่ทั้งสามใบ')}
         </button>
       </div>
     </div>
@@ -659,7 +560,9 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
   const [overview,setOverview]=useState<Overview|null>(null);
   const [testReading,setTestReading]=useState<PaidReading|null>(null);
   const [previewState,setPreviewState]=useState<'loading'|'ready'|'failed'>('loading');
+  const [savedReportConflict,setSavedReportConflict]=useState(false);
   const [partial,setPartial]=useState<Record<number,string>>({});
+  const published=useRef<Partial<Record<Language,Record<number,string>>>>({});
   const [previewRetry,setPreviewRetry]=useState(0);
   const [options,setOptions]=useState<PaymentOptions|false|null>(null);
   const [method,setMethod]=useState<PaymentMethod>(line.defaultPaymentMethod);
@@ -670,14 +573,16 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
   const checking=activity==='checking';
   const [error,setError]=useState(false);
   const [checkoutStep,setCheckoutStep]=useState<'methods'|'confirm'|null>(null);
+  const [copyStatus,setCopyStatus]=useState<'copied'|'manual'|null>(null);
   const checkoutDialog=useRef<HTMLDialogElement>(null);
   const confirmationHeading=useRef<HTMLHeadingElement>(null);
   const purchaseButton=useRef<HTMLButtonElement>(null);
   const operation=useRef(false);
+  const autoLineStarted=useRef(false);
   const paymentAction=useRef(0);
   const launchedWallet=useRef(false);
   const mounted=useRef(true);
-  const key=report.checkoutStarted?report.checkoutReceipt?.key:undefined;
+  const key=!lineClaim&&report.checkoutStarted?report.checkoutReceipt?.key:undefined;
   const paid=payment?.state==='paid'?payment.reading:undefined;
   const full=fullReportTest?(testReading?.language===language?testReading:undefined):paid;
   const pendingReport=payment?.state==='paid_generating'||payment?.state==='paid_report_failed';
@@ -717,7 +622,7 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
 
   useEffect(()=>{
     mounted.current=true;
-    if(!fullReportTest&&!recoveredPayment){
+    if(!lineClaim&&!fullReportTest&&!recoveredPayment){
       void line.requestPayment().then(value=>{if(mounted.current)setOptions(value)}).catch(()=>{if(mounted.current)setOptions(false)});
     }
     return()=>{mounted.current=false};
@@ -726,11 +631,14 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
   useEffect(()=>{
     if(full)return;
     let current=true;
+    const earlier=lineClaim?published.current[language]||{}:{};
     setOverview(null);
-    setPartial({});
+    setPartial(earlier);
+    setSavedReportConflict(false);
     setPreviewState('loading');
     const onCard=(index:number,text:string)=>{
       if(current&&Number.isInteger(index)&&index>=0&&index<report.cards.length&&text.trim()){
+        if(lineClaim)published.current[language]={...published.current[language],[index]:text};
         setPartial(previous=>({...previous,[index]:text}));
       }
     };
@@ -739,12 +647,16 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
         if(current)setTestReading(value);
         return true;
       })
-      : window.TarotReading.requestOverview(report,language,false,onCard).then(value=>{
+      : window.TarotReading.requestOverview(report,language,false,onCard,earlier).then(value=>{
         if(current)setOverview(value);
         return Boolean(value);
       });
-    void request.then(ready=>{if(current)setPreviewState(ready?'ready':'failed')}).catch(()=>{
-      if(current)setPreviewState('failed');
+    void request.then(ready=>{if(current)setPreviewState(ready?'ready':'failed')}).catch(error=>{
+      if(current){
+        setSavedReportConflict(lineClaim&&error instanceof Error&&
+          ['tarot_frozen_conflict','tarot_frozen_review'].includes(error.message));
+        setPreviewState('failed');
+      }
     });
     return()=>{current=false};
   },[report.cards,report.id,report.question,report.spreadId,report.topic,report.background,report.drawReference,language,previewRetry,full,fullReportTest]);
@@ -887,35 +799,41 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
     }
   }
 
-  const openLine=async()=>{
-    if(operation.current)return;
+  const openLine=useCallback(async()=>{
+    if(!lineClaim||operation.current)return;
     operation.current=true;
     setActivity('working');
     setError(false);
     try {
-      const receipt={requestKey:report.lineReceipt?.requestKey||line.newRequestKey(),
+      const drawKey=lineClaim?report.drawReference?.request_key:undefined;
+      const receipt={requestKey:report.lineReceipt?.requestKey||drawKey||line.newRequestKey(),
         claimCode:report.lineReceipt?.claimCode,language:report.lineReceipt?.language||language};
       const next={...report,lineReceipt:receipt};
-      onSave(next);
-      const code=line.receiptCode(next)||await line.register(next,receipt.language);
+      const saved=onSave(next);
+      if(!saved)throw new Error('Could not save the Tarot claim reference');
+      const code=line.receiptCode(next)||await line.register(next,receipt.language,true);
       if(!mounted.current)return;
       onSave({...next,lineReceipt:{...receipt,claimCode:code}});
-      location.href=line.addFriendUrl;
     } catch {
       if(mounted.current)setError(true);
     } finally {
       operation.current=false;
       if(mounted.current)setActivity(null);
     }
-  };
+  },[language,line,onSave,report]);
   const amount=payment?.amount||(options&&options.amount)||0;
   const displayAmount=amount?new Intl.NumberFormat(language==='th'?'th-TH':'zh-CN',{
     minimumFractionDigits:amount%100?2:0,maximumFractionDigits:2,
   }).format(amount/100):'';
   const price=displayAmount?`฿${displayAmount}`:'';
   const unlockAmount=displayAmount||'32';
-  const claimCode=paid?payment?.claim_code:line.receiptCode(report);
-  const showCheckout=!fullReportTest&&!(paid||pendingReport);
+  const claimCode=lineClaim?line.receiptCode(report):'';
+  useEffect(()=>{
+    if(!lineClaim||claimCode||autoLineStarted.current)return;
+    autoLineStarted.current=true;
+    void openLine();
+  },[claimCode,openLine]);
+  const showCheckout=!lineClaim&&!fullReportTest&&!(paid||pendingReport);
   const needsReview=payment?.state==='review';
   const creating=payment?.state==='creating';
   const canRetryWallet=payment?.wallet_state==='retry';
@@ -951,9 +869,6 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
     }}>
       {payment?.state==='paid_report_failed'?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('查询付款结果','ตรวจสอบการชำระเงิน')}
     </button>}
-    {showCheckout&&options&&!options.enabled&&!options.reason&&!key&&<button type="button" className="primary full" disabled={busy} onClick={openLine}>
-      {t('生成领取码并打开 LINE','สร้างรหัสรับคำอ่านและเปิด LINE')}
-    </button>}
     {showCheckout&&options===null&&<p role="status">{t('正在加载支付选项…','กำลังโหลดตัวเลือกการชำระเงิน…')}</p>}
     {showCheckout&&options&&!options.enabled&&<p role="status">{t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน')}</p>}
     {(options===false||error)&&!paid&&!needsReview&&<p role="status">{t('暂时无法获取最新状态，请重试或联系 LINE 客服。','ตรวจสอบสถานะไม่ได้ในขณะนี้ ลองใหม่หรือติดต่อทีมงานทาง LINE')}</p>}
@@ -965,11 +880,37 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
       ?t('上一笔付款已关闭，请选择钱包重新付款。','รายการชำระก่อนหน้าถูกปิดแล้ว เลือกช่องทางเพื่อชำระอีกครั้ง')
       :t('已付款或原链接失效时，可以查询付款结果。','หากชำระแล้วหรือลิงก์เดิมใช้ไม่ได้ โปรดตรวจสอบสถานะการชำระเงิน')}</p>}
     {payment?.state==='paid_report_failed'&&<p role="status">{t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่')}</p>}
-    {claimCode&&<p><strong>{claimCode}</strong></p>}
     {payment?.order_reference&&<p>{t('订单号','เลขที่คำสั่งซื้อ')} <strong>{payment.order_reference}</strong></p>}
     <a className={paid?'primary full':'text-button'} href={line.addFriendUrl}>{paid
       ?t('添加 LINE 好友客服解答疑惑','เพิ่มเพื่อน LINE เพื่อสอบถามทีมงาน')
       :t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
+  </section>;
+  const lineDelivery=<section className="line-receipt-panel" aria-labelledby="tarot-line-delivery-title">
+    <h2 id="tarot-line-delivery-title">{t('加 LINE 好友领取完整报告','เพิ่มเพื่อน LINE เพื่อรับคำอ่านฉบับเต็ม')}</h2>
+    <p>{t('添加好友后，把领取码发给客服。','เพิ่มเพื่อนแล้วส่งรหัสให้ทีมงานในแชท LINE')}</p>
+    <img className="line-receipt-qr" src={line.qrPath} loading="lazy"
+      alt={t('LINE 好友二维码','คิวอาร์โค้ดสำหรับเพิ่มเพื่อนใน LINE')}/>
+    <a className="primary full line-button" href={line.addFriendUrl} target="_blank" rel="noopener noreferrer"
+      onClick={()=>window.TarotAnalytics?.action?.('line_open_clicked')}>{t('打开 LINE 添加好友','เปิด LINE เพื่อเพิ่มเพื่อน')}</a>
+    {claimCode?<>
+      <div className="line-receipt-code"><small>{t('领取码','รหัสรับคำอ่าน')}</small><strong>{claimCode}</strong></div>
+      <button type="button" className="text-button line-copy-button" onClick={async()=>{
+        try {
+          await navigator.clipboard.writeText(claimCode);
+          setCopyStatus('copied');
+          window.TarotAnalytics?.action?.('line_message_copied');
+        } catch {
+          setCopyStatus('manual');
+        }
+      }}>{t('复制领取码','คัดลอกรหัส')}</button>
+      <p className="line-receipt-note" role="status">{copyStatus==='copied'?t('已复制','คัดลอกแล้ว'):
+        copyStatus==='manual'?t('请手动复制上方领取码。','โปรดคัดลอกรหัสด้านบนด้วยตนเอง'):''}</p>
+    </>:error?<>
+      <p role="status">{t('领取码生成失败，请重试。','สร้างรหัสไม่ได้ กรุณาลองอีกครั้ง')}</p>
+      <button type="button" className="primary full" disabled={busy} onClick={openLine}>
+        {t('重试获取领取码','ลองรับรหัสอีกครั้ง')}
+      </button>
+    </>:<p role="status">{t('正在生成领取码…','กำลังสร้างรหัสรับคำอ่าน…')}</p>}
   </section>;
   const loadingCard=<div className="tarot-card-loader">
     <span className="tarot-card-loader-status">
@@ -995,8 +936,11 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
             {fullReportTest&&!full?<p role="status">{previewState==='failed'
               ?t('完整版暂未生成。','ยังสร้างคำอ่านฉบับเต็มไม่ได้')
               :t('正在写完整解读…','กำลังเขียนคำอ่านฉบับเต็ม…')}</p>:<p>{full?reading.overallIntro:overview?.summary||reading.overallIntro}</p>}
-            {!full&&previewState==='failed'&&<button className="text-button" type="button"
-              onClick={()=>setPreviewRetry(value=>value+1)}>{t('重试生成解读','ลองสร้างคำอ่านอีกครั้ง')}</button>}
+            {!full&&previewState==='failed'&&(savedReportConflict
+              ?<p role="alert">{t('报告校验发现已展示的正文有冲突。已保留原文，请联系 LINE 客服。',
+                'พบความไม่สอดคล้องในคำอ่านที่แสดงแล้ว ระบบเก็บข้อความเดิมไว้ กรุณาติดต่อทีมงานทาง LINE')}</p>
+              :<button className="text-button" type="button"
+                onClick={()=>setPreviewRetry(value=>value+1)}>{t('重试生成解读','ลองสร้างคำอ่านอีกครั้ง')}</button>)}
           </div>
         </div>
         <div className="report-spread-stage">
@@ -1057,7 +1001,7 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
           </div>
         </article>
       </section>
-    {showCheckout?createPortal(<>
+    {lineClaim?lineDelivery:showCheckout?createPortal(<>
       <div className="report-purchase-bar">
         <button ref={purchaseButton} type="button" className="primary full" aria-haspopup="dialog" aria-controls="tarot-payment-dialog"
           onClick={()=>setCheckoutStep('methods')}>{needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ')
@@ -1075,7 +1019,8 @@ function ReportView({language,report,onSave,recoveredPayment}:{language:Language
             :t('正在确认到账…','กำลังตรวจสอบการชำระเงิน…')}</h2>
           <div className="tarot-payment-wait"><span className="tarot-payment-spinner" aria-hidden="true"/></div>
         </div>:<>
-          <button type="button" className="tarot-payment-close" aria-label={t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}
+          <button type="button" className="tarot-payment-close"
+            aria-label={t('关闭支付弹窗','ปิดหน้าต่างชำระเงิน')}
             onClick={()=>checkoutDialog.current?.close()}>×</button>
           {checkoutStep==='confirm'?<section className="line-receipt-panel" aria-labelledby="tarot-delivery-title">
             <h2 id="tarot-delivery-title" ref={confirmationHeading} tabIndex={-1}>{t('你已完成付款了吗？','คุณชำระเงินเรียบร้อยแล้วหรือยัง?')}</h2>
@@ -1138,13 +1083,15 @@ function Archive({language,reports,dialog,onClose}:{language:Language;reports:Re
     <form method="dialog"><button type="submit" className="modal-close icon-button" aria-label={t('关闭','ปิด')}><Icon name="close"/></button></form>
     <h2 id="tarot-archive-title">{t('我的塔罗报告','คำอ่านไพ่ของฉัน')}</h2>
     <div className="modal-body">
-      <p className="muted">{t('显示此浏览器最近的 12 份报告及付款记录。','แสดงคำอ่านล่าสุด 12 รายการและรายการที่เริ่มชำระเงินในเบราว์เซอร์นี้')}</p>
+      <p className="muted">{lineClaim?t('显示此浏览器最近的 12 份报告。','แสดงคำอ่านล่าสุด 12 รายการในเบราว์เซอร์นี้'):
+        t('显示此浏览器最近的 12 份报告及付款记录。','แสดงคำอ่านล่าสุด 12 รายการและรายการที่เริ่มชำระเงินในเบราว์เซอร์นี้')}</p>
       <div className="archive-list">
         {reports.length?reports.map(report=><button type="button" key={report.id} onClick={()=>{
           location.hash=`#report/${encodeURIComponent(report.id)}`;dialog.current?.close();
         }}>
           <small>{new Date(report.created).toLocaleDateString(language==='th'?'th-TH-u-ca-gregory':'zh-CN')} · {report.checkoutStarted
-            ?t('有付款记录','มีรายการชำระเงิน'):t('基础报告','คำอ่านเบื้องต้น')}</small>
+            ?t('有付款记录','มีรายการชำระเงิน'):lineClaim&&window.TarotLine.receiptCode(report)
+              ?t('有领取码','มีรหัสรับคำอ่าน'):t('基础报告','คำอ่านเบื้องต้น')}</small>
           <strong>{report.question||t('三张牌的通用解读','คำอ่านทั่วไปจากไพ่สามใบ')}</strong>
           <span>{report.id}</span><Icon name="arrow"/>
         </button>):<div className="empty-state"><span>☾</span><p>{t('这里还没有报告。写下一个问题，开启一次塔罗解读。','ยังไม่มีคำอ่าน เขียนคำถามหนึ่งข้อ แล้วเริ่มอ่านไพ่ของคุณ')}</p></div>}
@@ -1272,22 +1219,25 @@ function WalletReturn({language,reportId,token}:{language:Language;reportId:stri
   </main>;
 }
 
+function readStoredTarot(key:string) {
+  try{return (JSON.parse(localStorage.getItem(key)||'{}')||{}) as {language?:Language;lang?:Language;reports?:Report[];draft?:DrawDraft}}
+  catch{return {}}
+}
+
 function ReadyApp() {
   const requested=new URLSearchParams(location.search).get('lang');
   const stored=useMemo(()=>{
-    const read=(key:string)=>{
-      try{return JSON.parse(localStorage.getItem(key)||'{}') as {language?:Language;lang?:Language;reports?:Report[];draft?:DrawDraft}}
-      catch{return {}}
-    };
-    const current=read(STORAGE_KEY), original=read('fate-mira-h5-v1');
+    const current=readStoredTarot(STORAGE_KEY), original=lineClaim?{}:readStoredTarot('fate-mira-h5-v1');
     const reports=[...(Array.isArray(current.reports)?current.reports:[]),...(Array.isArray(original.reports)?original.reports:[])];
     const draft=current.draft;
     if(draft){
+      const count=window.TarotCore.spreads[draft.spreadId]?.count||3;
       if(!window.TarotCore.validCards(draft.deck,22))delete draft.deck;
-      if(!draft.deck||!Array.isArray(draft.selected)||draft.selected.length>3||
+      if(!draft.deck||!Array.isArray(draft.selected)||draft.selected.length>count||
         new Set(draft.selected).size!==draft.selected.length||!draft.selected.every(index=>Number.isInteger(index)&&index>=0&&index<22)){
         delete draft.selected;
       }
+      if(draft.selected?.length!==count)delete draft.revealRequested;
     }
     return {
       language:current.language||original.lang,
@@ -1296,9 +1246,20 @@ function ReadyApp() {
         .filter((report,index,all)=>all.findIndex(item=>item.id===report.id)===index)),
     };
   },[]);
-  const [language,setLanguageState]=useState<Language>(requested==='th'||requested==='zh'?requested:stored.language==='th'?'th':'zh');
+  const [language,setLanguageState]=useState<Language>(requested==='th'||requested==='zh'?requested:stored.language==='zh'?'zh':'th');
   const [reports,setReports]=useState<Report[]>(stored.reports);
-  const [draft,setDraft]=useState<DrawDraft|null>(stored.draft&&window.TarotCore.spreads[stored.draft.spreadId]?stored.draft:null);
+  const [draft,setDraft]=useState<DrawDraft|null>(()=>{
+    const saved=stored.draft;
+    if(!saved||!window.TarotCore.spreads[saved.spreadId])return null;
+    if(saved.question&&!saved.reference&&!saved.planning){
+      return {...saved,planning:{reference:newDrawReference(),language}};
+    }
+    return saved;
+  });
+  const currentDraft=useRef(draft);
+  const storedValues=useRef({reports,language});
+  const [planningAttempt,setPlanningAttempt]=useState(0);
+  const [failedPlanning,setFailedPlanning]=useState<{requestKey:string;attempt:number}|null>(null);
   const [visitTotal,setVisitTotal]=useState(window.TarotCore.initialVisitTotal);
   useEffect(()=>{
     const analytics=window.TarotAnalytics;
@@ -1317,12 +1278,31 @@ function ReadyApp() {
   useEffect(()=>{document.documentElement.lang=language==='th'?'th':'zh-CN'},[language]);
   useEffect(()=>{
     if(route.view==='archive'&&!archive.current?.open)archive.current?.showModal();
+    if(location.hash==='#spread')history.replaceState(history.state,'','#draw');
     // The report URL may already be set while React still sees the reflection route.
     if(route.view==='reflection'&&!canReflect&&location.hash.split('/')[0]==='#reflection'){
       location.hash=draft?'#draw':'#home';
     }
   },[route.view,canReflect,draft]);
-  const persist=(nextReports=reports,nextLanguage=language,nextDraft=draft)=>{
+  const persist=(nextReports=storedValues.current.reports,nextLanguage=storedValues.current.language,
+    nextDraft=currentDraft.current,updated?:Report)=>{
+    if(lineClaim){
+      const latest=readStoredTarot(STORAGE_KEY).reports;
+      const shared=Array.isArray(latest)?latest.filter(window.TarotCore.validReport):[];
+      const updatedId=updated?.id;
+      const saved=shared.find(report=>report.id===updatedId);
+      const receiptCode=window.TarotLine.receiptCode;
+      if(updated&&saved&&receiptCode(saved)&&!receiptCode(updated)){
+        updated={...updated,lineReceipt:saved.lineReceipt};
+      }
+      // Keep reports saved by another tab while a claim-code request was in flight.
+      const merged=[...(updated?[updated]:[]),...shared,...nextReports];
+      nextReports=keepReports(merged.filter((report,index)=>merged.findIndex(item=>item.id===report.id)===index));
+      if(updated||nextReports.some(report=>!storedValues.current.reports.some(item=>item.id===report.id))){
+        setReports(nextReports);
+      }
+    }
+    storedValues.current={reports:nextReports,language:nextLanguage};
     try {
       localStorage.setItem(STORAGE_KEY,JSON.stringify({language:nextLanguage,reports:nextReports,draft:nextDraft}));
       return true;
@@ -1337,29 +1317,87 @@ function ReadyApp() {
     url.searchParams.set('lang',next);
     history.replaceState(null,'',url);
   };
-  const save=(report:Report,nextDraft=draft)=>{
-    const next=keepReports([report,...reports.filter(item=>item.id!==report.id)]);
-    setReports(next);
-    return persist(next,language,nextDraft);
+  const save=(report:Report,nextDraft=currentDraft.current)=>{
+    const next=keepReports([report,...storedValues.current.reports.filter(item=>item.id!==report.id)]);
+    if(!lineClaim)setReports(next);
+    return persist(next,storedValues.current.language,nextDraft,report);
   };
-  const start=(question:string,topic:string,originalQuestion=question)=>{
-    drawSave.current=null;
-    const next:DrawDraft={question,topic,spreadId:'universal',background:'',originalQuestion,
-      entryMode:question?'question-first':'cards-first'};
+  const setCurrentDraft=(next:DrawDraft|null)=>{
+    currentDraft.current=next;
     setDraft(next);
+  };
+  const start=(question:string,topic:string)=>{
+    const previous=currentDraft.current;
+    if(previous&&question&&(previous.originalQuestion||previous.question)===question&&previous.topic===topic){
+      if(location.hash!=='#draw'&&previous.planning)setPlanningAttempt(value=>value+1);
+      location.hash='#draw';
+      return;
+    }
+    drawSave.current=null;
+    const next:DrawDraft={question,topic,spreadId:'universal',background:'',originalQuestion:question,
+      entryMode:question?'question-first':'cards-first',
+      ...(question?{planning:{reference:newDrawReference(),language}}:{})};
+    setCurrentDraft(next);
     persist(reports,language,next);
     window.TarotAnalytics?.action?.('question_submit');
-    location.hash=question?'#spread':'#draw';
+    location.hash='#draw';
   };
+
+  const planning=route.view==='draw'?draft?.planning:undefined;
+  useEffect(()=>{
+    const starting=currentDraft.current;
+    if(!starting||!planning||starting.reference)return;
+    persist();
+    const controller=new AbortController();
+    const timeout=window.setTimeout(()=>controller.abort(),28000);
+    let current=true;
+    const {spreads,questionSpreads}=window.TarotCore;
+    const original=starting.originalQuestion||starting.question;
+    const spreadOptions=Object.fromEntries(questionSpreads.map(spread=>[spread.id,spread.positions]));
+    const activeDraft=()=>{
+      const latest=currentDraft.current;
+      return current&&location.hash==='#draw'&&latest?.planning===planning?latest:null;
+    };
+    const verifySpread=(latest:DrawDraft,spreadId:string)=>{
+      if(!spreadOptions[spreadId]||(latest.spreadLocked&&spreadId!==latest.spreadId)){
+        throw new Error('Mismatched draw spread');
+      }
+    };
+    void postTarot<{spread_id?:string;plan?:QuestionPlan}>('question-analysis',{
+      question:original,clarified_question:original===starting.question?undefined:starting.question,
+      background:starting.background,language:planning.language,spread_options:spreadOptions,draw_reference:planning.reference,
+    },controller.signal,event=>{
+      const latest=activeDraft();
+      if(!latest||event.type!=='spread'||!event.spread_id)return;
+      verifySpread(latest,event.spread_id);
+      if(!latest.spreadLocked){
+        setCurrentDraft({...latest,spreadId:event.spread_id,spreadLocked:true});
+        persist();
+      }
+    }).then(({spread_id,plan})=>{
+      const latest=activeDraft();
+      if(!latest)return;
+      if(!spread_id||!plan||plan.positions.length!==spreads[spread_id]?.count)throw new Error('Invalid position plan');
+      verifySpread(latest,spread_id);
+      const next={...latest,spreadId:spread_id,plan,reference:planning.reference,planning:undefined};
+      if(next.revealRequested&&next.deck&&next.selected?.length===spreads[spread_id].count){
+        complete(next,next.selected.map(index=>next.deck![index]));
+      }else{
+        setCurrentDraft(next);
+        persist();
+      }
+    }).catch(()=>{
+      if(activeDraft())setFailedPlanning({requestKey:planning.reference.request_key,attempt:planningAttempt});
+    }).finally(()=>clearTimeout(timeout));
+    return()=>{current=false;clearTimeout(timeout);controller.abort()};
+  },[planning,planningAttempt]);
 
   async function savePlan(next:DrawDraft, plan:QuestionPlan, cards?:CardPick[]) {
     const {question,background,spreadId}=next;
     const original=next.originalQuestion||question;
     const signature=JSON.stringify([original,question,background,spreadId,cards]);
     if(drawSave.current?.signature!==signature){
-      const line=window.TarotLine;
-      drawSave.current={signature,plan,reference:{request_key:line.newRequestKey(),revision:1,
-        report_id:`MIRA-${line.newRequestKey().toUpperCase()}`}};
+      drawSave.current={signature,plan,reference:newDrawReference()};
     }
     const saved=drawSave.current;
     await postTarot('draw-drafts',{...saved.reference,spread_id:spreadId,original_question:original,
@@ -1367,18 +1405,12 @@ function ReadyApp() {
     return {...next,plan:saved.plan,reference:saved.reference};
   }
 
-  async function confirmSpread(spreadId:string,background:string,plan:QuestionPlan) {
-    if(!draft)return;
-    const next=await savePlan({...draft,spreadId,background},plan);
-    setDraft(next);
-    persist(reports,language,next);
-    location.hash='#draw';
-  }
-
   function complete(current:DrawDraft,cards:CardPick[]) {
+    if(!currentDraft.current)return;
     const report=window.TarotCore.makeReport(current.topic,current.question,cards,current.spreadId);
     report.entryMode=current.entryMode;
     report.originalQuestion=current.originalQuestion;
+    if(lineClaim)report.lineReceipt={requestKey:window.TarotLine.newRequestKey(),language};
     if(current.reference){
       report.id=current.reference.report_id;
       report.drawReference=current.reference;
@@ -1386,17 +1418,31 @@ function ReadyApp() {
     }
     if(current.background)report.background=current.background;
     save(report,null);
-    setDraft(null);
+    setCurrentDraft(null);
     window.TarotAnalytics?.action?.('reveal');
     location.hash=`#report/${encodeURIComponent(report.id)}`;
   }
 
+  function select(deck:CardPick[],selected:number[]) {
+    const latest=currentDraft.current;
+    if(!latest||latest.revealRequested)return;
+    setCurrentDraft({...latest,deck,selected});
+    persist();
+  }
+
   function reveal(deck:CardPick[],selected:number[]) {
-    if(!draft)return;
-    const next:DrawDraft={...draft,entryMode:'cards-first',deck,selected};
-    setDraft(next);
-    persist(reports,language,next);
-    location.hash='#reflection';
+    const latest=currentDraft.current;
+    if(!latest||latest.revealRequested)return;
+    if(!latest.question){
+      setCurrentDraft({...latest,entryMode:'cards-first',deck,selected});
+      persist();
+      location.hash='#reflection';
+    }else if(latest.plan&&latest.reference){
+      complete(latest,selected.map(index=>deck[index]));
+    }else if(latest.spreadLocked){
+      setCurrentDraft({...latest,deck,selected,revealRequested:true});
+      persist();
+    }
   }
 
   async function reflect(question:string,cards:CardPick[],originalQuestion=question) {
@@ -1416,25 +1462,24 @@ function ReadyApp() {
     }
     if(!plan||plan.positions.length!==cards.length)throw new Error('Invalid three-card plan');
     const next=await savePlan({...draft,question,originalQuestion,spreadId:spread.id},plan,cards);
+    if(currentDraft.current!==draft)return;
     complete(next,cards);
   }
   const report=route.view==='report'||route.view==='chat'?reports.find(item=>item.id===route.id):undefined;
-  const needsAnalysis=draft&&(
-    route.view==='spread'||(route.view==='draw'&&Boolean(draft.question)&&!draft.reference)
-  );
-  const showHome=route.view==='home'||route.view==='archive'||(!draft&&(route.view==='draw'||route.view==='spread'));
-  const showDraw=route.view==='draw'&&Boolean(draft)&&!needsAnalysis;
+  const showHome=route.view==='home'||route.view==='archive'||(!draft&&route.view==='draw');
+  const showDraw=route.view==='draw'&&Boolean(draft);
   useEffect(()=>{
     document.body.dataset.view=showHome?'home':route.view;
   },[route.view,showHome]);
   return <div className={`relative ${showDraw?'min-h-[100dvh]':'min-h-screen'}`}>
     <a className="sr-only skip-link" href="#app">Skip</a>
-    <Header language={language} consulting={Boolean(needsAnalysis)} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
-    {showHome&&<Home language={language} visitTotal={visitTotal} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
-    {needsAnalysis&&<SpreadAnalysis language={language} draft={draft} onConfirm={confirmSpread}/>}
+    <Header language={language} setLanguage={setLanguage} onArchive={()=>archive.current?.showModal()} />
+    {showHome&&<Home language={language} visitTotal={visitTotal}
+      initialQuestion={draft?.question?(draft.originalQuestion||draft.question):''} onStart={start} onPrivacy={()=>privacy.current?.showModal()}/>}
     {draft&&(showDraw||(route.view==='reflection'&&canReflect))&&<Draw
-      language={language} draft={draft} reflecting={route.view==='reflection'} onComplete={cards=>complete(draft,cards)}
-      onReveal={reveal} onReflect={reflect}/>}
+      language={language} draft={draft} reflecting={route.view==='reflection'}
+      planningError={Boolean(planning&&failedPlanning?.requestKey===planning.reference.request_key&&failedPlanning.attempt===planningAttempt)}
+      onRetry={()=>setPlanningAttempt(value=>value+1)} onSelection={select} onReveal={reveal} onReflect={reflect}/>}
     {route.view==='report'&&report&&<ReportView key={report.id} language={language} report={report} onSave={save}/>}
     {route.view==='report'&&!report&&paymentReturn&&route.id===paymentReturn.reportId&&<WalletReturn
       language={language} reportId={paymentReturn.reportId} token={paymentReturn.token}/>}
@@ -1442,8 +1487,10 @@ function ReadyApp() {
     {route.view==='guide'&&<Guide language={language} onPrivacy={()=>privacy.current?.showModal()}/>}
     <Archive language={language} reports={reports} dialog={archive} onClose={()=>{if(location.hash==='#archive')location.hash='#home'}}/>
     <Sheet dialog={privacy} id="tarot-privacy" title={t('隐私与使用说明','ข้อมูลและการใช้งาน')} closeLabel={t('关闭','ปิด')}>
-      <p>{t('此浏览器保存最近的报告和付款记录。创建订单时，服务器会保存问题、牌阵、正逆位与报告语言。','เบราว์เซอร์นี้เก็บคำอ่านล่าสุดและรายการชำระเงิน เมื่อสร้างคำสั่งซื้อ เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ด้านไพ่ และภาษาของคำอ่าน')}</p>
-      <p>{t('完整报告将在到账后解锁，请用原浏览器打开。需要帮助时，可联系 LINE 客服。','คำอ่านฉบับเต็มจะปลดล็อกเมื่อยืนยันยอดแล้ว โปรดเปิดในเบราว์เซอร์เดิม หากต้องการความช่วยเหลือ ติดต่อทีมงานทาง LINE')}</p>
+      {lineClaim?<p>{t('此浏览器保存最近的报告和领取码。打开报告时，服务器会保存问题、牌阵、正逆位与报告语言并生成领取码，供 LINE 客服凭码发送报告。','เบราว์เซอร์นี้เก็บคำอ่านและรหัสล่าสุด เมื่อเปิดคำอ่าน เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ด้านไพ่ และภาษาเพื่อสร้างรหัสให้ทีมงานส่งคำอ่านทาง LINE')}</p>:<>
+        <p>{t('此浏览器保存最近的报告和付款记录。创建订单时，服务器会保存问题、牌阵、正逆位与报告语言。','เบราว์เซอร์นี้เก็บคำอ่านล่าสุดและรายการชำระเงิน เมื่อสร้างคำสั่งซื้อ เซิร์ฟเวอร์จะบันทึกคำถาม ผังไพ่ ด้านไพ่ และภาษาของคำอ่าน')}</p>
+        <p>{t('完整报告将在到账后解锁，请用原浏览器打开。需要帮助时，可联系 LINE 客服。','คำอ่านฉบับเต็มจะปลดล็อกเมื่อยืนยันยอดแล้ว โปรดเปิดในเบราว์เซอร์เดิม หากต้องการความช่วยเหลือ ติดต่อทีมงานทาง LINE')}</p>
+      </>}
     </Sheet>
     <div id="toast" role="status" aria-live="polite" />
   </div>;

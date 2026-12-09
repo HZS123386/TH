@@ -82,6 +82,8 @@ def create_app(settings: Settings | None = None):
         stop = asyncio.Event()
         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
         tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
+        formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if (
+            tarot_readings.enabled and settings.tarot_line_claim_enabled) else None
         tarot_reconciliation = None
         if settings.tarot_checkout_enabled and settings.app_env == "production":
             tarot_reconciliation = asyncio.create_task(life_reports.card_payments.recover_tarot_payments(stop))
@@ -94,7 +96,9 @@ def create_app(settings: Settings | None = None):
                 await tarot_reconciliation
             if tarot_recovery is not None:
                 await tarot_recovery
-                await tarot_readings.stop_checkout_jobs()
+            if formal_recovery is not None:
+                await formal_recovery
+            await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
     models = CompanionModels(registry)
@@ -131,8 +135,8 @@ def create_app(settings: Settings | None = None):
         store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
     ))
-    app.state.h5_admin = H5Admin(store, settings, life_reports)
-    app.include_router(admin_router(app.state.h5_admin))
+    app.state.h5_admin = H5Admin(store, settings, life_reports, tarot_readings=tarot_readings)
+    app.include_router(admin_router(app.state.h5_admin, tarot_readings))
     app.include_router(admin_page_router())
 
     async def load_thai(user_id: str, current: dict):
@@ -742,6 +746,8 @@ def create_app(settings: Settings | None = None):
     # frontend build has been produced.
     tarot_site = tarot_build if (tarot_build / "index.html").is_file() else tarot_source
     app.mount("/tarot", LandingStaticFiles(directory=tarot_site, html=True), name="tarot")
+    if settings.tarot_line_claim_enabled and tarot_site == tarot_build:
+        app.mount("/tarot-free", LandingStaticFiles(directory=tarot_build, html=True), name="tarot-free")
 
     dist = Path(__file__).resolve().parents[2] / "dist"
     if dist.is_dir():

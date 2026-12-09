@@ -13,6 +13,7 @@ from backend.app.accounts import password_hash
 from backend.app.config import Settings
 from backend.app.landing_features import owner_for
 from backend.app.main import create_app
+from backend.app.tarot_readings import TarotReadings
 from backend.tests import test_life_reports as life_fixtures
 from h5_admin import service as admin_service
 
@@ -477,6 +478,63 @@ def test_tarot_registration_persists_cards_and_support_delivery(postgres_url):
         assert [row["action"] for row in audit] == [
             "tarot_receipt_lookup", "tarot_receipt_accept", "tarot_receipt_mark_sent",
         ]
+
+
+def test_free_tarot_uses_the_full_writer_after_support_accepts(postgres_url, monkeypatch):
+    settings = Settings(database_url=postgres_url, report_support_username="support-test",
+                        report_support_password_hash=HASH, tarot_line_claim_enabled=True,
+                        tarot_checkout_enabled=True, sunlands_order_only=True,
+                        sunlands_app_secret="synthetic-secret", sunlands_order_mobile="13000000000",
+                        sunlands_province_id="4", tarot_sunlands_return_url="https://testserver/tarot/")
+    story = {"summary": "模拟完整报告"}
+    generated = []
+
+    async def read(self, body, network):
+        generated.append(body.question)
+        return story
+
+    monkeypatch.setattr(TarotReadings, "enabled", property(lambda self: True))
+    monkeypatch.setattr(TarotReadings, "read", read)
+    app = create_app(settings)
+    body = {
+        "request_key": uuid4().hex, "report_id": "MIRA-TEST-FREE",
+        "question": "该怎样开启这次沟通？", "topic": "communication",
+        "spread_id": "single", "language": "zh", "cards": [{"id": 21, "reversed": True}],
+    }
+    receipt_path = "/api/tarot/receipts"
+    lookup = "/api/admin/line-contacts/tarot-lookup"
+    status = "/api/admin/line-contacts/tarot-status"
+    with TestClient(app, base_url="https://testserver") as http:
+        assert http.post(receipt_path, json=body).status_code == 403
+        assert http.post(receipt_path + "?line_claim=true", json=body,
+                         headers={"Origin": "https://elsewhere.example"}).status_code == 403
+        registration = http.post(receipt_path + "?line_claim=true", json=body)
+        assert registration.status_code == 200
+        code = registration.json()["claim_code"]
+        assert http.post(receipt_path + "?line_claim=true", json=body).json() == {"claim_code": code}
+        accept = {"code": code, "action": "accept"}
+        assert http.post(status, json=accept).status_code == 401
+        csrf = login(http, "support-test")
+        current = http.post(lookup, headers=csrf, json={"code": code}).json()
+        assert current["line_report_pending"] and current["paid_reading"] is None
+        assert not generated
+        accepted = http.post(status, headers=csrf, json=accept)
+        assert accepted.status_code == 200
+        assert set(accepted.json()) == {"accepted_at", "sent_at"}
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            with app.state.store.connect() as db:
+                saved = db.execute("SELECT paid_reading FROM tarot_receipts WHERE claim_code=%s", (code,)).fetchone()
+            if saved["paid_reading"] is not None:
+                break
+            time.sleep(.02)
+        ready = http.post(lookup, headers=csrf, json={"code": code}).json()
+        assert ready["paid_reading"] == story and "line_report_pending" not in ready
+        assert "request_hash" not in ready and generated == [body["question"]]
+        sent = http.post(status, headers=csrf, json={"code": code, "action": "mark_sent"})
+        assert sent.status_code == 200 and sent.json()["sent_at"] is not None
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) AS count FROM life_card_payments").fetchone()["count"] == 0
 
 
 def test_support_can_deliver_full_report_without_unlocking_h5(client):

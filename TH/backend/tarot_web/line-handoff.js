@@ -22,11 +22,11 @@
     return {topic:report.topic,spread_id:report.spreadId||'relationship',cards:root.TarotCore.payloadCards(report)};
   }
 
-  async function register(report,language){
+  async function register(report,language,lineClaim=false){
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),12000);
     try{
-      const response=await fetch('/api/tarot/receipts',{
+      const response=await fetch(lineClaim?'/api/tarot/receipts?line_claim=true':'/api/tarot/receipts',{
         method:'POST',cache:'no-store',signal:controller.signal,
         headers:{'Content-Type':'application/json','Accept-Language':language},
         body:JSON.stringify({...reportCards(report),request_key:report.lineReceipt.requestKey,

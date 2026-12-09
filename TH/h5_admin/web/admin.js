@@ -223,6 +223,7 @@ const errors = {
   admin_expired_code_not_found: '未查到已过期且仍在 7 天保留期内的登录码。',
   admin_tarot_receipt_not_found: '未找到这个塔罗订单或领取码，请核对后重试。',
   admin_tarot_receipt_not_accepted: '请先接单，再登记已发送。',
+  admin_tarot_report_not_ready: '完整报告还未生成，请稍后查询。',
   admin_retry_limited: '生成请求触发限额，请稍后再试。',
   life_report_not_found: '这份报告已不存在。',
   too_many_requests: '刷新过于频繁，请稍后再试。',
@@ -541,8 +542,17 @@ function bindTarotLookup() {
   const input = form.querySelector('input');
   const submit = form.querySelector('button');
   const output = $('#tarot-receipt-result');
-  const deliveryLabel = receipt => receipt.sent_at != null ? '已发送' : receipt.accepted_at != null ? '待发送' : '待接单';
-  const actionLabel = receipt => receipt.accepted_at == null ? '标记接单' : '标记已手工发送';
+  const deliveryLabel = receipt => {
+    if (receipt.sent_at != null) return '已发送';
+    if (receipt.frozen_review_requested || (receipt.report_error && !receipt.can_resume_frozen)) return '待人工审核';
+    if (receipt.report_error) return '正文冲突，待续写';
+    if (receipt.accepted_at == null) return '待接单';
+    return receipt.line_report_pending ? '完整报告待生成' : '待发送';
+  };
+  const actionLabel = receipt => {
+    if (receipt.line_report_pending) return receipt.accepted_at == null ? '接单并生成完整报告' : '重试生成';
+    return receipt.accepted_at == null ? '标记接单' : '标记已手工发送';
+  };
   input.addEventListener('input', () => output.replaceChildren());
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -593,29 +603,39 @@ function bindTarotLookup() {
         import('/tarot/content.js'), import('/tarot/core.js?v=23.54'), import('/tarot/reading.js?v=23.60'),
       ]);
       if (!viewing()) return;
+      const lineDelivery = !receipt.payment;
       const report = {
-        id: receipt.report_id, claimCode: receipt.claim_code, question: receipt.question,
+        id: receipt.report_id, claimCode: lineDelivery ? receipt.claim_code : undefined, question: receipt.question,
         topic: receipt.topic, spreadId: receipt.spread_id, cards: receipt.cards,
       };
-      const text = window.TarotReading.formatText(report, receipt.language, true, receipt.paid_reading);
+      const text = receipt.line_report_pending ? '' :
+        window.TarotReading.formatText(report, receipt.language, true, receipt.paid_reading);
       const spread = window.TarotCore.spreads[report.spreadId];
+      if (lineDelivery) rows.push(['领取码', receipt.claim_code], ['领取时间', fullDate(receipt.created_at)]);
       rows.push(
-        ['领取码', receipt.claim_code], ['领取时间', fullDate(receipt.created_at)],
         ['问题', receipt.question || '未填写（通用解读）'], ['牌阵', spread.name.zh],
         ['报告语言', receipt.language === 'th' ? '泰语' : '中文'],
       );
       output.innerHTML = `<dl class="detail-fields">${rows.map(([title, value]) =>
         `<div><dt class="field-label">${title}</dt><dd class="field-value">${esc(value)}</dd></div>`).join('')}
         <div><dt class="field-label">发放状态</dt><dd class="field-value" data-tarot-delivery>${deliveryLabel(receipt)}</dd></div></dl>
-        <label for="tarot-copy-text">完整塔罗解读</label>
-        <textarea id="tarot-copy-text" rows="12" readonly spellcheck="false"></textarea>
-        <div class="line-actions"><button type="button" class="button" data-copy-tarot>复制完整解读</button>
-          <button type="button" class="button" data-download-tarot>下载 PDF</button>
-          ${receipt.sent_at == null ? `<button type="button" class="button" data-tarot-action>${actionLabel(receipt)}</button>` : ''}
+        ${receipt.report_error ? `<p role="status">${receipt.report_error === 'tarot_frozen_review'
+          ? '已向用户展示的正文有校验问题，原文已保留。请人工核对。'
+          : '生成结果和已展示正文冲突，原文已保留。'}${receipt.frozen_review_requested ? ' 已登记人工审核。' : ''}</p>` : ''}
+        ${receipt.line_report_pending && !receipt.report_error && receipt.accepted_at != null ? '<p>生成完成后可复制解读或下载 PDF。请稍后点击查询。</p>' : ''}
+        ${receipt.report_error && !receipt.frozen_review_requested ? '<label for="tarot-frozen-review-note">审核说明或工单编号</label><textarea id="tarot-frozen-review-note" maxlength="240" rows="2"></textarea>' : ''}
+        ${text ? '<label for="tarot-copy-text">完整塔罗解读</label><textarea id="tarot-copy-text" rows="12" readonly spellcheck="false"></textarea>' : ''}
+        <div class="line-actions">
+          ${text ? '<button type="button" class="button" data-copy-tarot>复制完整解读</button>' : ''}
+          ${text && lineDelivery ? '<button type="button" class="button" data-download-tarot>下载 PDF</button>' : ''}
+          ${receipt.report_error ? `${receipt.can_resume_frozen ? '<button type="button" class="button" data-tarot-frozen="resume_frozen">保留原文并续写</button>' : ''}
+            ${receipt.frozen_review_requested ? '' : '<button type="button" class="button" data-tarot-frozen="frozen_review">登记人工审核</button>'}`
+            : receipt.sent_at == null ? `<button type="button" class="button" data-tarot-action>${actionLabel(receipt)}</button>` : ''}
           <span class="stat-hint" data-copy-tarot-status></span></div>`;
       const reportField = output.querySelector('textarea');
-      reportField.value = text;
-      output.querySelector('[data-copy-tarot]').onclick = async () => {
+      if (reportField) reportField.value = text;
+      const copy = output.querySelector('[data-copy-tarot]');
+      if (copy) copy.onclick = async () => {
         const feedback = output.querySelector('[data-copy-tarot-status]');
         try {
           await navigator.clipboard.writeText(text);
@@ -627,7 +647,7 @@ function bindTarotLookup() {
         }
       };
       const download = output.querySelector('[data-download-tarot]');
-      download.onclick = async () => {
+      if (download) download.onclick = async () => {
         const current = () => download.isConnected && viewing() && state.view === 'line-contacts';
         if (download.disabled || !current()) return;
         download.disabled = true;
@@ -645,15 +665,38 @@ function bindTarotLookup() {
         }
       };
       const delivery = output.querySelector('[data-tarot-delivery]');
+      for (const button of output.querySelectorAll('[data-tarot-frozen]')) button.onclick = async () => {
+        const action = button.dataset.tarotFrozen;
+        const note = output.querySelector('#tarot-frozen-review-note');
+        if (action === 'frozen_review' && !note.value.trim()) {
+          note.focus();
+          return;
+        }
+        button.disabled = true;
+        try {
+          await api('/line-contacts/tarot-status', {method: 'POST', body: {code: receipt.claim_code, action, note: note.value.trim()}});
+          if (viewing()) form.requestSubmit(submit);
+        } catch (error) {
+          if (viewing()) toast(error.message);
+        } finally {
+          button.disabled = false;
+        }
+      };
       const action = output.querySelector('[data-tarot-action]');
       if (action) {
         action.onclick = async () => {
           action.disabled = true;
           try {
             const status = await api('/line-contacts/tarot-status', {
-              method: 'POST', body: { code: receipt.claim_code, action: receipt.accepted_at == null ? 'accept' : 'mark_sent' },
+              method: 'POST', body: {
+                code: receipt.claim_code, action: receipt.line_report_pending || receipt.accepted_at == null ? 'accept' : 'mark_sent',
+              },
             });
             if (!action.isConnected || !viewing()) return;
+            if (receipt.line_report_pending) {
+              form.requestSubmit(submit);
+              return;
+            }
             Object.assign(receipt, status);
             delivery.textContent = deliveryLabel(receipt);
             if (receipt.sent_at != null) action.remove();

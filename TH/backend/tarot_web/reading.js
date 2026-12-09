@@ -292,14 +292,14 @@
       cardReadings:rendered, deep,
     };
   }
-  async function readOverviewEvents(response, onCard) {
+  async function readTarotEvents(response, onEvent) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     try {
       while (true) {
         const {value, done} = await reader.read();
-        if (done) throw new Error('Report stream ended before the result');
+        if (done) throw new Error('Tarot stream ended before the result');
         buffer += decoder.decode(value, {stream:true});
         let boundary;
         while ((boundary = buffer.indexOf('\n\n')) !== -1) {
@@ -307,9 +307,9 @@
           buffer = buffer.slice(boundary+2);
           if (!frame.startsWith('data: ')) continue;
           const event = JSON.parse(frame.slice(6));
-          if (event.type === 'card') onCard(event.index,event.text);
-          if (event.type === 'result') return event.report;
-          if (event.type === 'error') throw new Error('Overview generation failed');
+          if (event.type === 'result') return event;
+          if (event.type === 'error') throw new Error(typeof event.code === 'string' ? event.code : 'upstream_unavailable');
+          onEvent(event);
         }
       }
     } finally {
@@ -317,9 +317,10 @@
     }
   }
 
-  async function requestOverview(report, language, fullReportTest = false, onCard) {
+  async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), (fullReportTest || report.drawReference) ? 85000 : 58000);
+    const lineClaim = !fullReportTest && /^\/tarot-free(?:\/|$)/.test(location.pathname);
     try {
       if (!report.drawReference && !fullReportTest) {
         const status = await fetch('/api/tarot/status', {signal: controller.signal});
@@ -328,7 +329,10 @@
         if (enabled === false) return null;
         if (enabled !== true) throw new Error('Invalid overview status');
       }
-      const result = await fetch(fullReportTest ? '/api/tarot/readings?full_report_test=true' : '/api/tarot/readings', {
+      const endpoint = new URL('/api/tarot/readings', location.origin);
+      if (fullReportTest) endpoint.searchParams.set('full_report_test', 'true');
+      else if (lineClaim) endpoint.searchParams.set('line_claim', 'true');
+      const request = {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Accept-Language': language,
           ...(onCard && window.ReadableStream ? {Accept:'text/event-stream'} : {})},
@@ -339,10 +343,43 @@
           ...(report.background ? {background:report.background} : {}),
           ...(report.drawReference ? {draw_reference:report.drawReference} : {}),
         }),
-      });
-      if (!result.ok) throw new Error('Overview generation failed');
-      const overview = result.headers.get('content-type')?.includes('text/event-stream')
-        ? await readOverviewEvents(result,onCard) : await result.json();
+      };
+      const frozen = new Map(Object.entries(previous).map(([index,text])=>[Number(index),text]));
+      async function readOverview() {
+        const result = await fetch(endpoint, request);
+        if (!result.ok) {
+          const error = await result.json().catch(()=>null);
+          const recovering = error === null && [502, 503, 504].includes(result.status);
+          throw new Error(recovering ? 'tarot_report_recovering' : error?.code || 'upstream_unavailable');
+        }
+        if (!result.headers.get('content-type')?.includes('text/event-stream')) return result.json();
+        return (await readTarotEvents(result,event=>{
+          const {index,text}=event;
+          if(event.type!=='card'||!Number.isInteger(index)||index<0||index>=report.cards.length||
+              typeof text!=='string'||!text.trim())return;
+          if(lineClaim&&report.drawReference){
+            if(frozen.has(index)){
+              if(frozen.get(index)!==text)throw new Error('tarot_frozen_conflict');
+              return;
+            }
+            frozen.set(index,text);
+          }
+          onCard?.(index,text);
+        })).report;
+      }
+      let overview;
+      while (true) {
+        try {
+          overview = await readOverview();
+          break;
+        } catch (error) {
+          const disconnected = error instanceof TypeError || error?.message === 'Tarot stream ended before the result';
+          if (!lineClaim || !report.drawReference || controller.signal.aborted ||
+              (!disconnected && error?.message !== 'tarot_report_recovering')) throw error;
+          // Rejoin the same saved reading after a brief connection loss.
+          await new Promise(resolve=>setTimeout(resolve, 1000));
+        }
+      }
       if (fullReportTest) {
         const reading = overview?.test_reading;
         if (reading?.language !== language || reading.cards?.length !== report.cards.length || !reading.synthesis?.length) {
@@ -355,6 +392,9 @@
           !Array.isArray(previews) || previews.length !== report.cards.length ||
           previews.some(value => typeof value !== 'string' || !value.trim())) {
         throw new Error('Invalid overview');
+      }
+      if(lineClaim&&report.drawReference&&[...frozen].some(([index,text])=>previews[index]!==text)){
+        throw new Error('tarot_frozen_conflict');
       }
       return {summary:overview.summary.trim().slice(0,560),previews};
     } finally {
@@ -391,5 +431,5 @@
     return lines.join('\n');
   }
 
-  window.TarotReading = Object.freeze({build, formatText, requestOverview});
+  window.TarotReading = Object.freeze({build, formatText, requestOverview, readTarotEvents});
 })();

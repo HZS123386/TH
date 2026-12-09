@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
 import json
+from inspect import isawaitable
 import logging
 import re
 import secrets
@@ -540,7 +541,9 @@ class BaziReports:
                                     if observe and first_text_ms is None:
                                         first_text_ms = round((time.monotonic() - started) * 1000, 2)
                                     if progress and not repair_fields and output_size - observed_size >= progress_interval:
-                                        progress("".join(fragments))
+                                        result = progress("".join(fragments))
+                                        if isawaitable(result):
+                                            await result
                                         observed_size = output_size
                         raw = "".join(fragments)
                     else:
@@ -578,7 +581,9 @@ class BaziReports:
                     error.field_errors = correction.get("field_errors", [])
                     raise error from None
             if progress:
-                progress(raw)
+                result = progress(raw)
+                if isawaitable(result):
+                    await result
             try:
                 story = self.validate(raw, bundle)
                 validated = True
