@@ -165,8 +165,6 @@ def tarot_receipt_router(readings, payments):
                         "report_resolution": "replacement_failed" if failed else "replacement_pending"}
             return {**result, "state": "paid_report_failed", "report_error": reason,
                     "report_resolution": "refund_review" if action == TAROT_REFUND_REVIEW else "manual_review"}
-        if formal.get("plan_stalled"):
-            return {**result, "state": "paid_report_failed"}
         if formal.get("recovery_pending"):
             return {**result, "state": "paid_generating"}
         # A confirmed buyer can resume a known historical report without waiting for the recovery loop.

@@ -372,6 +372,7 @@ function reportOverviewFeedback(report,language){
  const state=overviewStates.get(report)?.[language];
  if(fullReportTest&&testReadings.get(report)?.[language])return `<p class="fine-print">${t('本地完整报告测试','ทดสอบคำอ่านฉบับเต็มในเครื่อง')}</p>`;
  if(state==='loading')return `<p class="fine-print">${fullReportTest?t('正在生成完整报告…','กำลังสร้างคำอ่านฉบับเต็ม…'):t('正在生成逐张解读…','กำลังสร้างคำอ่านทีละใบ…')}</p>`;
+ if(state==='tarot_frozen_review')return `<p role="alert" class="fine-print">${t('完整报告未通过校验。已展示的原文会保留，请联系 LINE 客服。','คำอ่านฉบับเต็มยังไม่ผ่านการตรวจสอบ ระบบเก็บข้อความที่แสดงไว้ โปรดติดต่อทีมงานทาง LINE')}</p>`;
  if(state==='tarot_frozen_conflict'||state==='tarot_report_source_missing')return `<p role="alert" class="fine-print">${state==='tarot_frozen_conflict'
   ?t('报告校验发现已展示的正文有冲突。已保留原文，暂不可付款。','พบความไม่สอดคล้องในคำอ่าน ระบบเก็บข้อความเดิมไว้ จึงยังชำระเงินไม่ได้')
   :t('这份历史报告缺少原始正文，暂时无法恢复。','ไม่พบข้อความต้นฉบับของคำอ่านนี้ จึงยังเรียกคืนไม่ได้')}</p>`;
@@ -446,7 +447,7 @@ async function improveReportOverview(report,language,retry=false){
    delete partials[language];
   }
  }catch(error){
-  states[language]=['tarot_frozen_conflict','tarot_report_source_missing'].includes(error?.message)?error.message:'failed';
+  states[language]=['tarot_frozen_conflict','tarot_frozen_review','tarot_report_source_missing'].includes(error?.message)?error.message:'failed';
  }
  updateReportOverview(report,language);
 }
@@ -525,7 +526,7 @@ function reportDelivery(r){
   </section>`;
  }
  const state=paymentStates.get(r)||{};
- const resolution=LINE.reportResolutionText(state.report_resolution,lang);
+ const resolution=LINE.reportResolutionText(state.report_resolution,lang,state.report_error);
  const orderReference=state.order_reference?`<p class="line-receipt-note">${t('订单号','เลขที่คำสั่งซื้อ')} <strong>${esc(state.order_reference)}</strong></p>`:'';
  if(reportUnlocked(r))return `<section class="line-receipt-panel" aria-labelledby="tarot-payment-title">
   <h2 id="tarot-payment-title">${t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว')}</h2>

@@ -323,7 +323,7 @@
     }
   }
 
-  async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}) {
+  async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}, opening) {
     const analytics = !fullReportTest && report.analyticsId ? window.TarotAnalytics : null;
     analytics?.journey('report_requested',{},report);
     const controller = new AbortController();
@@ -351,7 +351,11 @@
           ...(report.drawReference ? {draw_reference:report.drawReference} : {}),
         }),
       };
-      const frozen = new Map(Object.entries(previous).map(([index,text])=>[Number(index),text]));
+      // Older clients stored only complete passages as strings.
+      const frozen = new Map(Object.entries(previous).map(([index,card])=>[
+        Number(index), typeof card === 'string' ? {text:card,partial:false} : card,
+      ]));
+      let frozenHeadline = opening?.previous;
       async function readOverview() {
         const result = await fetch(url, request);
         if (!result.ok) {
@@ -362,14 +366,33 @@
         if (!result.headers.get('content-type')?.includes('text/event-stream')) return result.json();
         return (await readTarotEvents(result,event=>{
           const {index,text}=event;
-          if(event.type!=='card'||!Number.isInteger(index)||index<0||index>=report.cards.length||
-              typeof text!=='string'||!text.trim())return;
-          if(frozen.has(index)){
-            if(frozen.get(index)!==text)throw new Error('tarot_frozen_conflict');
+          if(event.type==='headline'){
+            if(typeof text!=='string'||!text.trim())return;
+            if(frozenHeadline!==undefined){
+              if(frozenHeadline!==text)throw new Error('tarot_frozen_conflict');
+              return;
+            }
+            frozenHeadline=text;
+            opening?.onHeadline?.(text);
             return;
           }
-          frozen.set(index,text);
-          onCard?.(index,text);
+          const partial=event.type==='card_part';
+          // Callers using the earlier stream format treated every callback as a complete card.
+          if(partial&&!opening)return;
+          if((!partial&&event.type!=='card')||!Number.isInteger(index)||index<0||index>=report.cards.length||
+              typeof text!=='string'||!text.trim())return;
+          const prior=frozen.get(index);
+          if(prior){
+            // A reconnected stream can replay a passage we already have.
+            if(partial&&prior.text.startsWith(text))return;
+            if(!prior.partial){
+              if(prior.text!==text)throw new Error('tarot_frozen_conflict');
+              return;
+            }
+            if(!text.startsWith(prior.text))throw new Error('tarot_frozen_conflict');
+          }
+          frozen.set(index,{text,partial});
+          onCard?.(index,text,partial);
         })).report;
       }
       let overview;
@@ -398,7 +421,9 @@
           previews.some(value => typeof value !== 'string' || !value.trim())) {
         throw new Error('Invalid overview');
       }
-      if([...frozen].some(([index,text])=>previews[index]!==text))throw new Error('tarot_frozen_conflict');
+      if((frozenHeadline!==undefined&&frozenHeadline!==overview.summary)||
+          [...frozen].some(([index,{text,partial}])=>partial?!previews[index].startsWith(text):previews[index]!==text))
+        throw new Error('tarot_frozen_conflict');
       return {language,summary:overview.summary,previews};
     } catch (error) {
       analytics?.journey('report_client_error', {code: error?.name === 'AbortError' ? 'preview_timeout' : 'preview_request_failed'},report);

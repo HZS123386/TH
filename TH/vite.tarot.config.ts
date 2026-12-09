@@ -4,6 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import react from '@vitejs/plugin-react';
+import autoprefixer from 'autoprefixer';
+import tailwindcss from 'tailwindcss';
+import loadConfig from 'tailwindcss/loadConfig';
 import { defineConfig, transformWithEsbuild, type Plugin } from 'vite';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -95,6 +98,14 @@ export default defineConfig({
   root: reactRoot,
   base: '/tarot/',
   plugins: [react(), tarotAssets()],
+  css: {
+    postcss: {
+      plugins: [tailwindcss({
+        ...loadConfig(path.join(projectRoot, 'tailwind.config.js')),
+        content: [path.posix.join(reactRoot.replaceAll(path.sep, '/'), '**/*.{html,js,jsx,ts,tsx}')],
+      }), autoprefixer()],
+    },
+  },
   build: {
     outDir: buildRoot,
     // The local services can keep serving the previous build during a rebuild.

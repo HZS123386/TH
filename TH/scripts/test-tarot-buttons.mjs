@@ -202,23 +202,44 @@ test('tarot: a final stream frame cannot replace a frozen card or qualify an old
 test('tarot: reconnects the same report after an interrupted stream',async()=>{
   const {context,page} = await freshPage(report);
   const requests = [];
-  const frozen = 'data: {"type":"card","index":0,"text":"Persisted passage"}\n\n';
+  const first = 'data: {"type":"card_part","index":0,"text":"Persisted passage"}\n\n';
+  const earlier = 'data: {"type":"card_part","index":0,"text":"Persisted"}\n\n';
+  const appended = 'data: {"type":"card","index":0,"text":"Persisted passage. Then the next sentence."}\n\n';
   try {
     await page.route('**/api/tarot/readings',route=>{
       requests.push(route.request().postData());
-      if(requests.length===1)return route.fulfill({contentType:'text/event-stream',body:frozen});
+      if(requests.length===1)return route.fulfill({contentType:'text/event-stream',body:first});
       if(requests.length===2)return route.fulfill({status:503,json:{code:'tarot_report_recovering'}});
-      return route.fulfill({contentType:'text/event-stream',body:frozen+
-        'data: {"type":"result","report":{"language":"zh","summary":"Final summary","card_previews":["Persisted passage","Two","Three"]}}\n\n'});
+      return route.fulfill({contentType:'text/event-stream',body:earlier+first+appended+
+        'data: {"type":"result","report":{"language":"zh","summary":"Final summary","card_previews":["Persisted passage. Then the next sentence.","Two","Three"]}}\n\n'});
     });
     await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
     await page.getByText('Persisted passage',{exact:true}).waitFor();
     await button(page,'payment_open').click();
     await expect(button(page,'payment_submit')).toBeEnabled();
-    assert.equal(await page.getByText('Persisted passage',{exact:true}).count(),1);
+    assert.equal(await page.getByText('Persisted passage. Then the next sentence.',{exact:true}).count(),1);
+    assert.equal(await page.getByText('Persisted passage',{exact:true}).count(),0);
     assert.equal(await button(page,'report_preview_retry').count(),0);
     assert.equal(requests.length,3);
     assert.equal(new Set(requests).size,1);
+  } finally {
+    await context.close();
+  }
+});
+
+test('tarot: a reconnected stream preserves the opening already displayed',async()=>{
+  const {context,page}=await freshPage(report);
+  const headline='data: {"type":"headline","text":"Persisted opening"}\n\n';
+  let tries=0;
+  try {
+    await page.route('**/api/tarot/readings',route=>route.fulfill({contentType:'text/event-stream',body:headline+
+      (++tries===1?'':'data: {"type":"result","report":{"language":"zh","summary":"Changed opening","card_previews":["One","Two","Three"]}}\n\n')}));
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect(page.getByText('Persisted opening',{exact:true})).toBeVisible();
+    await expect(page.getByRole('alert').filter({hasText:'已保留原文'})).toBeVisible();
+    await expect(page.getByText('Persisted opening',{exact:true})).toHaveCount(1);
+    await expect(page.getByText('Changed opening',{exact:true})).toHaveCount(0);
+    assert.equal(tries,2);
   } finally {
     await context.close();
   }
@@ -256,6 +277,45 @@ test('tarot: a failed preview still restores a verified purchase',async()=>{
   } finally {
     await context.close();
   }
+});
+
+test('tarot: a wallet return resumes automatic unlock after a disconnected reload',async()=>{
+  const {context,page}=await freshPage();
+  try {
+    const token='a'.repeat(64);
+    const order={amount:3200,order_reference:'123456789012'};
+    let offline=false,ready=false,newPayments=0,requests=0;
+    await page.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.continue();
+      newPayments++;
+      return route.fulfill({status:409,body:'{}'});
+    });
+    await page.route('**/api/tarot/payment/status*',route=>{
+      const body=route.request().postDataJSON();
+      assert.deepEqual(body,{report_id:report.id,return_token:token});
+      requests++;
+      if(offline)return route.abort('internetdisconnected');
+      if(!ready)return route.fulfill({json:{...order,state:'paid_generating'}});
+      return route.fulfill({json:{...order,state:'paid',
+        report:{language:'th',question:report.question,topic:report.topic,spread_id:report.spreadId,
+          cards:report.cards,created_at:Date.now()/1000},
+        reading:{language:'th',summary:'คำอ่านที่ชำระเงินแล้ว',synthesis:['สรุปคำอ่านฉบับเต็ม'],
+          next_step:'ทำตามขั้นตอนถัดไป',cards:report.cards.map(card=>({...card,meaning:'ความหมายของไพ่',
+            interpretation:'คำอ่านเต็มของไพ่ '+card.id}))},
+      }});
+    });
+    await page.goto(origin+'/tarot/?lang=th&payment_return=1&id='+report.id+'#payment-return='+token);
+    await page.getByText('ยืนยันยอดแล้ว กำลังเตรียมคำอ่านฉบับเต็ม',{exact:true}).waitFor();
+    offline=true;
+    const beforeReload=requests;
+    await page.reload();
+    await expect.poll(()=>requests).toBeGreaterThan(beforeReload);
+    offline=false;
+    ready=true;
+    await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+    await page.getByText('คำอ่านเต็มของไพ่ 0',{exact:true}).waitFor();
+    assert.equal(newPayments,0);
+  } finally {await context.close()}
 });
 
 test('tarot: a pending wallet shows a spinner during verification and explains an order that needs review',async()=>{
@@ -364,6 +424,12 @@ test('tarot: a paid report in manual review keeps its order number and does not 
     assert.equal(await button(page,'payment_report_retry').count(),0);
     assert.equal(await button(page,'payment_open').count(),0);
     await button(page,'line_support').waitFor();
+    blocked.report_error='tarot_report_generation_failed';
+    await page.reload();
+    await page.getByText('付款已确认，系统未能恢复完整报告。请把订单号发给 LINE 客服，核查报告或申请退款。',{exact:true}).first().waitFor();
+    blocked.report_resolution='refund_review';
+    await page.reload();
+    await page.getByText('已登记退款审核，退款尚未确认。请通过 LINE 查看进度。',{exact:true}).first().waitFor();
   } finally {await context.close()}
 });
 
@@ -1006,9 +1072,15 @@ test('tarot: a blocked wallet navigation offers the same link without a new paym
     await button(page,'payment_open').click();
     const resume=button(page,'payment_resume');
     await expect(resume).toHaveCount(0);
-    await page.waitForFunction(()=>document.querySelector('[data-tarot-button="payment_resume"]')?.getAttribute('href')
-      ==='https://wallet.test/checkout',undefined,{timeout:12000});
-    await resume.click();
+    const point=await page.waitForFunction(()=>{
+      const link=document.querySelector('[data-tarot-button="payment_resume"]');
+      if(link?.getAttribute('href')!=='https://wallet.test/checkout')return null;
+      const box=link.getBoundingClientRect();
+      return box.width&&box.height?{x:box.x+box.width/2,y:box.y+box.height/2}:null;
+    },undefined,{timeout:12000});
+    const {x,y}=await point.jsonValue();
+    // Chromium can leave the first 204 navigation pending in the locator's auto-wait.
+    await Promise.all([page.waitForURL('https://wallet.test/checkout'),page.mouse.click(x,y)]);
     await page.getByRole('heading',{name:'Test wallet only'}).waitFor();
     assert.equal(walletRequests,2);
     assert.equal(requests,1);
