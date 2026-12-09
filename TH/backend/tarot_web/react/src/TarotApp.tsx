@@ -176,6 +176,12 @@ function startPixel() {
   let purchaseInitialized = false;
   const purchases = new Set<string>();
   let scriptLoad:Promise<boolean>|undefined;
+  const initPurchasePixel = () => {
+    if (purchaseInitialized) return;
+    window.fbq!('set','autoConfig',false,PURCHASE_PIXEL_ID);
+    window.fbq!('init',PURCHASE_PIXEL_ID);
+    purchaseInitialized = true;
+  };
   const init = () => {
     if (initialized) return;
     if (!window.fbq) {
@@ -215,18 +221,22 @@ function startPixel() {
       if (!fbq || purchases.has(eventId)) return;
       const key = `fate-tarot-purchase:${eventId}`;
       try { if (localStorage.getItem(key)) return } catch {}
-      if (!purchaseInitialized) {
-        fbq('set','autoConfig',false,PURCHASE_PIXEL_ID);
-        fbq('init',PURCHASE_PIXEL_ID);
-        purchaseInitialized = true;
-      }
+      initPurchasePixel();
       void load();
       fbq('trackSingle',PURCHASE_PIXEL_ID,'Purchase',{value,currency},{eventID:eventId});
       purchases.add(eventId);
       try { localStorage.setItem(key,'1') } catch {}
     },
   };
-  void load(); window.fbq!('trackSingle',PIXEL_ID,'PageView');
+  void load();
+  window.fbq!('trackSingle',PIXEL_ID,'PageView');
+  const paidLanding = ['fatehoro.top','www.fatehoro.top'].includes(location.hostname)
+    && ['/','/tarot','/tarot/'].includes(location.pathname)
+    && (!location.hash||location.hash==='#home');
+  if (paidLanding) {
+    initPurchasePixel();
+    window.fbq!('trackSingle',PURCHASE_PIXEL_ID,'PageView');
+  }
 }
 
 function loadDomain() {
@@ -1146,7 +1156,6 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         setStoredReceipt(claimed);
         checkoutReport={...report,checkoutStarted:true,checkoutReceipt:claimed};
         const payload=line.paymentPayload(checkoutReport);
-        trackCheckoutClick(report.id);
         const result=await line.requestPayment('',{...payload,method:pickedMethod,expected_amount:amount||null},switching?45000:130000);
         if(!mounted.current)return;
         if(result.order_reference)onSave(checkoutReport);
@@ -1392,7 +1401,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         {(!chooseMethod&&walletLink)||<button data-tarot-button="payment_open" ref={purchaseButton}
           type="button" className="primary full" aria-haspopup={chooseMethod?'dialog':undefined}
           aria-controls={chooseMethod?'tarot-payment-dialog':undefined} disabled={!chooseMethod&&(busy||!canStartPayment)}
-          onClick={()=>{
+          onClick={event=>{
+            if(event.isTrusted&&!operation.current)trackCheckoutClick(report.id);
             if(chooseMethod){paymentIntentStarted.current=performance.now();setCheckoutOpen(true)}
             else void checkout('create');
           }}>{!chooseMethod&&(busy||creating)?<><span className="tarot-payment-spinner" aria-hidden="true"/>
