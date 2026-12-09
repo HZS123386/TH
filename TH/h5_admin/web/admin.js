@@ -689,6 +689,9 @@ function bindTarotLookup() {
         const reportResolution = {manual_review: '原报告无法恢复，待客服处理', refund_review: '已登记退款审核',
           replacement_pending: '已记录用户同意，等待补生成', replacement: '经用户同意补生成'};
         if (payment.report_resolution) rows.push(['报告处理', reportResolution[payment.report_resolution]]);
+        const frozenIssue = ['tarot_frozen_conflict', 'tarot_frozen_review'].includes(payment.report_error);
+        if (frozenIssue) rows.push(['报告原因', payment.report_error === 'tarot_frozen_review'
+          ? '已展示正文有校验问题，原文已保留。' : '生成结果和已展示正文冲突，原文已保留。']);
         if (payment.settlement_review) {
           const review = payment.settlement_review;
           rows.push(['对账异常', '疑似重复到账，请核对流水并按现有退款流程处理']);
@@ -711,17 +714,22 @@ function bindTarotLookup() {
             ${checkButton}
             ${payment.state === 'review' && !payment.sunlands_order_number ? '<p class="stat-hint">请按建单时间联系集团核查原单。</p>' : ''}
             ${checkHint}
-            ${payment.report_resolution === 'manual_review' ? `<p class="stat-hint">请先通过 LINE 确认用户的选择。补生成前需说明内容可能与原报告不同。</p>
+            ${payment.report_resolution === 'manual_review' ? `<p class="stat-hint">${frozenIssue
+              ? (payment.frozen_review_requested ? '已登记人工审核。' : '请保留原文并核对未完成的部分。')
+              : '请先通过 LINE 确认用户的选择。补生成前需说明内容可能与原报告不同。'}</p>
               <label for="tarot-review-note">用户答复或工单编号</label>
               <textarea id="tarot-review-note" maxlength="240" rows="2"></textarea>
-              <div class="line-actions"><button type="button" class="button" data-tarot-review="replacement_consent">记录同意并补生成</button>
+              <div class="line-actions">${frozenIssue
+                ? `${payment.can_resume_frozen ? '<button type="button" class="button" data-tarot-review="resume_frozen">保留原文并续写</button>' : ''}
+                   ${payment.frozen_review_requested ? '' : '<button type="button" class="button" data-tarot-review="frozen_review">登记人工审核</button>'}`
+                : '<button type="button" class="button" data-tarot-review="replacement_consent">记录同意并补生成</button>'}
                 <button type="button" class="button" data-tarot-review="refund_review">登记退款审核</button></div>
               <p role="status" data-tarot-review-message></p>` : ''}`;
           const reviewButtons = output.querySelectorAll('[data-tarot-review]');
           for (const button of reviewButtons) button.onclick = async () => {
             const note = output.querySelector('#tarot-review-note').value.trim();
             const feedback = output.querySelector('[data-tarot-review-message]');
-            if (!note) {
+            if (!note && button.dataset.tarotReview !== 'resume_frozen') {
               feedback.textContent = '请先填写用户答复或工单编号。';
               return;
             }
@@ -744,14 +752,15 @@ function bindTarotLookup() {
         import('/tarot/content.js'), import('/tarot/core.js?v=23.54'), import('/tarot/reading.js?v=23.60'),
       ]);
       if (!viewing()) return;
+      const lineDelivery = !receipt.payment;
       const report = {
-        id: receipt.report_id, claimCode: receipt.claim_code, question: receipt.question,
+        id: receipt.report_id, claimCode: lineDelivery ? receipt.claim_code : undefined, question: receipt.question,
         topic: receipt.topic, spreadId: receipt.spread_id, cards: receipt.cards,
       };
       const text = window.TarotReading.formatText(report, receipt.language, true, receipt.paid_reading);
       const spread = window.TarotCore.spreads[report.spreadId];
+      if (lineDelivery) rows.push(['领取码', receipt.claim_code], ['领取时间', fullDate(receipt.created_at)]);
       rows.push(
-        ['领取码', receipt.claim_code], ['领取时间', fullDate(receipt.created_at)],
         ['问题', receipt.question || '未填写（通用解读）'], ['牌阵', spread.name.zh],
         ['报告语言', receipt.language === 'th' ? '泰语' : '中文'],
       );
@@ -762,7 +771,7 @@ function bindTarotLookup() {
         <label for="tarot-copy-text">完整塔罗解读</label>
         <textarea id="tarot-copy-text" rows="12" readonly spellcheck="false"></textarea>
         <div class="line-actions"><button type="button" class="button" data-copy-tarot>复制完整解读</button>
-          <button type="button" class="button" data-download-tarot>下载 PDF</button>
+          ${lineDelivery ? '<button type="button" class="button" data-download-tarot>下载 PDF</button>' : ''}
           ${checkButton}
           ${receipt.sent_at == null ? `<button type="button" class="button" data-tarot-action>${actionLabel(receipt)}</button>` : ''}
           <span class="stat-hint" data-copy-tarot-status></span></div>`;
@@ -780,7 +789,7 @@ function bindTarotLookup() {
         }
       };
       const download = output.querySelector('[data-download-tarot]');
-      download.onclick = async () => {
+      if (download) download.onclick = async () => {
         const current = () => download.isConnected && viewing() && state.view === 'line-contacts';
         if (download.disabled || !current()) return;
         download.disabled = true;

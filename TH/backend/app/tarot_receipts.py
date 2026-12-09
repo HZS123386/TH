@@ -52,7 +52,7 @@ class TarotReceiptLookup(Input):
 
 class TarotReceiptAction(Input):
     code: str = Field(pattern=rf"^{CLAIM_CODE_FORMAT}$")
-    action: Literal["accept", "mark_sent", "replacement_consent", "refund_review"]
+    action: Literal["accept", "mark_sent", "replacement_consent", "refund_review", "resume_frozen", "frozen_review"]
     note: str = Field(default="", max_length=240)
 
 
@@ -150,7 +150,7 @@ def tarot_receipt_router(readings, payments):
         if reason := readings.formal_review_reason(formal):
             with store.connect() as db:
                 action = readings.report_review_action(db, receipt["claim_code"])
-            if action == TAROT_REPLACEMENT_CONSENT:
+            if action == TAROT_REPLACEMENT_CONSENT and reason == "tarot_report_source_missing":
                 if retry or not readings.checkout_failed(request_hash):
                     readings.queue_checkout(request_hash)
                 failed = readings.checkout_failed(request_hash)

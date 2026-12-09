@@ -26,7 +26,6 @@ type DrawDraft = {question:string; topic:string; spreadId:string; background:str
 type Report = {
   id:string; topic:string; question:string; spreadId:string; cards:CardPick[]; created:number;
   unlocked:boolean; plan:boolean[]; messages:unknown[];
-  lineReceipt?:{requestKey:string; claimCode?:string; language?:Language};
   checkoutStarted?:boolean;
   checkoutReceipt?:CheckoutReceipt;
   background?:string;
@@ -48,7 +47,7 @@ type PurchaseEvent = {event_id:string; value:number; currency:'THB'};
 type Payment = {
   state:'none'|'creating'|'retryable'|'review'|'prepared'|'pending'|'paid_generating'|'paid_report_failed'|'paid';
   report_resolution?:'manual_review'|'refund_review'|'replacement_pending'|'replacement_failed'|'replacement';
-  amount?:number; order_reference?:string; claim_code?:string; redirect_url?:string; reading?:PaidReading;
+  amount?:number; order_reference?:string; redirect_url?:string; reading?:PaidReading;
   wallet_state?:'resume'|'check_only'|'retry'; wallet_method?:PaymentMethod;
   purchase_event?:PurchaseEvent;
   report_error?:string;
@@ -86,7 +85,7 @@ declare global {
       };
     };
     TarotLine:{
-      addFriendUrl:string; qrPath:string; newRequestKey:()=>string; receiptCode:(report:Report)=>string;
+      addFriendUrl:string; qrPath:string; newRequestKey:()=>string;
       reportResolutionText:(resolution:Payment['report_resolution'],language:Language)=>string;
       register:(report:Report,language:Language)=>Promise<string>;
       defaultPaymentMethod:PaymentMethod; paymentMethods:Record<PaymentMethod,{label:string;icon:string}>;
@@ -747,7 +746,7 @@ function Draw({language,draft,reflecting,planningError,onRetry,onSelection,onRev
 }
 
 function savedReportError(code:string|undefined,language:Language) {
-  if(code==='tarot_frozen_conflict')return language==='th'
+  if(code==='tarot_frozen_conflict'||code==='tarot_frozen_review')return language==='th'
     ?'พบความไม่สอดคล้องในคำอ่านที่แสดงแล้ว ระบบเก็บข้อความเดิมไว้ กรุณาติดต่อทีมงานทาง LINE'
     :'报告校验发现已展示的正文有冲突。已保留原文，请联系 LINE 客服。';
   if(code==='tarot_report_source_missing')return language==='th'
@@ -1048,37 +1047,14 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     }
   }
 
-  const openLine=async()=>{
-    if(operation.current)return;
-    operation.current=true;
-    setActivity('working');
-    setError(false);
-    try {
-      const receipt={requestKey:report.lineReceipt?.requestKey||line.newRequestKey(),
-        claimCode:report.lineReceipt?.claimCode,language:report.lineReceipt?.language||language};
-      const next={...report,lineReceipt:receipt};
-      onSave(next);
-      const code=line.receiptCode(next)||await line.register(next,receipt.language);
-      if(!mounted.current)return;
-      onSave({...next,lineReceipt:{...receipt,claimCode:code}});
-      location.href=line.addFriendUrl;
-    } catch {
-      if(mounted.current)setError(true);
-    } finally {
-      operation.current=false;
-      if(mounted.current)setActivity(null);
-    }
-  };
   const amount=payment?.amount||(options&&options.amount)||0;
   const displayAmount=amount?new Intl.NumberFormat(language==='th'?'th-TH':'zh-CN',{
     minimumFractionDigits:amount%100?2:0,maximumFractionDigits:2,
   }).format(amount/100):'';
   const price=displayAmount?`฿${displayAmount}`:'';
   const unlockAmount=displayAmount||'32';
-  const claimCode=paid?payment?.claim_code:line.receiptCode(report);
-  const lineMode=!key&&(options? !options.enabled&&!options.reason : ['fatespread.top','www.fatespread.top'].includes(location.hostname));
   const hasOrder=Boolean(key&&(report.checkoutStarted||payment?.order_reference));
-  const showCheckout=!waitingForAnalysis&&!fullReportTest&&!(paid||pendingReport)&&(lineMode||previewReady||hasOrder);
+  const showCheckout=!waitingForAnalysis&&!fullReportTest&&!(paid||pendingReport)&&(previewReady||hasOrder);
   const needsReview=payment?.state==='review';
   const creating=payment?.state==='creating';
   const canRetryWallet=payment?.wallet_state==='retry';
@@ -1089,10 +1065,10 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const canStartPayment=previewReady&&canPay&&storedReceipt!==undefined&&(!checking||canResumeWallet)
     &&!awaitingStatus&&!needsReview&&!creating&&canSwitchWallet;
   const delivery=<section className="line-receipt-panel" aria-labelledby="tarot-delivery-title">
-    <h2 id="tarot-delivery-title">{lineMode?t('通过 LINE 领取完整报告','รับคำอ่านฉบับเต็มทาง LINE'):paid?t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว'):pendingReport
+    <h2 id="tarot-delivery-title">{paid?t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว'):pendingReport
       ?t('付款已确认','ยืนยันการชำระเงินแล้ว'):t('解锁完整报告','ปลดล็อกคำอ่านฉบับเต็ม')}</h2>
     {paid&&<img className="line-receipt-qr" src={line.qrPath} loading="lazy" alt={t('LINE 好友二维码','คิวอาร์โค้ดสำหรับเพิ่มเพื่อนใน LINE')} />}
-    {showCheckout&&!lineMode&&<>
+    {showCheckout&&<>
       {price&&<p className="tarot-payment-price">{price}</p>}
       <fieldset className="tarot-payment-options" disabled={busy}>
         <legend>{t('选择支付方式','เลือกวิธีชำระเงิน')}</legend>
@@ -1120,11 +1096,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     }}>
       {payment?.state==='paid_report_failed'?t('重试生成报告','ลองสร้างคำอ่านอีกครั้ง'):t('查询付款结果','ตรวจสอบการชำระเงิน')}
     </button>}
-    {showCheckout&&lineMode&&<button data-tarot-button="line_register" type="button" className="primary full" disabled={busy} onClick={openLine}>
-      {t('生成领取码并打开 LINE','สร้างรหัสรับคำอ่านและเปิด LINE')}
-    </button>}
     {showCheckout&&options===null&&<p role="status">{t('正在加载支付选项…','กำลังโหลดตัวเลือกการชำระเงิน…')}</p>}
-    {showCheckout&&!lineMode&&options&&!options.enabled&&<p role="status">{t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน')}</p>}
+    {showCheckout&&options&&!options.enabled&&<p role="status">{t('暂未开放付款。','ยังไม่เปิดให้ชำระเงิน')}</p>}
     {(options===false||error)&&!paid&&!needsReview&&<p role="status">{t('暂时无法获取最新状态，请重试或联系 LINE 客服。','ตรวจสอบสถานะไม่ได้ในขณะนี้ ลองใหม่หรือติดต่อทีมงานทาง LINE')}</p>}
     {needsReview&&<p role="status">{t('订单待核对，请把下方订单号发给 LINE 客服。','คำสั่งซื้อรอตรวจสอบ โปรดแจ้งเลขที่คำสั่งซื้อด้านล่างแก่ทีมงานทาง LINE')}</p>}
     {creating&&<p role="status">{t('订单正在建立，请稍等。','กำลังสร้างคำสั่งซื้อ กรุณารอสักครู่')}</p>}
@@ -1134,9 +1107,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       ?t('上一笔付款已关闭，请选择钱包重新付款。','รายการชำระก่อนหน้าถูกปิดแล้ว เลือกช่องทางเพื่อชำระอีกครั้ง')
       :t('已付款或原链接失效时，可以查询付款结果。','หากชำระแล้วหรือลิงก์เดิมใช้ไม่ได้ โปรดตรวจสอบสถานะการชำระเงิน')}</p>}
     {(reportResolution||payment?.state==='paid_report_failed')&&<p role="status">{reportResolution||paidSourceError||t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่')}</p>}
-    {claimCode&&<p><strong>{claimCode}</strong></p>}
     {payment?.order_reference&&<p>{t('订单号','เลขที่คำสั่งซื้อ')} <strong>{payment.order_reference}</strong></p>}
-    <a data-tarot-button={paid||lineMode?'line_open':'line_support'} className={paid?'primary full':'text-button'} href={line.addFriendUrl}>{paid||lineMode
+    <a data-tarot-button={paid?'line_open':'line_support'} className={paid?'primary full':'text-button'} href={line.addFriendUrl}>{paid
       ?t('添加 LINE 好友客服解答疑惑','เพิ่มเพื่อน LINE เพื่อสอบถามทีมงาน')
       :t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>
   </section>;
@@ -1238,8 +1210,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       </section>
     {showCheckout?createPortal(<>
       <div className="report-purchase-bar">
-        <button data-tarot-button={lineMode?'line_offer':previewReady?'payment_open':'payment_status_open'} ref={purchaseButton} type="button" className="primary full" aria-haspopup="dialog" aria-controls="tarot-payment-dialog"
-          onClick={()=>{if(!lineMode&&previewReady)trackCheckoutClick();setCheckoutOpen(true)}}>{lineMode?t('添加 LINE 好友领取报告','เพิ่มเพื่อน LINE เพื่อรับคำอ่าน'):needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ')
+        <button data-tarot-button={previewReady?'payment_open':'payment_status_open'} ref={purchaseButton} type="button" className="primary full" aria-haspopup="dialog" aria-controls="tarot-payment-dialog"
+          onClick={()=>{if(previewReady)trackCheckoutClick();setCheckoutOpen(true)}}>{needsReview?t('订单待核对','คำสั่งซื้อรอตรวจสอบ')
             :!previewReady?t('查看付款状态','ตรวจสอบสถานะการชำระเงิน')
             :t(`支付${unlockAmount}泰铢 解锁完整报告`,`ชำระ ${unlockAmount} บาท ปลดล็อกคำอ่านฉบับเต็ม`)}</button>
       </div>

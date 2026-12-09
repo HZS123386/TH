@@ -172,8 +172,10 @@ QUICK_SPREAD_PATTERNS = (
     )),
 )
 QUICK_SHORT_TERM_WINDOW = re.compile(
-    r"明天|พรุ่งนี้|(?:สัปดาห์|อาทิตย์|เดือน)หน้า|(?:本|这个?|下个?)(?:周|星期|月)|(?:未来|接下来)?"
-    r"(?:(?:[1-9]|[一二两三四五六七八九十])(?:天|日)|[1-4一二两三四](?:个)?(?:周|星期))(?:之?内)?"
+    r"明天|พรุ่งนี้|(?:สัปดาห์|อาทิตย์|เดือน)หน้า|(?:本|这个?|下个?)(?:周|星期|月)"
+    r"|(?:未来|接下来)?(?:(?:[1-9]|[一二两三四五六七八九十])(?:天|日)|[1-4一二两三四](?:个)?(?:周|星期))(?:之?内)?"
+    r"|(?:ภายใน|ในอีก|อีก|ใน)?(?:(?:[1-9๑-๙]|10|๑๐|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ)วัน"
+    r"|(?:[1-4๑-๔]|หนึ่ง|สอง|สาม|สี่)(?:สัปดาห์|อาทิตย์))(?:ข้างหน้า)?"
 )
 CAUSAL_QUESTION = re.compile(r"为什么|为何|什么原因|原因是?什么|怎么会|是什么导致|ทำไม|เพราะอะไร|สาเหตุอะไร")
 WORK_ITEM_CONTEXT = re.compile(r"任务|项目|交付|要交的|手头的活|งานที่|งานชิ้น|โครงการ|ได้รับมอบหมาย")
@@ -295,6 +297,36 @@ TAROT_GUARANTEED_OUTCOME = re.compile(
 )
 TAROT_SENTENCE = re.compile(r"[^。！？!?；;\n]+(?:[。！？!?；;]+[”’」』\"]*)?")
 TAROT_CLAUSE = re.compile(r"[^，,]+")
+TAROT_HISTORY_REFERENCES = {
+    "zh": (
+        ("shared_time", re.compile(r"(?:最近|过去|前|上)[一二两三四五六七八九十\d]+(?:次|回)(?:的)?(?:相处|互动)"
+                                   r"|(?:相处|互动)(?:了|过)[一二两三四五六七八九十\d]+(?:次|回)")),
+        ("shared_home", re.compile(r"(?:曾(?:经)?|之前|当初|以前)(?:一起)?同居|(?:同居|一起住)(?:过|的那段(?:时间|日子))")),
+        ("engagement", re.compile(r"(?:曾(?:经)?|之前|当初|以前)(?:一起)?订婚|订(?:过|了)婚|订婚(?:过|的那段(?:时间|日子))")),
+        ("children", re.compile(r"(?:已经|原本|一直)?有[一二两三四五六七八九十\d]+个(?:孩子|小孩)")),
+        ("deferred_task", re.compile(r"(?:拖了(?:最久|很久)|搁置(?:了|过)|一直拖着)的(?:那(?:件|项|个))?(?:事|任务|工作|项目|计划)")),
+        ("long_anticipated_plan", re.compile(r"(?:期待|筹备|计划)已久的(?:新)?(?:尝试|计划|机会|事|项目)")),
+    ),
+    "th": (
+        ("shared_time", re.compile(r"(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|[๐-๙\d]+)\s*ครั้ง(?:ล่าสุด|ก่อน(?:หน้านี้)?)"
+                                  r"(?:ที่)?(?:คุณ(?:สองคน|ทั้งสอง)?|ทั้งสองคน|พวกคุณ|เรา(?:สองคน)?)?\s*(?:ใช้เวลาด้วยกัน|อยู่ด้วยกัน|มีปฏิสัมพันธ์กัน)"
+                                  r"|(?:ใช้เวลาด้วยกัน|มีปฏิสัมพันธ์กัน)(?:มา|ไป|แล้ว)?\s*(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|[๐-๙\d]+)\s*ครั้ง")),
+        ("shared_home", re.compile(r"เคย(?:ย้ายมา)?อยู่บ้านเดียวกัน|ช่วงที่(?:คุณ(?:สองคน)?|ทั้งสองคน|เรา)?(?:เคย)?อยู่บ้านเดียวกัน")),
+        ("engagement", re.compile(r"เคยหมั้น(?:กัน)?|ช่วงที่(?:คุณ(?:สองคน)?|ทั้งสองคน|เรา)?(?:เคย)?หมั้นกัน")),
+        ("children", re.compile(r"มีลูก\s*(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|[๐-๙\d]+)\s*คน")),
+        ("deferred_task", re.compile(r"(?:สิ่ง|เรื่อง|งาน)ที่(?:คุณ|เรา)(?:ผัด|เลื่อน|(?:ทำ)?ค้าง)ไว้")),
+        ("long_anticipated_plan", re.compile(r"(?:สิ่ง|เรื่อง|งาน)ที่(?:คุณ|เรา)(?:อยากทำ|วางแผน|ตั้งใจทำ)มานาน")),
+    ),
+}
+TAROT_HISTORY_COUNT = re.compile(r"[一二两三四五六七八九十\d]+(?=次|回)|"
+                                 r"(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|[๐-๙\d]+)(?=\s*ครั้ง)")
+TAROT_CHILD_COUNT = re.compile(r"[一二两三四五六七八九十\d]+(?=个)|"
+                               r"(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|[๐-๙\d]+)(?=\s*คน)")
+TAROT_COUNT_WORDS = dict(zip(("一", "二", "两", "三", "四", "五", "六", "七", "八", "九", "十",
+                            "หนึ่ง", "สอง", "สาม", "สี่", "ห้า", "หก", "เจ็ด", "แปด", "เก้า", "สิบ"),
+                           ("1", "2", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+                            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"), strict=True))
+TAROT_HISTORY_UNCERTAIN = re.compile(r"可能|也许|或许|未必|假设|อาจ|เป็นไปได้|สมมติ")
 TAROT_FACT_RULES = {
     "zh": {
         "events": re.compile(
@@ -818,6 +850,16 @@ def tarot_assertions(sentence, language, *, user_source=False):
             continue
         times = times or preceding_time
         preceding_time = []
+        for category, pattern in TAROT_HISTORY_REFERENCES[language]:
+            for past_event in pattern.finditer(clause):
+                before = clause[:past_event.start()]
+                if (not personal or general or (condition and condition.start() < past_event.start())
+                        or TAROT_HISTORY_UNCERTAIN.search(before)
+                        or (category == "children" and (future or rules["modal"].search(before)))):
+                    continue
+                count_pattern = TAROT_CHILD_COUNT if category == "children" else TAROT_HISTORY_COUNT
+                counts = [TAROT_COUNT_WORDS.get(count, count) for count in count_pattern.findall(past_event[0])]
+                yield category, bool(rules["negated"].search(before)), times, counts
         events = tuple(rules["events"].finditer(clause))
         for event in events:
             before = clause[:event.start()]
@@ -1234,7 +1276,7 @@ class TarotWriter(BaziReports):
         if observe:
             observe("fact_checked", duration_ms=round(fact_elapsed * 1000, 2), flagged_sentences=len(repair_fields))
             observe("quality_checked", duration_ms=round((monotonic() - started - fact_elapsed) * 1000, 2), issues=len(errors))
-        if errors:
+        if errors and not repair_fields:
             error = InvalidBaziReport("tarot_prose")
             error.field_errors = list(dict.fromkeys(errors))
             if errors == [language_error] and not repair_fields:
@@ -1244,7 +1286,7 @@ class TarotWriter(BaziReports):
             error = InvalidBaziReport("tarot_grounding")
             error.repair_fields = repair_fields
             error.repair_spans = repair_spans
-            error.field_errors = fact_errors
+            error.field_errors = fact_errors + list(dict.fromkeys(errors))
             raise error
 
     @staticmethod
@@ -1781,7 +1823,7 @@ class TarotReadings:
                                                      phase="checkout", formal_key=(report_id, formal["input_hash"]))
                             reading = result["reading"]
                     if (reading is None and resolution == TAROT_REPLACEMENT_CONSENT
-                            and self.formal_review_reason(formal)):
+                            and self.formal_review_reason(formal) == "tarot_report_source_missing"):
                         reading = await self.read(body, network, plan, report_id=report_id, trace_id=trace_id,
                                                   phase="checkout")
                         replacement = True
@@ -2015,6 +2057,30 @@ class TarotReadings:
                 WHERE report_id=%s AND input_hash=%s AND reading IS NULL AND failure_code IS NULL
             """, (code, *key))
 
+    @staticmethod
+    def can_resume_frozen(formal):
+        return bool(formal and formal["failure_code"] == "tarot_frozen_conflict"
+                    and formal["reading"] is None and formal["payload"] is None and formal["frozen_cards"])
+
+    def resume_frozen_receipt(self, db, key, request_hash, network):
+        locked = db.execute("""
+            SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':' || %s, 0)) AS acquired
+        """, (formal_report_job_key(key),)).fetchone()
+        if not locked["acquired"]:
+            return False
+        result = db.execute("""
+            UPDATE tarot_report_previews SET failure_code=NULL
+            WHERE report_id=%s AND input_hash=%s AND failure_code='tarot_frozen_conflict'
+              AND reading IS NULL AND payload IS NULL AND frozen_cards<>'{}'::jsonb
+            RETURNING input_hash
+        """, key).fetchone()
+        if result is None:
+            return False
+        self.enqueue_formal(db, key, network, None)
+        db.execute("UPDATE bazi_reports SET retry_after=0 WHERE cache_key=%s AND pending_until<=%s",
+                   (CHECKOUT_JOB_PREFIX + request_hash, time()))
+        return True
+
     def complete_formal(self, key, reading, *, retain_legacy=None, owner=None):
         with self.store.connect() as db:
             if owner is not None:
@@ -2152,7 +2218,7 @@ class TarotReadings:
                                    trace_id=trace_id, formal_key=key)
         except InvalidBaziReport as error:
             code = str(error)
-            if code in ("tarot_frozen_conflict", "tarot_report_source_missing"):
+            if code in ("tarot_frozen_conflict", "tarot_frozen_review", "tarot_report_source_missing"):
                 raise HTTPException(409, code) from None
             raise HTTPException(503, "upstream_unavailable") from None
         except psycopg.OperationalError:
@@ -2244,9 +2310,10 @@ class TarotReadings:
                                               formal_key=formal_key, frozen=row["frozen_cards"], formal_owner=owner)
             return await asyncio.to_thread(self.complete_formal, formal_key, reading, retain_legacy=historical, owner=owner)
         except InvalidBaziReport as error:
-            if str(error) in ("tarot_frozen_conflict", "tarot_frozen_projection"):
-                await asyncio.to_thread(self.save_formal_failure, formal_key, "tarot_frozen_conflict", owner=owner)
-                raise InvalidBaziReport("tarot_frozen_conflict") from None
+            if str(error) in ("tarot_frozen_conflict", "tarot_frozen_projection", "tarot_frozen_review"):
+                code = "tarot_frozen_conflict" if str(error) == "tarot_frozen_projection" else str(error)
+                await asyncio.to_thread(self.save_formal_failure, formal_key, code, owner=owner)
+                raise InvalidBaziReport(code) from None
             raise
 
     async def generate_staged_preview(self, body, network, key, plan, report_id):
@@ -2459,7 +2526,8 @@ class TarotReadings:
                         AND (t.preview_input_hash IS NULL OR t.preview_input_hash=v.input_hash)
                         AND v.reading IS NULL AND v.failure_code IS NULL AND (v.payload IS NOT NULL OR v.frozen_cards<>'{}'))
                     OR (p.provider_order IS NOT NULL AND EXISTS (
-                        SELECT 1 FROM admin_audit a WHERE a.report_id=t.claim_code AND a.status='succeeded' AND a.action=%s)))
+                        SELECT 1 FROM admin_audit a WHERE a.report_id=t.claim_code AND a.status='succeeded'
+                          AND a.action IN (%s,'tarot_frozen_resumed'))))
                   AND p.sunlands_order::jsonb->>'state'='CREATED'
                   AND (p.provider_order IS NOT NULL OR (%s AND t.created_at>%s
                        AND p.sunlands_order::jsonb->>'tarotPreparationOnly' IS DISTINCT FROM 'true'))
@@ -2713,6 +2781,14 @@ class TarotReadings:
             writer = self.preview_writer if overview else self.full_writer
             published = {}
             frozen = dict(frozen or {})
+            if frozen:
+                frozen_paragraphs = [(f"card_{int(index) + 1}", ("cards", int(index), "interpretation"), value["text"])
+                                     for index, value in frozen.items()]
+                try:
+                    TarotWriter.validate_full_sections(frozen_paragraphs, (), bundle)
+                except InvalidBaziReport as error:
+                    if str(error) == "tarot_grounding":
+                        raise InvalidBaziReport("tarot_frozen_review") from None
             checked_cards = {int(index) for index in frozen}
             attempt = 0
 
@@ -2752,17 +2828,18 @@ class TarotReadings:
                             for field, path in (error.repair_fields or {}).items():
                                 if len(path) >= 2 and path[0] == "cards" and str(path[1]) in frozen:
                                     if len(path) == 2 or path[2] in ("id", "reversed", "interpretation") and (
-                                        not error.repair_spans or error.repair_spans[field][0] < frozen[str(path[1])]["public_end"]
+                                        (span := (error.repair_spans or {}).get(field)) is None
+                                        or span[0] < frozen[str(path[1])]["public_end"]
                                     ):
-                                        raise InvalidBaziReport("tarot_frozen_conflict") from None
+                                        raise InvalidBaziReport("tarot_frozen_review") from None
                                 if staged and staged[0] == "continuation":
                                     if path[0] == "headline" or (
                                         len(path) == 3 and path[0] == "cards" and path[2] == "interpretation"
                                         and error.repair_spans
                                         and error.repair_spans[field][0] < len(staged[1]["cards"][path[1]]["interpretation"])
                                     ):
-                                        raise InvalidBaziReport("tarot_frozen_conflict") from None
-                            if attempt:
+                                        raise InvalidBaziReport("tarot_frozen_review") from None
+                            if code == "tarot_frozen_review" or attempt:
                                 raise
                             if observe:
                                 observe("validation_rejected", code=code if re.fullmatch(r"[a-zA-Z0-9_]+", code) else "invalid_report")

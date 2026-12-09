@@ -33,16 +33,15 @@ sudo docker compose logs --tail 80 app
 
 在统一仓库总目录执行 `pnpm deploy:prepare`，或在落地页目录执行同名命令。已有最新构建时，可在落地页目录执行 `node ../TH/scripts/python.mjs -X utf8 deploy/prepare_release.py` 仅打包。生成结果固定为总目录的 `output/deploy/latest/`，上一份保留在 `output/deploy/previous/`；不在桌面创建项目副本。发布版本号仍写入 manifest，服务器端的版本和回滚流程保持原样。普通本地构建可使用 `pnpm build`。
 
-准备发布包时，可将 `FATE_H5_WASM_BASE_URL` 设为对象存储或 CDN 的公开 HTTPS 目录。启用后，发布包中的 `main.dart.wasm` 和当前引擎的 `skwasm.wasm` 会改为跳转到该目录下的内容哈希地址。其余 Dart 分包和兼容引擎继续由原站点提供。本地 `site` 可继续独立预览。
-
-切换前，按发布清单 `manifest.json` 中的 `wasm_objects` 上传文件。`path` 是本地文件，`object_key` 是上传到桶内的完整路径，已包含 `FATE_H5_WASM_BASE_URL` 的目录前缀。上传时设置清单里的 `Content-Type`、`Content-Encoding` 和缓存设置。允许实际 H5 域名跨域 `GET` 和 `HEAD`，再验证两份 Wasm 能下载并启动 H5。火山 TOS 的配置见[跨域规则](https://docs.volcengine.com/docs/TorchObjectStorage/CORSrules?lang=zh)与[对象元数据](https://docs.volcengine.com/docs/torch-object-storage/managing-object-metadata?lang=zh)。
+本版生产占星 H5 由 React 构建，使用 `/thai-landing/` 路径。打包前清除旧 Flutter 发布流程的 `FATE_H5_WASM_BASE_URL`。本版 `manifest.json` 的 `wasm_objects` 应为空。
 
 发布包包含后端、排盘脚本及库、`TH/src/content`、`TH/src/locales`、`TH/src/data` 中的运行资源，以及落地页 `site` 构建目录。报告校验代码会读取这些语言资源，不能只复制 Python 文件。
 
-`runtime.env` 与应用压缩包分开生成和上传，不进入 Docker 构建上下文。打包程序会检查构建文件中是否包含本机已配置的密钥，并排除原有用户数据库。地点索引单独复制，后续版本复用服务器已有文件。
+`application.tar.gz` 和 `manifest.json` 是应用更新所需的文件。更新现有服务器时，从干净检出打包，保持 `FATE_DEPLOY_DATABASE_URL` 未设置，使用本版 `stage_server.sh` 沿用服务器现有的 `/opt/astro-life-report/shared/runtime.env`。已有运行配置的服务器收到不同的配置文件时，脚本会退出并保留原文件。地点索引单独校验，后续版本复用服务器已有文件。
 
-更新现有服务器时，保留线上已有的模型、数据库路径和环境模式，只合并本次明确要发布的配置项；不要用包含本机代理地址的开发配置整体覆盖线上 `runtime.env`。支付凭据同样只放在该私有配置文件中，发布前备份旧配置，失败时连同应用版本一起恢复。部署验收不创建真实订单或付款。
-准备 PostgreSQL 版发布包时，通过 `FATE_DEPLOY_DATABASE_URL` 提供该部署环境的 FATE 业务库连接。切换前，先对服务器现有业务库做一致性备份，并在目标 PostgreSQL 应用 `TH/backend/alembic.ini` 的迁移。使用 `TH/scripts/migrate-sqlite-to-postgres.py` 导入并对账后更新服务端 `runtime.env`，再启动新版。回退前保留 PostgreSQL 中切换后产生的订单和报告。2026-11-16 完成的是本机库的迁移，服务器需按其自身数据另行核对。
+首次安装需要用安全渠道单独提供 `runtime.env`。已有的本地生成方式使用 `FATE_DEPLOY_DATABASE_URL` 和专门准备的 `TH/.env` 生成初始配置。由操作员按该环境实际启用的功能确认模型、管理员与客服、共享后台数据库、支付、LINE 和 Meta 设置。配置文件始终独立于应用压缩包，发布前单独备份。配置变更也须单独核准。
+
+切换前核对服务器业务库、当前 Alembic 版本和共享后台另外使用的数据库。暂停新业务写入并完成一致性备份和恢复验证后，只对本版实际负责的数据库运行 `TH/backend/alembic.ini` 的迁移。仅遇到原有 SQLite 时，才按 `TH/scripts/migrate-sqlite-to-postgres.py` 的数据迁移流程另外处理。保留切换后产生的订单和报告。
 
 首次部署依次使用 `stage_server.sh`、`start_server.sh` 和 `publish_proxy.py`。后续更新只需构建和启动新应用版本。需要修改已有 IP 入口时，向网关脚本额外提供上个版本的 `Caddyfile.ip` 路径；只有旧配置逐字匹配时才替换该站点，避免重复添加或改动其他网站。
 
@@ -54,7 +53,7 @@ sudo docker compose logs --tail 80 app
 
 ## 首屏资源
 
-本地构建现已切换为 Flutter Web。发布时继续复制 `site/`，不需要在服务器安装 Flutter；后端挂载 `/thai-landing/` 的方式和报告数据库位置保持一致。构建必须使用相同的 base 路径。`.mjs` 应返回 JavaScript MIME，`.wasm` 应返回 `application/wasm`，字体和视频须能从同源访问。下述旧版响应式图片方案仅适用于历史 React 构建；新版使用本地 Flutter 渲染引擎与字体，实际校验记录见 `../docs/FLUTTER_H5_MIGRATION.md`。
+部署完整的 React `site/`，包括预压缩资源。健康检查应覆盖首页、报告页、运行时 JavaScript、字体及地点查询。以下 Flutter Web 记录仅供查阅历史版本。
 
 首页由 HTML 直接构建出生资料表单和主题图板，不启动 Flutter，也不请求引擎、Wasm 和 Flutter 字体。人物图异步解码但不阻塞表单交互；收到报告编号并进入 `report.html` 后才启动 Flutter。
 
@@ -70,7 +69,7 @@ Flutter 的入口、业务文件和资源清单继续使用 no-cache 与 ETag �
 
 原有 web、api、core、PostgreSQL 和 Redis 容器不由本项目的 Compose 管理。发布本项目时不停止或重新创建它们。网关配置通过 Caddy 校验后热重载；原 Compose 仅增加持久化 Caddyfile 的挂载。
 
-应用版本有问题时，先确认回退版本能读取数据库中的全部报告格式，再进入对应的已验证发布目录，执行 `sudo docker compose up -d --wait` 回退应用镜像，数据目录仍复用同一份。网关修改失败时，发布脚本会恢复原网关配置。
+应用版本有问题时，先暂停入口写入，确认回退版本接受当前数据库迁移号并能读取已有报告格式，再进入对应的已验证发布目录，执行 `sudo docker compose up -d --wait`。迁移号不兼容时，在恢复副本演练后按上线前后的写入情况选择旧库恢复或保数据修复。已有新订单或报告时，保留原库及新增记录并完成对账，避免覆盖或直接降级。网关修改失败时，发布脚本会恢复原网关配置。
 
 2026-11-11 的 `20261111-181148` 发布将新报告切换为 RoxyAPI 西洋排盘、Qwen 解读，资料说明版本为 `h5-data-use-2`；历史泰式报告保留原计算依据。运行配置新增 `LIFE_ASTROLOGY_PROVIDER=roxy`、`ROXY_ENABLED=true` 及仅保存在服务器的 `ROXY_API_KEY`。数据库中出现西洋报告后，不能直接回退到尚不支持该格式的旧后端；应保留同时支持 `legacy` 和 `western-compact` 的读取能力。失败回退须先停止写入、等待服务退出再检查记录，不能用旧数据库备份覆盖新报告。发布与验证记录位于 `../output/local-release-20261111-1752/deployment-result.json`。
 
