@@ -577,19 +577,35 @@ class LifeCardPayments:
     def _checkout_quote_key(order, language, device_type):
         return (order["reference"], order["order_number"], order["amount"], language, device_type)
 
-    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None):
+    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None) -> bool:
         key = self._checkout_quote_key(order, language, device_type)
         cached = self._checkout_quotes.get(key)
         if cached and cached[0] > time.monotonic():
-            return
+            return True
         quote = await self._sunlands_checkout(order, language, device_type=device_type, gateway=gateway)
         if quote[2] or not quote[1]:
             self._checkout_quotes.pop(key, None)
-            return
+            return False
         self._checkout_quotes.pop(key, None)
         if len(self._checkout_quotes) >= SUNLANDS_QUOTE_LIMIT:
             self._checkout_quotes.pop(next(iter(self._checkout_quotes)))
         self._checkout_quotes[key] = (time.monotonic() + SUNLANDS_QUOTE_TTL, quote)
+        return True
+
+    @asynccontextmanager
+    async def tarot_checkout_lock(self, request_hash):
+        # An early payment click joins preparation before trying to launch the wallet.
+        with self.store.connect() as db:
+            try:
+                async with asyncio.timeout(75):
+                    while not db.execute(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':' || %s, 0)) AS acquired",
+                        ("tarot-checkout:" + request_hash,),
+                    ).fetchone()["acquired"]:
+                        await asyncio.sleep(0.2)
+            except TimeoutError as error:
+                raise HTTPException(503, "life_checkout_start_busy") from error
+            yield
 
     @staticmethod
     def _sunlands_wallet(order):
@@ -880,6 +896,21 @@ class LifeCardPayments:
                 raise HTTPException(503, "life_checkout_channel_link_missing")
             raise HTTPException(503, "life_checkout_start_failed")
 
+    def _reserve_tarot_order(self, db, network, prepare_only):
+        s = self.settings
+        minute, day = s.life_requests_per_minute, s.fortune_network_per_day
+        payment_scopes = [] if prepare_only else ["tarot:checkout:" + network]
+        limits = {}
+        if s.tarot_prepare_enabled:
+            total = s.tarot_gateway_orders_per_minute
+            limits = {"tarot:gateway:total": (total, total * 1440), "tarot:checkout-total:" + network: (minute, day)}
+            if prepare_only:
+                # Background orders can use at most half of each shared limit.
+                limits.update({"tarot:gateway:prepare": (total // 2, (total // 2) * 1440),
+                               "tarot:prepare:" + network: (minute // 2, day // 2)})
+        if not self.store.reserve_roxy(payment_scopes, minute, day, db=db, limits=limits):
+            raise HTTPException(429, "tarot_prepare_limited" if prepare_only else "too_many_requests")
+
     async def create_sunlands(self, report_id, network, mobile=None, nation_code=None, *, visit_id=None, return_url=None,
                               tarot_receipt_hash=None, gateway=None, prepare_only=False):
         if not self.order_only or not self.sunlands_ready:
@@ -927,6 +958,8 @@ class LifeCardPayments:
                     return self._sunlands_view(order, for_checkout=prepare_only)
             if (tarot_receipt_hash or s.sunlands_payment_required or s.sunlands_h5_return_url) and not return_url:
                 raise HTTPException(503, "life_checkout_return_unavailable")
+            if tarot_receipt_hash and (order is None or s.tarot_prepare_enabled):
+                self._reserve_tarot_order(db, network, prepare_only)
             if order:
                 reference = order["reference"]
                 details["createdAt"] = saved.get("createdAt", details["createdAt"])
@@ -935,10 +968,6 @@ class LifeCardPayments:
                 db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
                            (json.dumps(details), reference))
             else:
-                if tarot_receipt_hash and not self.store.reserve_roxy(
-                    ["tarot:checkout:" + network], s.life_requests_per_minute, s.fortune_network_per_day, db=db,
-                ):
-                    raise HTTPException(429, "too_many_requests")
                 number = db.execute("UPDATE life_simulated_payment_sequence SET number=number+1 RETURNING number").fetchone()["number"]
                 reference = f"{number:012d}"
                 self._insert_order(db, reference, report_id, network, merchant, order_amount,

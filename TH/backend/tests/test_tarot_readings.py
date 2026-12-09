@@ -421,6 +421,7 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
     method, wallet = "FM_ANTOM_TRUEMONEY", "https://wallet.example.test/truemoney"
     settings = replace(tarot_settings, sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
                        sunlands_order_mobile="13000000000", sunlands_province_id="4", tarot_checkout_enabled=True,
+                       tarot_prepare_enabled=pending_plan,
                        tarot_sunlands_return_url=f"{origin}/tarot/", sunlands_item_no=item,
                        sunlands_product_no="123456", sunlands_item_title="Test product")
     calls = []
@@ -485,7 +486,8 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
         })
     report_id = draft["report_id"]
     lookup = {"request_key": "b" * 32, "report_id": report_id}
-    checkout = {**request, **lookup}
+    prepare = {**request, **lookup}
+    checkout = {**prepare, "expected_amount": 3200}
     path = "/api/tarot/payment"
     store = Storage(settings.database_url)
     with TestClient(create_app(settings), base_url=origin, client=("127.0.0.1", 50000)) as client, ThreadPoolExecutor(2) as pool:
@@ -500,6 +502,12 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
             forged = {**checkout, "draw_reference": {**request["draw_reference"], "request_key": "c" * 32}}
             assert client.post(path, json=forged).json()["code"] == "tarot_draw_plan_conflict"
             assert calls == []
+            if pending_plan:
+                assert client.post(path + "/prepare", json={**prepare, "draw_reference": forged["draw_reference"]}).json()["code"] == "tarot_draw_plan_conflict"
+                prepared = client.post(path + "/prepare", json=prepare)
+                assert prepared.status_code == 200 and prepared.json()["state"] == "prepared"
+                assert calls == [SUNLANDS_CREATE_ORDER, "/trade/web/trade/payDirect.action", SUNLANDS_LOAD_CHECKOUT]
+                assert not behavior["formal_started"].is_set()
             started = monotonic()
             payment = client.post(path, json=checkout)
             assert payment.status_code == 200, payment.text

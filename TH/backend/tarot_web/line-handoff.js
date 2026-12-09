@@ -30,6 +30,10 @@
         request.onsuccess=()=>{
           receipt=request.result??candidate;
           if(!request.result&&candidate)receipts.add(candidate,reportId);
+          else if(candidate?.key===receipt?.key&&candidate?.orderAmount&&candidate.orderAmount!==receipt.orderAmount){
+            receipt={...receipt,orderAmount:candidate.orderAmount};
+            receipts.put(receipt,reportId);
+          }
         };
         transaction.oncomplete=()=>resolve(receipt);
         transaction.onabort=()=>reject(transaction.error);

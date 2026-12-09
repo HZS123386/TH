@@ -22,6 +22,7 @@ const pendingPayment = {state:'pending',wallet_state:'resume',wallet_method:'FM_
 const trueMoney='FM_ANTOM_TRUEMONEY', linePay='FM_ANTOM_LINEPAY';
 const paymentOptions={enabled:true,amount:3200,methods:[trueMoney,linePay]};
 const singlePayment={...paymentOptions,methods:[trueMoney]};
+const paymentRoute=/\/api\/tarot\/payment(?:\?.*)?$/;
 const mobileWebKit=process.env.TAROT_TEST_WEBKIT==='1';
 
 before(async () => {
@@ -152,7 +153,7 @@ test('tarot: single wallet becomes payable after reconnecting without reloading'
   try {
     let optionsRequests=0, submissions=0, pageLoads=0;
     page.on('load',()=>pageLoads++);
-    await page.route('**/api/tarot/payment',async route=>{
+    await page.route(paymentRoute,async route=>{
       if(route.request().method()!=='GET'){
         submissions++;
         return route.fulfill({status:409,json:{}});
@@ -236,7 +237,7 @@ test('tarot: a failed preview still restores a verified purchase',async()=>{
     await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:paymentState==='paid'?paid:{
       ...pendingPayment,state:paymentState,order_reference:paid.order_reference,
     }}));
-    await page.route('**/api/tarot/payment',route=>{
+    await page.route(paymentRoute,route=>{
       if(route.request().method()==='GET')return route.continue();
       newPayments++;
       return route.fulfill({status:409,body:'{}'});
@@ -314,7 +315,7 @@ for(const oldWallet of ['resumable','closed','unknown'])test(`tarot: prior LINE 
       if(new URL(route.request().url()).searchParams.get('check')==='true')manualChecks++;
       return route.fulfill({json:current});
     });
-    await page.route('**/api/tarot/payment',async route=>{
+    await page.route(paymentRoute,async route=>{
       if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
       const payload=route.request().postDataJSON();
       submissions.push(payload);
@@ -744,13 +745,18 @@ for(const privacy of ['default','dnt','gpc'])test(`tarot: Meta checkout clicks a
   } finally {await context.close();}
 });
 
-for(const resumed of [false,true])test(`tarot: single wallet opens from one click (${resumed?'existing order':'30-second report delay'})`,async t=>{
+for(const scenario of ['30-second report delay','existing order','preparation in progress'])test(`tarot: single wallet opens from one click (${scenario})`,async t=>{
+  const resumed=scenario==='existing order';
+  const prepareEarly=scenario==='preparation in progress';
   const key='a'.repeat(32);
   const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
   const seed=resumed?{...report,checkoutStarted:true,checkoutReceipt:{key,question:report.question,language:'zh'}}:{...report,drawReference};
   const {context,page,errors}=await freshPage(seed);
   const timings={};
   const submissions=[];
+  const preparations=[];
+  let finishPreparation;
+  const preparation=new Promise(resolve=>{finishPreparation=resolve});
   let popups=0, previewRequests=0, previewResponded=false;
   let finishPreview, previewTimer;
   try{
@@ -762,10 +768,16 @@ for(const resumed of [false,true])test(`tarot: single wallet opens from one clic
       });
       if(previewResponded)await route.continue();
     });
-    await page.route('**/api/tarot/payment',async route=>{
-      if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
+    if(prepareEarly)await page.route('**/api/tarot/payment/prepare',async route=>{
+      preparations.push(route.request().postDataJSON());
+      await preparation;
+      return route.fulfill({json:{state:'prepared',amount:3200,order_reference:'123456789012'}});
+    });
+    await page.route(paymentRoute,async route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:prepareEarly}});
       timings.request=performance.now();
       submissions.push(route.request().postDataJSON());
+      if(prepareEarly)await preparation;
       return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
     });
     await page.route('https://wallet.test/checkout',route=>{
@@ -795,12 +807,24 @@ for(const resumed of [false,true])test(`tarot: single wallet opens from one clic
       t.diagnostic(`${screenWidth}px ${layout.width}px ${layout.left}px ${layout.right}px`);
     }
     const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
+    if(prepareEarly){
+      await waitFor(()=>preparations.length===1);
+      await expect(pay).toBeEnabled();
+      assert.equal(submissions.length,0);
+      assert.equal(clicks(visitor,'payment_open').length,0);
+    }
     const {x,y,width,height}=await pay.boundingBox();
     timings.click=performance.now();
     await page.mouse.dblclick(x+width/2,y+height/2);
+    if(prepareEarly){
+      await waitFor(()=>submissions.length===1);
+      assert.deepEqual(submissions[0],{...preparations[0],expected_amount:3200});
+      finishPreparation();
+    }
     await page.getByRole('heading',{name:'Test wallet only'}).waitFor({timeout:12000});
     timings.opened=performance.now();
     assert.equal(submissions.length,1);
+    assert.equal(submissions[0].expected_amount,3200);
     assert.equal(submissions[0].method,undefined);
     if(resumed)assert.equal(submissions[0].request_key,key);
     else {
@@ -816,6 +840,107 @@ for(const resumed of [false,true])test(`tarot: single wallet opens from one clic
   }finally{
     clearTimeout(previewTimer);
     finishPreview?.();
+    finishPreparation();
+    await context.close();
+  }
+});
+
+for(const refresh of [false,true])test(`tarot: uses the stored order amount after a price change (${refresh?'reopen':'confirm'})`,async()=>{
+  const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
+  const {context,page:originalPage}=await freshPage({...report,drawReference});
+  let page=originalPage;
+  const order={...pendingPayment,order_reference:'123456789012'};
+  const prepared={state:'prepared',amount:3200,order_reference:order.order_reference};
+  const expectedAmounts=[];
+  let preparations=0, finishPrepare, finishStatus, navigations=0, price=refresh?3200:3500;
+  const prepareGate=new Promise(resolve=>{finishPrepare=resolve});
+  const statusGate=new Promise(resolve=>{finishStatus=resolve});
+  try{
+    await context.route('**/api/tarot/payment/status',async route=>{
+      await statusGate;
+      if(!route.request().frame().page().isClosed())await route.fulfill({json:prepared});
+    });
+    await context.route('**/api/tarot/payment/prepare',async route=>{
+      preparations++;
+      if(!refresh)await prepareGate;
+      return route.fulfill({json:prepared});
+    });
+    await context.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,amount:price,prepare_enabled:true}});
+      const {expected_amount}=route.request().postDataJSON();
+      expectedAmounts.push(expected_amount);
+      return route.fulfill({json:expected_amount===3200
+        ?{...order,redirect_url:'https://wallet.test/checkout'}
+        :{...prepared,amount_confirmation_required:true}});
+    });
+    await context.route('https://wallet.test/checkout',route=>{
+      navigations++;
+      return route.fulfill({contentType:'text/html',body:'<h1>Test wallet only</h1>'});
+    });
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await waitFor(()=>preparations===1);
+    let pay=button(page,'payment_open');
+    if(refresh){
+      await expect.poll(()=>page.evaluate(async id=>(await window.TarotLine.checkoutReceipt(id))?.orderAmount,report.id)).toBe(3200);
+      price=3500;
+      await page.reload();
+      await expect(pay).toContainText('32泰铢');
+      await expect(pay).toBeEnabled();
+      await page.close();
+      page=await context.newPage();
+      await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+      pay=button(page,'payment_open');
+      await expect(pay).toContainText('32泰铢');
+    }else{
+      await expect(pay).toContainText('35泰铢');
+      await pay.click();
+      await expect(pay).toHaveText('确认支付 32 泰铢');
+      assert.equal(navigations,0);
+    }
+    await pay.click();
+    await page.getByRole('heading',{name:'Test wallet only'}).waitFor();
+    assert.deepEqual(expectedAmounts,refresh?[3200]:[3500,3200]);
+    assert.equal(preparations,1);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }finally{
+    finishPrepare();
+    finishStatus();
+    await context.close();
+  }
+});
+
+test('tarot: interrupted preparation reuses its receipt after reconnecting',async()=>{
+  const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
+  const {context,page}=await freshPage({...report,drawReference});
+  const prepared={state:'prepared',amount:3200,order_reference:'123456789012'};
+  const keys=[], payments=[];
+  let loads=0;
+  try{
+    page.on('load',()=>loads++);
+    await page.route('**/api/tarot/payment/prepare',async route=>{
+      keys.push(route.request().postDataJSON().request_key);
+      if(keys.length===1){
+        await context.setOffline(true);
+        return route.abort('internetdisconnected');
+      }
+      return route.fulfill({json:prepared});
+    });
+    await page.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:true}});
+      payments.push(route.request().postDataJSON());
+      return route.fulfill({json:{...pendingPayment,order_reference:prepared.order_reference,redirect_url:'https://wallet.test/checkout'}});
+    });
+    const interrupted=page.waitForEvent('requestfailed',{predicate:req=>req.url().endsWith('/prepare')});
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await interrupted;
+    await context.setOffline(false);
+    await expect.poll(()=>page.evaluate(async id=>(await window.TarotLine.checkoutReceipt(id))?.orderAmount,report.id)).toBe(3200);
+    await button(page,'payment_open').click();
+    await page.getByRole('heading',{name:'Test wallet only'}).waitFor();
+    assert.equal(loads,2); // One report load and one wallet navigation.
+    assert.deepEqual(keys,[payments[0].request_key,payments[0].request_key]);
+    assert.equal(payments.length,1);
+  }finally{
     await context.close();
   }
 });
@@ -828,7 +953,7 @@ test('tarot: a blocked wallet navigation offers the same link without a new paym
     if(request.isNavigationRequest()||request.url().includes('/api/tarot/payment'))failures.push(request.failure().errorText);
   });
   try{
-    await page.route('**/api/tarot/payment',route=>{
+    await page.route(paymentRoute,route=>{
       if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
       requests++;
       return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
