@@ -107,7 +107,7 @@
   {"id": "report_plan_1", "group": "报告与计划", "label": "行动安排第 1 项勾选"},
   {"id": "report_plan_2", "group": "报告与计划", "label": "行动安排第 2 项勾选"},
   {"id": "report_plan_3", "group": "报告与计划", "label": "行动安排第 3 项勾选"},
-  {"id": "payment_open", "group": "支付", "label": "打开支付弹窗"},
+  {"id": "payment_open", "group": "支付", "label": "点击底部付款"},
   {"id": "payment_close", "group": "支付", "label": "关闭支付弹窗"},
   {"id": "payment_method_truemoney", "group": "支付", "label": "选择 TrueMoney"},
   {"id": "payment_method_linepay", "group": "支付", "label": "选择 LINE Pay（可用时）"},

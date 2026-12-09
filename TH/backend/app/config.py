@@ -79,6 +79,7 @@ class Settings:
     sunlands_province_id: str = ""
     sunlands_merchant_notify_uri: str = ""
     tarot_checkout_enabled: bool = False
+    tarot_line_pay_enabled: bool = False
     tarot_full_report_test: bool = False
     tarot_staged_test: bool = False
     tarot_report_provider: str = ""
@@ -183,6 +184,7 @@ class Settings:
             sunlands_province_id=os.getenv("SUNLANDS_PROVINCE_ID", ""),
             sunlands_merchant_notify_uri=os.getenv("SUNLANDS_MERCHANT_NOTIFY_URI", ""),
             tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
+            tarot_line_pay_enabled=os.getenv("TAROT_LINE_PAY_ENABLED", "false").lower() == "true",
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
             tarot_staged_test=os.getenv("TAROT_STAGED_TEST", "false").lower() == "true",
             tarot_report_provider=os.getenv("TAROT_REPORT_PROVIDER", "").strip().lower(),

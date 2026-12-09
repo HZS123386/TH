@@ -650,15 +650,25 @@ class H5Admin:
                 if provider_order and self.tarot_readings:
                     with self.store.connect() as db:
                         resolution = self.tarot_readings.report_review_action(db, row["claim_code"])
+                    reason = None
+                    formal = None
+                    if state == "paid_waiting_report" and not staged_hash:
+                        formal = self.tarot_readings.formal_for_receipt(request_hash)
+                        reason = self.tarot_readings.formal_review_reason(formal)
+                    if resolution == TAROT_REPLACEMENT_CONSENT and reason in ("tarot_frozen_conflict", "tarot_frozen_review"):
+                        resolution = None
                     if resolution:
                         payment["report_resolution"] = {
                             TAROT_REPLACEMENT_CONSENT: "replacement_pending", TAROT_REFUND_REVIEW: "refund_review",
                             TAROT_REPLACEMENT_SAVED: "replacement",
                         }[resolution]
-                    elif state == "paid_waiting_report" and not staged_hash:
-                        formal = self.tarot_readings.formal_for_receipt(request_hash)
-                        if self.tarot_readings.formal_review_reason(formal):
-                            payment["report_resolution"] = "manual_review"
+                    elif reason:
+                        payment["report_resolution"] = "manual_review"
+                        payment["report_error"] = reason
+                        with self.store.connect() as db:
+                            payment["frozen_review_requested"] = self.frozen_review_requested(db, row["claim_code"])
+                        payment["can_resume_frozen"] = (self.tarot_readings.can_resume_frozen(formal)
+                                                        and not payment["frozen_review_requested"])
                     if "report_resolution" in payment:
                         payment["claim_code"] = row["claim_code"]
                 details = json.loads(order_record)
@@ -696,7 +706,7 @@ class H5Admin:
         return self.lookup_tarot_receipt(reference, actor)
 
     def update_tarot_receipt(self, body, actor):
-        if body.action in ("replacement_consent", "refund_review"):
+        if body.action in ("replacement_consent", "refund_review", "resume_frozen", "frozen_review"):
             return self.record_tarot_review(body, actor)
         with self.store.connect() as db:
             row = db.execute(
@@ -721,26 +731,52 @@ class H5Admin:
 
     def record_tarot_review(self, body, actor):
         note = body.note.strip()
-        if not note:
+        if body.action != "resume_frozen" and not note:
             raise HTTPException(422, "admin_tarot_review_note_required")
         action = TAROT_REPLACEMENT_CONSENT if body.action == "replacement_consent" else TAROT_REFUND_REVIEW
         with self.store.connect() as db:
             order = db.execute("""
-                SELECT p.*,t.staged_draft_hash,t.paid_reading
+                SELECT p.*,t.report_id AS tarot_report_id,t.staged_draft_hash,t.paid_reading
                 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
                 WHERE t.claim_code=%s AND t.checkout_requested FOR UPDATE OF t
             """, (body.code,)).fetchone()
             if not order or not self.reports.card_payments.verified_sunlands_order(order):
                 raise HTTPException(404, "admin_tarot_receipt_not_found")
             current = self.tarot_readings.report_review_action(db, body.code)
+            if body.action in ("resume_frozen", "frozen_review"):
+                formal = self.tarot_readings.formal_for_receipt(order["tarot_receipt_hash"], db=db)
+                reason = self.tarot_readings.formal_review_reason(formal)
+                if order["paid_reading"] is not None or not reason:
+                    return {"report_resolution": body.action}
+                if (current not in (None, TAROT_REPLACEMENT_CONSENT) or order["staged_draft_hash"] is not None
+                        or reason not in ("tarot_frozen_conflict", "tarot_frozen_review")):
+                    raise HTTPException(409, "admin_tarot_review_unavailable")
+                review_requested = self.frozen_review_requested(db, body.code)
+                if body.action == "frozen_review":
+                    if not review_requested:
+                        self.audit_tarot_receipt(db, actor, body.code, "tarot_frozen_review_requested", note)
+                else:
+                    if review_requested or not self.tarot_readings.can_resume_frozen(formal):
+                        raise HTTPException(409, "admin_tarot_review_unavailable")
+                    key = (order["tarot_report_id"], formal["input_hash"])
+                    if self.tarot_readings.resume_frozen_receipt(db, key, order["tarot_receipt_hash"], "tarot:" + order["network"]):
+                        self.audit_tarot_receipt(db, actor, body.code, "tarot_frozen_resumed", "保留已展示正文并继续生成")
+                return {"report_resolution": body.action}
             if current != action:
                 if current or order["paid_reading"] is not None or order["staged_draft_hash"] is not None:
                     raise HTTPException(409, "admin_tarot_review_unavailable")
                 formal = self.tarot_readings.formal_for_receipt(order["tarot_receipt_hash"], db=db)
-                if not self.tarot_readings.formal_review_reason(formal):
+                reason = self.tarot_readings.formal_review_reason(formal)
+                if not reason or (body.action == "replacement_consent" and reason != "tarot_report_source_missing"):
                     raise HTTPException(409, "admin_tarot_review_unavailable")
                 self.audit_tarot_receipt(db, actor, body.code, action, note)
         return {"report_resolution": body.action}
+
+    @staticmethod
+    def frozen_review_requested(db, code):
+        return db.execute("""
+            SELECT 1 FROM admin_audit WHERE report_id=%s AND action='tarot_frozen_review_requested' AND status='succeeded' LIMIT 1
+        """, (code,)).fetchone() is not None
 
     def line_contact_report(self, report_id):
         with self.store.connect() as db:
