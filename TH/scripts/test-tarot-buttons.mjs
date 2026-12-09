@@ -707,6 +707,32 @@ for (const variant of ['tarot','fallback']) {
   });
 }
 
+test('tarot: the paid landing initializes the checkout Pixel and sends it a PageView',async()=>{
+  const {context,page}=await freshPage(report);
+  const visitPixel='4517930138423951', checkoutPixel='1021036334378854';
+  try{
+    await page.route(/^https:\/\/(fatehoro|fatespread)\.top\//,async route=>{
+      const {pathname,search}=new URL(route.request().url());
+      const response=await route.fetch({url:origin+(pathname==='/'?'/tarot/':pathname)+search});
+      await route.fulfill({response});
+    });
+    for(const [url,pixels] of [
+      ['https://fatehoro.top/',[visitPixel,checkoutPixel]],
+      ['https://fatespread.top/',[visitPixel]],
+      [`https://fatehoro.top/tarot/#report/${report.id}`,[visitPixel]],
+    ]){
+      await page.goto(url);
+      await expect.poll(()=>page.evaluate(()=>window.fbq?.queue
+        ?.filter(([command,,event])=>command==='trackSingle'&&event==='PageView').map(([,id])=>id))).toEqual(pixels);
+      const initialized=await page.evaluate(()=>window.fbq.queue.filter(([command])=>command==='init').map(([,id])=>id));
+      assert.deepEqual(initialized,pixels);
+    }
+  }finally{
+    await page.unrouteAll({behavior:'wait'});
+    await context.close();
+  }
+});
+
 for(const privacy of ['default','dnt','gpc'])test(`tarot: Meta checkout clicks and local button counts coexist (${privacy})`,async()=>{
   const {context,page,errors}=await freshPage(report);
   const pixels=[];
@@ -720,10 +746,14 @@ for(const privacy of ['default','dnt','gpc'])test(`tarot: Meta checkout clicks a
       await route.fulfill({status:204}); // Observe the request without sending it to Meta.
     });
     await page.goto(`${origin}/tarot/?lang=zh&audit_source=synthetic#report/${report.id}`);
-    await button(page,'payment_open').waitFor();
+    await expect(button(page,'payment_open')).toHaveAttribute('aria-haspopup','dialog');
     const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
     assert.equal(pixels.length,0,'Rendering a report must not initiate checkout');
+    await button(page,'payment_open').evaluate(node=>node.click());
+    await button(page,'payment_close').click();
+    assert.equal(pixels.length,0,'A synthetic click must not initiate checkout');
     await button(page,'payment_open').click();
+    if(privacy==='default')await waitFor(()=>pixels.length===1);
     await button(page,'payment_close').click();
     await button(page,'payment_open').click();
     await button(page,'payment_submit').click();
@@ -755,6 +785,7 @@ for(const scenario of ['30-second report delay','existing order','preparation in
   const timings={};
   const submissions=[];
   const preparations=[];
+  const pixels=[];
   let finishPreparation;
   const preparation=new Promise(resolve=>{finishPreparation=resolve});
   let popups=0, previewRequests=0, previewResponded=false;
@@ -772,6 +803,10 @@ for(const scenario of ['30-second report delay','existing order','preparation in
       preparations.push(route.request().postDataJSON());
       await preparation;
       return route.fulfill({json:{state:'prepared',amount:3200,order_reference:'123456789012'}});
+    });
+    if(prepareEarly)await context.route('https://www.facebook.com/tr**',route=>{
+      pixels.push(new URL(route.request().url()));
+      return route.fulfill({status:204});
     });
     await page.route(paymentRoute,async route=>{
       if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:prepareEarly}});
@@ -812,18 +847,23 @@ for(const scenario of ['30-second report delay','existing order','preparation in
       await expect(pay).toBeEnabled();
       assert.equal(submissions.length,0);
       assert.equal(clicks(visitor,'payment_open').length,0);
+      assert.equal(pixels.length,0);
     }
     const {x,y,width,height}=await pay.boundingBox();
     timings.click=performance.now();
     await page.mouse.dblclick(x+width/2,y+height/2);
     if(prepareEarly){
       await waitFor(()=>submissions.length===1);
+      await waitFor(()=>pixels.length===1);
+      assert.equal(pixels[0].searchParams.get('id'),'1021036334378854');
+      assert.equal(pixels[0].searchParams.get('ev'),'InitiateCheckout');
       assert.deepEqual(submissions[0],{...preparations[0],expected_amount:3200});
       finishPreparation();
     }
     await page.getByRole('heading',{name:'Test wallet only'}).waitFor({timeout:12000});
     timings.opened=performance.now();
     assert.equal(submissions.length,1);
+    if(prepareEarly)assert.equal(pixels.length,1);
     assert.equal(submissions[0].expected_amount,3200);
     assert.equal(submissions[0].method,undefined);
     if(resumed)assert.equal(submissions[0].request_key,key);
