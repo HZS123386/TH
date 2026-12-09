@@ -323,7 +323,7 @@
     }
   }
 
-  async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}, opening = {}) {
+  async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}, opening) {
     const analytics = !fullReportTest && report.analyticsId ? window.TarotAnalytics : null;
     analytics?.journey('report_requested',{},report);
     const controller = new AbortController();
@@ -351,8 +351,11 @@
           ...(report.drawReference ? {draw_reference:report.drawReference} : {}),
         }),
       };
-      const frozen = new Map(Object.entries(previous).map(([index,card])=>[Number(index),card]));
-      let frozenHeadline = opening.previous;
+      // Older clients stored only complete passages as strings.
+      const frozen = new Map(Object.entries(previous).map(([index,card])=>[
+        Number(index), typeof card === 'string' ? {text:card,partial:false} : card,
+      ]));
+      let frozenHeadline = opening?.previous;
       async function readOverview() {
         const result = await fetch(url, request);
         if (!result.ok) {
@@ -370,10 +373,12 @@
               return;
             }
             frozenHeadline=text;
-            opening.onHeadline?.(text);
+            opening?.onHeadline?.(text);
             return;
           }
           const partial=event.type==='card_part';
+          // Callers using the earlier stream format treated every callback as a complete card.
+          if(partial&&!opening)return;
           if((!partial&&event.type!=='card')||!Number.isInteger(index)||index<0||index>=report.cards.length||
               typeof text!=='string'||!text.trim())return;
           const prior=frozen.get(index);
