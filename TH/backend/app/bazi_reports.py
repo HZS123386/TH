@@ -477,14 +477,41 @@ class BaziReports:
         usage, request_id, validated = None, None, False
         started, error_code = time.monotonic(), ""
         generated, first_text_ms = None, None
+        headers = {"Authorization": f"Bearer {config.key}"}
+        transport_ids = {}
+        if observe and provider == "doubao" and bundle.get("reading") == "tarot":
+            transport_ids["client_request_id"] = secrets.token_hex(16)
+            headers["X-Client-Request-Id"] = transport_ids["client_request_id"]
         if observe:
             observe("prompt_assembled", duration_ms=round((started - preparing) * 1000, 2))
+
+        model_post = False
+
+        async def trace_transport(name, details):
+            nonlocal model_post
+            if name.endswith(".send_request_headers.started"):
+                # An HTTPS proxy can send a CONNECT before the actual completion POST.
+                model_post = getattr(details.get("request"), "method", None) == b"POST"
+            elif model_post and name.endswith(".send_request_body.complete"):
+                observe("model_request_sent", provider=provider, timestamp=time.time())
+                model_post = False
+
         try:
             finished = False
             async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
                                          verify=self._ssl_context,
                                          **({"proxy": config.proxy_url} if config.proxy_url else {})) as client:
-                async with client.stream("POST", config.base_url.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {config.key}"}, json=payload) as response:
+                if observe:
+                    observe("model_request_started", provider=provider, timestamp=time.time())
+                async with client.stream(
+                    "POST", config.base_url.rstrip("/") + "/chat/completions",
+                    headers=headers, json=payload,
+                    extensions={"trace": trace_transport} if observe else None,
+                ) as response:
+                    if transport_ids:
+                        supplied_id = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
+                        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", supplied_id):
+                            transport_ids["supplier_request_id"] = request_id = supplied_id
                     if response.status_code != 200:
                         code = f"upstream_status_{response.status_code}"
                         if response.status_code == 429:
@@ -552,6 +579,7 @@ class BaziReports:
                                     fragments.append(fragment)
                                     if observe and first_text_ms is None:
                                         first_text_ms = round((time.monotonic() - started) * 1000, 2)
+                                        observe("model_first_text", timestamp=time.time())
                                     if progress and not repair_fields and output_size - observed_size >= progress_interval:
                                         await publish_report_progress(progress, "".join(fragments))
                                         observed_size = output_size
@@ -592,6 +620,9 @@ class BaziReports:
                     raise error from None
             if progress:
                 await publish_report_progress(progress, raw)
+            if observe:
+                validation_start = time.monotonic()
+                observe("full_validation_started", timestamp=time.time())
             try:
                 story = self.validate(raw, bundle)
                 validated = True
@@ -601,6 +632,10 @@ class BaziReports:
                     error.repair_fields = {}
                 error.candidate = raw if error.repair_fields else raw[:16000]
                 raise
+            finally:
+                if observe:
+                    observe("full_validation_finished", timestamp=time.time(),
+                            duration_ms=round((time.monotonic() - validation_start) * 1000, 2), accepted=validated)
         except InvalidBaziReport as error:
             # Keep validation rule identifiers, never model prose or upstream response bodies.
             error_code = str(error) if re.fullmatch(r"[A-Za-z0-9_.:, -]{1,160}", str(error)) else "validation_failed"
@@ -620,7 +655,7 @@ class BaziReports:
                           for field in ("prompt_tokens", "completion_tokens")}
                 observe("model_call", purpose="rewrite" if correction or bundle.get("retry_issue") else bundle.get("stage", "reading"),
                         provider=provider, model=model, duration_ms=round(((generated or completed) - started) * 1000, 2),
-                        first_token_ms=first_text_ms, validated=validated, error_code=error_code, **tokens)
+                        first_token_ms=first_text_ms, validated=validated, error_code=error_code, **tokens, **transport_ids)
             args = (bundle, usage, request_id, validated)
             fields = dict(error_code=error_code, duration_ms=round((completed - started) * 1000), model=model)
             if bundle.get("reading") == "tarot":

@@ -39,6 +39,7 @@ type ReadingCard = {position:string; name:string; orientation:string; keyword:st
 type Reading = {spreadName:string; overallIntro:string; synthesis:string[]; cardReadings:ReadingCard[];
   deep:{speech:string;plan:{title:string;text:string}[]}};
 type Overview = {language:Language; summary:string; previews:string[]};
+type StreamedCard = {text:string; partial:boolean};
 type PaidReading = {headline:string; summary:string; next_step:string; synthesis?:string[]; language?:Language;
   cards:{id:number; reversed:boolean; keyword:string; meaning?:string; interpretation:string}[]};
 type PaymentMethod = 'FM_ANTOM_TRUEMONEY' | 'FM_ANTOM_LINEPAY';
@@ -83,13 +84,13 @@ declare global {
       readTarotEvents:<T>(response:Response,onEvent:(event:TarotStreamEvent)=>void)=>Promise<T>;
       requestOverview:{
         (report:Report,language:Language,fullReportTest:true,onCard?:(index:number,text:string)=>void):Promise<PaidReading>;
-        (report:Report,language:Language,fullReportTest?:false,onCard?:(index:number,text:string)=>void,
-          previous?:Record<number,string>):Promise<Overview|null>;
+        (report:Report,language:Language,fullReportTest?:false,onCard?:(index:number,text:string,partial:boolean)=>void,
+          previous?:Record<number,StreamedCard>,opening?:{previous?:string;onHeadline:(text:string)=>void}):Promise<Overview|null>;
       };
     };
     TarotLine:{
       addFriendUrl:string; qrPath:string; newRequestKey:()=>string;
-      reportResolutionText:(resolution:Payment['report_resolution'],language:Language)=>string;
+      reportResolutionText:(resolution:Payment['report_resolution'],language:Language,reportError?:string)=>string;
       register:(report:Report,language:Language)=>Promise<string>;
       defaultPaymentMethod:PaymentMethod; paymentMethods:Record<PaymentMethod,{label:string;icon:string}>;
       checkoutReceipt:(reportId:string,candidate?:CheckoutReceipt)=>Promise<CheckoutReceipt|undefined>;
@@ -766,7 +767,10 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
 }
 
 function savedReportError(code:string|undefined,language:Language) {
-  if(code==='tarot_frozen_conflict'||code==='tarot_frozen_review')return language==='th'
+  if(code==='tarot_frozen_review')return language==='th'
+    ?'คำอ่านฉบับเต็มยังไม่ผ่านการตรวจสอบ ระบบเก็บข้อความที่แสดงไว้ โปรดติดต่อทีมงานทาง LINE'
+    :'完整报告未通过校验。已展示的原文会保留，请联系 LINE 客服。';
+  if(code==='tarot_frozen_conflict')return language==='th'
     ?'พบความไม่สอดคล้องในคำอ่านที่แสดงแล้ว ระบบเก็บข้อความเดิมไว้ กรุณาติดต่อทีมงานทาง LINE'
     :'报告校验发现已展示的正文有冲突。已保留原文，请联系 LINE 客服。';
   if(code==='tarot_report_source_missing')return language==='th'
@@ -784,7 +788,9 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const [testReading,setTestReading]=useState<PaidReading|null>(null);
   const [previewState,setPreviewState]=useState<'loading'|'ready'|'failed'>('loading');
   const [previewError,setPreviewError]=useState('');
-  const frozen=useRef<Record<Language,Record<number,string>>>({zh:{},th:{}});
+  const frozen=useRef<Record<Language,Record<number,StreamedCard>>>({zh:{},th:{}});
+  const frozenHeadlines=useRef<Partial<Record<Language,string>>>({});
+  const [headlines,setHeadlines]=useState<Partial<Record<Language,string>>>({});
   const [streamed,setStreamed]=useState({language,cards:frozen.current[language]});
   const partial=streamed.language===language?streamed.cards:{};
   const [previewRetry,setPreviewRetry]=useState(0);
@@ -820,7 +826,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const pendingReport=payment?.state==='paid_generating'||payment?.state==='paid_report_failed';
   const sourceError=savedReportError(previewError,language);
   const paidSourceError=savedReportError(payment?.report_error,language);
-  const reportResolution=line.reportResolutionText(payment?.report_resolution,language);
+  const reportResolution=line.reportResolutionText(payment?.report_resolution,language,payment?.report_error);
+  const requiresSupport=payment?.report_resolution==='manual_review'||payment?.report_resolution==='refund_review';
   const reportFailure=reportResolution||paidSourceError||t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่');
   const canPay=Boolean(options&&options.enabled&&options.amount>0);
   const reading=useMemo(()=>window.TarotReading.build(report,language,full),[report,language,full]);
@@ -911,10 +918,9 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     setStreamed({language,cards:frozen.current[language]});
     setPreviewError('');
     setPreviewState('loading');
-    const onCard=(index:number,text:string)=>{
+    const onCard=(index:number,text:string,partial:boolean)=>{
       if(current&&Number.isInteger(index)&&index>=0&&index<report.cards.length&&text.trim()){
-        if(frozen.current[language][index]!==undefined)return;
-        const cards=frozen.current[language]={...frozen.current[language],[index]:text};
+        const cards=frozen.current[language]={...frozen.current[language],[index]:{text,partial}};
         setStreamed({language,cards});
       }
     };
@@ -923,9 +929,15 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         if(current)setTestReading(value);
         return true;
       })
-      : window.TarotReading.requestOverview(report,language,false,onCard,frozen.current[language]).then(value=>{
+      : window.TarotReading.requestOverview(report,language,false,onCard,frozen.current[language],{
+        previous:frozenHeadlines.current[language],onHeadline:text=>{
+          if(!current)return;
+          frozenHeadlines.current={...frozenHeadlines.current,[language]:text};
+          setHeadlines(frozenHeadlines.current);
+        },
+      }).then(value=>{
         if(current&&value){
-          frozen.current[language]={...value.previews};
+          frozen.current[language]=Object.fromEntries(value.previews.map((text,index)=>[index,{text,partial:false}]));
           setStreamed({language,cards:frozen.current[language]});
           setOverview(value);
         }
@@ -1061,15 +1073,18 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     const onPageShow=(event:PageTransitionEvent)=>{if(event.persisted)void restoreStatus()};
     const onLeave=()=>window.clearTimeout(navigationTimer.current);
     const onVisible=()=>{if(document.hidden)onLeave();else void restoreStatus()};
+    const onOnline=()=>restoreStatus(true);
     void restoreStatus(true);
     window.addEventListener('pagehide',onLeave);
     window.addEventListener('pageshow',onPageShow);
     document.addEventListener('visibilitychange',onVisible);
+    window.addEventListener('online',onOnline);
     return()=>{
       current=false;
       window.removeEventListener('pagehide',onLeave);
       window.removeEventListener('pageshow',onPageShow);
       document.removeEventListener('visibilitychange',onVisible);
+      window.removeEventListener('online',onOnline);
     };
   },[key,line,report.id,checkPayment,fullReportTest]);
 
@@ -1257,7 +1272,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       {canPay&&!drawConfirmed&&previewFailed&&<p role="status">{t('请返回报告页查看解读状态。','โปรดกลับไปที่หน้าคำอ่านเพื่อตรวจสอบสถานะ')}</p>}
       {payment?.wallet_state==='check_only'&&!switchBlock&&!needsReview&&<p role="status">{t('原付款链接暂不可用。','ลิงก์ชำระเงินเดิมใช้ไม่ได้')}</p>}
     </>}
-    {key&&!paid&&!paidSourceError&&payment?.state!=='none'&&<button data-tarot-button={payment?.state==='paid_report_failed'?'payment_report_retry':payment?.state==='paid_generating'?'payment_status':'payment_verify'}
+    {key&&!paid&&!paidSourceError&&!requiresSupport&&payment?.state!=='none'&&<button data-tarot-button={payment?.state==='paid_report_failed'?'payment_report_retry':payment?.state==='paid_generating'?'payment_status':'payment_verify'}
       type="button" className="text-button" disabled={busy||checking} onClick={()=>{
       if(payment?.state==='paid_report_failed')void checkout('retry');
       else if(payment?.state==='paid_generating')void checkout('status');
@@ -1295,6 +1310,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     <span className="tarot-card-loader-lines" aria-hidden="true"><i/><i/></span>
   </div>;
   const title=report.question||t('三张牌的通用解读','คำอ่านทั่วไปจากไพ่สามใบ');
+  const freeHeadline=headlines[language]||(overview?.language===language?overview.summary:undefined);
   const first=report.entryMode==='cards-first'||!report.question;
   return <main id="app" tabIndex={-1}>
     <div className={`report-shell report-v5-shell report-story-shell${full?' is-unlocked':''}${showCheckout?' has-purchase-bar':''}`}>
@@ -1318,7 +1334,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
               </button>}
             </>:fullReportTest&&!full?<p role="status">{previewState==='failed'
               ?t('完整版暂未生成。','ยังสร้างคำอ่านฉบับเต็มไม่ได้')
-              :t('正在写完整解读…','กำลังเขียนคำอ่านฉบับเต็ม…')}</p>:<p>{full?reading.overallIntro:overview?.summary||reading.overallIntro}</p>}
+              :t('正在写完整解读…','กำลังเขียนคำอ่านฉบับเต็ม…')}</p>
+              :<p>{full?reading.overallIntro:freeHeadline||reading.overallIntro}</p>}
             {report.questionPlan?.source==='fallback'&&<p>{t('问题分析暂不可用，本次按原问题和已确认的牌阵解读。',
               'การวิเคราะห์คำถามยังไม่พร้อม คำอ่านครั้งนี้ใช้คำถามเดิมและผังไพ่ที่ยืนยันแล้ว')}</p>}
             {!full&&previewState==='failed'&&(sourceError
@@ -1344,8 +1361,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         <div className="reading-section-title"><h2>{full?t('逐张深度解读','คำอ่านเชิงลึกทีละใบ'):t('逐张解读','คำอ่านทีละใบ')}</h2></div>
         {reading.cardReadings.map((item,index)=>{
           const interpretation=item.sections[1];
-          const text=full?interpretation?.text:partial[index]||(overview?.language===language?overview.previews[index]:undefined);
-          const masked=Boolean(text&&!full&&report.drawReference);
+          const text=full?interpretation?.text:partial[index]?.text||(overview?.language===language?overview.previews[index]:undefined);
+          const masked=Boolean(text&&!full&&report.drawReference&&!partial[index]?.partial);
           return <article className="report-chapter" data-chapter={index} key={report.cards[index].id}>
             <header className="chapter-heading"><span className="chapter-number">{String(index+1).padStart(2,'0')}</span>
               <div><small>{item.position}</small><h3>{item.name} · {item.orientation}</h3></div>
@@ -1559,13 +1576,16 @@ function WalletReturn({language,reportId,token}:{language:Language;reportId:stri
   useEffect(()=>{
     if(!token)return;
     let active=true,remaining=60,timer=0;
-    let paidGenerating=false;
+    let paidGenerating=false,requesting=false,finished=false;
     async function poll(path='/status'){
+      if(requesting)return;
+      requesting=true;
       try{
         const value=await line.requestPayment(path,{report_id:reportId,return_token:token!});
         if(!active)return;
         setPayment(value);
         paidGenerating=value.state==='paid_generating';
+        finished=value.state==='paid'||value.state==='paid_report_failed';
         if(value.state==='paid'&&value.report&&value.reading){
           const data=value.report;
           setReport({id:reportId,question:data.question,topic:data.topic,spreadId:data.spread_id,cards:data.cards,
@@ -1578,11 +1598,21 @@ function WalletReturn({language,reportId,token}:{language:Language;reportId:stri
       }catch {
         if(!active)return;
         if(paidGenerating||--remaining>0){timer=window.setTimeout(poll,5000);return}
+      }finally{
+        requesting=false;
       }
       setPolling(false);
     }
+    const onOnline=()=>{
+      if(finished||requesting)return;
+      window.clearTimeout(timer);
+      remaining=60;
+      setPolling(true);
+      void poll(paidGenerating?'/status':'/status?check=true');
+    };
     void poll(retry>0?'/status?check=true&retry_report=true':'/status?check=true');
-    return()=>{active=false;window.clearTimeout(timer)};
+    window.addEventListener('online',onOnline);
+    return()=>{active=false;window.clearTimeout(timer);window.removeEventListener('online',onOnline)};
   },[line,reportId,retry,token]);
 
   if(report&&payment?.report&&payment.reading){
@@ -1592,7 +1622,8 @@ function WalletReturn({language,reportId,token}:{language:Language;reportId:stri
   const unavailable=!token||payment?.state==='none';
   const confirmed=payment?.state==='paid_generating'||payment?.state==='paid_report_failed';
   const sourceError=savedReportError(payment?.report_error,language);
-  const reportResolution=line.reportResolutionText(payment?.report_resolution,language);
+  const reportResolution=line.reportResolutionText(payment?.report_resolution,language,payment?.report_error);
+  const requiresSupport=payment?.report_resolution==='manual_review'||payment?.report_resolution==='refund_review';
   const message=payment?.state==='review'?t('订单待核对，请把下方订单号发给 LINE 客服。','คำสั่งซื้อรอตรวจสอบ โปรดแจ้งเลขที่คำสั่งซื้อด้านล่างแก่ทีมงานทาง LINE')
     :unavailable?t('当前浏览器未找到这份报告。请在原浏览器打开，或联系 LINE 客服。','ไม่พบคำอ่านนี้ในเบราว์เซอร์ปัจจุบัน โปรดเปิดในเบราว์เซอร์เดิม หรือติดต่อทีมงานทาง LINE')
     :confirmed?t('已确认到账，正在准备完整报告。','ยืนยันยอดแล้ว กำลังเตรียมคำอ่านฉบับเต็ม')
@@ -1603,7 +1634,7 @@ function WalletReturn({language,reportId,token}:{language:Language;reportId:stri
       <h2>{t('找回塔罗报告','เปิดคำอ่านไพ่ของคุณ')}</h2>
       <p role="status">{reportResolution||(payment?.state==='paid_report_failed'?(sourceError||t('完整报告暂时无法生成，请重试。','ยังสร้างคำอ่านฉบับเต็มไม่ได้ กรุณาลองใหม่')):message)}</p>
       {(payment?.state==='review'||payment?.state==='paid_report_failed')&&payment?.order_reference&&<p>{t('订单号','เลขที่คำสั่งซื้อ')} <strong>{payment.order_reference}</strong></p>}
-      {!polling&&!unavailable&&!sourceError&&<button data-tarot-button={confirmed?'return_report_retry':'return_check'} type="button" className="primary full" onClick={()=>{
+      {!polling&&!unavailable&&!sourceError&&!requiresSupport&&<button data-tarot-button={confirmed?'return_report_retry':'return_check'} type="button" className="primary full" onClick={()=>{
         setPolling(true);setRetry(value=>value+1);
       }}>{confirmed?t('重试获取报告','ลองเปิดคำอ่านอีกครั้ง'):t('重新查询','ตรวจสอบอีกครั้ง')}</button>}
       <a data-tarot-button="return_line" className="text-button" href={line.addFriendUrl}>{t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a>

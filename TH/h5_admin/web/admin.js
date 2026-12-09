@@ -691,7 +691,7 @@ function bindTarotLookup() {
         if (payment.report_resolution) rows.push(['报告处理', reportResolution[payment.report_resolution]]);
         const frozenIssue = ['tarot_frozen_conflict', 'tarot_frozen_review'].includes(payment.report_error);
         if (frozenIssue) rows.push(['报告原因', payment.report_error === 'tarot_frozen_review'
-          ? '已展示正文有校验问题，原文已保留。' : '生成结果和已展示正文冲突，原文已保留。']);
+          ? '完整报告未通过校验，已展示的原文会保留。' : '生成结果和已展示正文冲突，原文已保留。']);
         if (payment.settlement_review) {
           const review = payment.settlement_review;
           rows.push(['对账异常', '疑似重复到账，请核对流水并按现有退款流程处理']);

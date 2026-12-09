@@ -672,10 +672,10 @@ def test_tarot_registration_persists_cards_and_support_delivery(postgres_url):
         ]
 
 
-@pytest.mark.parametrize("decision", ["replacement_consent", "refund_review", "original_pending"])
+@pytest.mark.parametrize("decision", ["replacement_consent", "refund_review", "original_pending", "frozen_quality", "recovery_exhausted"])
 def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_url, monkeypatch, decision):
     from psycopg.types.json import Jsonb
-    from backend.app.tarot_readings import TarotOverviewRequest, TarotReadings
+    from backend.app.tarot_readings import FORMAL_RETRY_EXHAUSTED, TarotOverviewRequest, TarotReadings
 
     app = create_app(Settings(database_url=postgres_url, report_support_username="support-test",
                               report_support_password_hash=HASH))
@@ -692,11 +692,16 @@ def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_u
 
     monkeypatch.setattr(TarotReadings, "enabled", property(lambda _: decision != "original_pending"))
     monkeypatch.setattr(TarotReadings, "read", generate)
-    if decision == "original_pending":
+    if decision in ("original_pending", "frozen_quality", "recovery_exhausted"):
         service = app.state.h5_admin.tarot_readings
         body = TarotOverviewRequest(question="fixture question", topic="general", spread_id="single", language="zh",
                                     cards=[{"id": 0, "reversed": False}])
-        service.formal_report((report_id, service.preview_input_hash(body)), body=body, recovery_network="fixture")
+        formal_key = (report_id, service.preview_input_hash(body))
+        service.formal_report(formal_key, body=body, recovery_network="fixture")
+        if decision == "frozen_quality":
+            service.save_formal_failure(formal_key, "tarot_frozen_review")
+        elif decision == "recovery_exhausted":
+            service.save_formal_failure(formal_key, FORMAL_RETRY_EXHAUSTED)
     with app.state.store.connect() as db:
         db.execute("""INSERT INTO tarot_receipts
                       (request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested)
@@ -727,10 +732,16 @@ def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_u
             assert result["state"] == "paid_report_failed" and result["report_resolution"] == "manual_review"
             assert result["order_reference"] == reference and "reading" not in result
         assert not writes
-        payload = {"code": code, "action": decision, "note": "Fixture customer reply REF-28"}
+        resolution = "refund_review" if decision in ("frozen_quality", "recovery_exhausted") else decision
+        payload = {"code": code, "action": resolution, "note": "Fixture customer reply REF-28"}
         assert http.post(staff, json=payload).status_code == 401
         csrf = login(http, "support-test")
         assert http.post(lookup, headers=csrf, json={"code": reference}).json()["payment"]["report_resolution"] == "manual_review"
+        if decision == "frozen_quality":
+            assert http.post(staff, headers=csrf, json={**payload, "action": "replacement_consent"}).status_code == 409
+            assert http.post(staff, headers=csrf, json={
+                **payload, "action": "frozen_review", "note": "Fixture verification REF-29",
+            }).status_code == 200
         assert http.post(staff, headers=csrf, json={**payload, "note": ""}).status_code == 422
         assert http.post(staff, headers=csrf, json=payload).status_code == 200
         assert http.post(staff, headers=csrf, json=payload).status_code == 200
@@ -754,13 +765,15 @@ def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_u
             assert http.post(status + "?retry_report=true", json=key).json() == paid
             assert writes == [("fixture question", report_id)]
         else:
-            assert http.post(status + "?retry_report=true", json=key).json()["report_resolution"] == "refund_review"
+            result = http.post(status + "?retry_report=true", json=key).json()
+            assert result["state"] == "paid_report_failed" and result["report_resolution"] == "refund_review"
+            assert "reading" not in result
             assert not writes
 
     with app.state.store.connect() as db:
         actions = db.execute("SELECT action FROM admin_audit WHERE report_id=%s AND note=%s",
                              (code, payload["note"])).fetchall()
-        assert actions == [{"action": f"tarot_report_{decision}"}]
+        assert actions == [{"action": f"tarot_report_{resolution}"}]
         order = db.execute("SELECT amount,provider_order FROM life_card_payments WHERE tarot_receipt_hash=%s",
                            (request_hash,)).fetchall()
         assert order == [{"amount": 3200, "provider_order": f"{gateway}/{number}"}]

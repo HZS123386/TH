@@ -38,8 +38,9 @@ def accepted_encodings(value: str) -> list[str]:
 class LandingStaticFiles(StaticFiles):
     """Negotiate build-time Brotli/gzip files through the existing landing mount."""
 
-    def __init__(self, *, directory=None, **options):
+    def __init__(self, *, directory=None, cache_tarot_bundles=False, **options):
         super().__init__(directory=directory, **options)
+        self.cache_tarot_bundles = cache_tarot_bundles
         self.wasm_redirects = {}
         manifest = Path(directory) / 'wasm-redirects.json' if directory is not None else None
         if manifest and manifest.is_file():
@@ -76,9 +77,11 @@ class LandingStaticFiles(StaticFiles):
         suffix = PurePosixPath(asset).suffix.lower()
         if response.status_code not in (200, 206, 304):
             return response
-        # Stable app URLs must revalidate; only revisioned engine files are immutable.
-        cache_control = ('public, max-age=31536000, immutable'
-                         if re.match(r'^engine/[a-f0-9]{40}/', asset) else 'no-cache')
+        # Stable app URLs still revalidate after a release.
+        revisioned = re.match(r'^engine/[a-f0-9]{40}/', asset) or (
+            self.cache_tarot_bundles and re.fullmatch(r'assets/tarot-app-[A-Za-z0-9_-]{8,}\.(?:js|css)', asset)
+        )
+        cache_control = 'public, max-age=31536000, immutable' if revisioned else 'no-cache'
         response.headers['Cache-Control'] = cache_control
         if b'range' in headers or suffix not in {'.html', '.js', '.mjs', '.css', '.json', '.svg', '.wasm', '.ttf', '.otf'}:
             encodings = [name for name in encodings if name == 'identity']

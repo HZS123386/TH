@@ -786,7 +786,7 @@ def create_app(settings: Settings | None = None):
 
     tarot_build = Path(__file__).resolve().parents[1] / "tarot_web" / "dist"
     if (tarot_build / "index.html").is_file():
-        app.mount("/tarot", LandingStaticFiles(directory=tarot_build, html=True), name="tarot")
+        app.mount("/tarot", LandingStaticFiles(directory=tarot_build, html=True, cache_tarot_bundles=True), name="tarot")
 
     dist = Path(__file__).resolve().parents[2] / "dist"
     if dist.is_dir():
