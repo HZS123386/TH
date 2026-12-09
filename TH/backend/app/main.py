@@ -82,25 +82,26 @@ def create_app(settings: Settings | None = None):
 
     @asynccontextmanager
     async def lifespan(_app):
-        stop = asyncio.Event()
-        cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
-        tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
-        formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled else None
-        payment_reconciliation = None
-        h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
-        if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
-            payment_reconciliation = asyncio.create_task(life_reports.card_payments.recover_sunlands_payments(stop))
-        try:
-            yield
-        finally:
-            stop.set()
-            await cleanup
-            if payment_reconciliation is not None:
-                await payment_reconciliation
-            if tarot_recovery is not None:
-                await tarot_recovery
-                await formal_recovery
-                await tarot_readings.stop_checkout_jobs()
+        async with life_reports.card_payments.sunlands_worker():
+            stop = asyncio.Event()
+            cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
+            tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
+            formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled else None
+            payment_reconciliation = None
+            h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
+            if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
+                payment_reconciliation = asyncio.create_task(life_reports.card_payments.recover_sunlands_payments(stop))
+            try:
+                yield
+            finally:
+                stop.set()
+                await cleanup
+                if payment_reconciliation is not None:
+                    await payment_reconciliation
+                if tarot_recovery is not None:
+                    await tarot_recovery
+                    await formal_recovery
+                    await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
     models = CompanionModels(registry)

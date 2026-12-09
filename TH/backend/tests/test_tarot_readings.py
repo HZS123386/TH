@@ -1,23 +1,50 @@
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Event
 from time import monotonic, sleep
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 
 from backend.app.bazi_reports import InvalidBaziReport
 from backend.app.config import ProviderConfig, Settings
+from backend.app.life_card_payments import (
+    LifeCardPayments, SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER,
+)
 from backend.app.main import create_app
 from backend.app.storage import Storage
 from backend.app.tarot_readings import (
-    PRODUCT_SPREADS, WORD_CARD_MEANINGS, FormalReportOwnershipLost, TarotOverviewRequest, TarotReadings, TarotRequest, TarotWriter,
+    PRODUCT_SPREADS, WORD_CARD_MEANINGS, FormalReportOwnershipLost, TarotOverviewRequest, TarotQuestionPlan,
+    TarotReadings, TarotRequest, TarotWriter,
     formal_report_job_key, public_card_excerpt, publish_card_interpretations, publish_full_card_excerpts, quick_tarot_spread,
     tarot_public_text,
 )
+from backend.tests.test_life_reports import sunlands_phone_response
+
+
+REAL_HTTPX_CLIENT = httpx.AsyncClient
+
+
+class HeldTarotStream(httpx.AsyncByteStream):
+    def __init__(self, story, gate):
+        self.story = story
+        self.gate = gate
+
+    async def __aiter__(self):
+        public_fields = {field: self.story[field] for field in ("summary", "cards", "headline")}
+        private_fields = {field: self.story[field] for field in ("synthesis", "next_step")}
+        for text, last in ((json.dumps(public_fields, ensure_ascii=False)[:-1], False),
+                           ("," + json.dumps(private_fields, ensure_ascii=False)[1:], True)):
+            if last:
+                assert await asyncio.to_thread(self.gate.wait, 12)
+            packet = {"choices": [{"finish_reason": "stop" if last else None, "delta": {"content": text}}]}
+            yield f"data: {json.dumps(packet, ensure_ascii=False)}\n\n".encode()
+        yield b"data: [DONE]\n\n"
 
 
 CARD_IDS = {
@@ -114,10 +141,16 @@ def tarot_transport(tarot_settings, monkeypatch):
                 assert contract["schema"]["properties"]["synthesis"]["items"]["type"] == "string"
         prompts.append(bundle)
         behavior.setdefault("instructions", []).append(payload["messages"][0]["content"])
+        if bundle.get("include_synthesis") and (gate := behavior.get("formal_start_gate")) is not None:
+            behavior["formal_started"].set()
+            await asyncio.sleep(behavior.get("formal_start_delay", 0))
+            assert await asyncio.to_thread(gate.wait, 12)
         if bundle.get("stage") == "question_analysis":
             if gate := behavior.get("plan_gate"):
                 behavior["plan_started"].set()
                 assert await asyncio.to_thread(gate.wait, 8)
+            if delay := behavior.get("plan_delay"):
+                await asyncio.sleep(delay)
             story = behavior.pop("first_plan", behavior["plan"])
         elif bundle.get("stage") == "spread_focus":
             story = {"positions": behavior["focus"]}
@@ -152,6 +185,8 @@ def tarot_transport(tarot_settings, monkeypatch):
                         value = value[part]
                     replacements[name] = value
                 story = replacements
+        if (gate := behavior.get("formal_tail_gate")) is not None and set(("headline", "cards", "synthesis")) <= story.keys():
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=HeldTarotStream(story, gate))
         packet = {"choices": [{"finish_reason": "stop", "delta": {"content": json.dumps(story, ensure_ascii=False)}}]}
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
                               content=f"data: {json.dumps(packet, ensure_ascii=False)}\n\ndata: [DONE]\n\n")
@@ -372,6 +407,160 @@ def staged_draw():
     return draft, request
 
 
+@pytest.mark.parametrize(("tarot_settings", "report_conflict", "pending_plan"), [
+    pytest.param("test", False, False, id="delivered"),
+    pytest.param("test", True, False, id="retains-payment-on-failure"),
+    pytest.param("test", False, True, id="confirmed-draw-with-pending-plan"),
+    pytest.param("staged-doubao", False, False, id="staged-before-preview"),
+], indirect=["tarot_settings"])
+def test_tarot_can_pay_before_the_formal_report_has_any_text(
+    tarot_settings, tarot_transport, monkeypatch, sunlands_phone_response, report_conflict, pending_plan,
+):
+    origin = "http://127.0.0.1:8000"
+    item, number = "123456789", "OFFLINE_PHONE_ORDER_001"
+    method, wallet = "FM_ANTOM_TRUEMONEY", "https://wallet.example.test/truemoney"
+    settings = replace(tarot_settings, sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
+                       sunlands_order_mobile="13000000000", sunlands_province_id="4", tarot_checkout_enabled=True,
+                       tarot_sunlands_return_url=f"{origin}/tarot/", sunlands_item_no=item,
+                       sunlands_product_no="123456", sunlands_item_title="Test product")
+    calls = []
+
+    def gateway(request):
+        path = request.url.path
+        calls.append(path)
+        if path == SUNLANDS_CREATE_ORDER:
+            payload = json.loads(sunlands_phone_response)
+            payload["data"]["totalAmount"] = 32
+            payload["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
+            return httpx.Response(200, json=payload)
+        if request.method == "HEAD":
+            url = f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=test"
+            return httpx.Response(302, headers={"Location": url})
+        if path == SUNLANDS_LOAD_CHECKOUT:
+            return httpx.Response(200, json={"code": "1", "data": {
+                "orderNumber": number, "currency": "THB", "totalAmount": "32.00", "waitPaidAmount": "32.00",
+                "paymentStatus": "WAIT_FOR_PAYMENT", "payBankList": [{"payMethodCode": method, "payMaxLimitAmount": "32.00"}],
+            }})
+        if path == SUNLANDS_PAY_SINGLE:
+            return httpx.Response(200, json={"code": "1", "data": {
+                "orderNumber": number, "payMethodCode": method, "actionType": "REDIRECT",
+                "redirectMethod": "GET", "payUrl": wallet,
+            }})
+        assert path == SUNLANDS_QUERY_ORDER
+        return httpx.Response(200, json={"retCode": "0", "data": [{
+            "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key,
+            "currency": "THB", "orderType": "NORMAL", "orderStatus": "PAID", "totalAmount": "32.00",
+            "paidAmount": "32.00", "unpaidAmount": "0.00", "orderDetails": [{
+                "itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": "PAID", "totalAmount": "32.00",
+                "payInfo": {"currency": "THB", "totalAmount": "32.00", "paidAmount": "32.00"},
+            }],
+        }]})
+
+    monkeypatch.setattr(LifeCardPayments, "sunlands_gateway", lambda _: REAL_HTTPX_CLIENT(transport=httpx.MockTransport(gateway)))
+    if report_conflict:
+        write = TarotWriter.write
+
+        async def conflicting_write(self, *args, **kwargs):
+            story = await write(self, *args, **kwargs)
+            story["headline"] = "另一个开场不能取代已经公开的原文"
+            return story
+
+        monkeypatch.setattr(TarotWriter, "write", conflicting_write)
+    prompts, behavior = tarot_transport
+    staged = settings.tarot_staged_test
+    gate = behavior["formal_start_gate"] = Event()
+    behavior["formal_started"] = Event()
+    behavior["formal_start_delay"] = 0 if report_conflict or pending_plan or staged else 30
+    draft, request = staged_draw()
+    if pending_plan:
+        request.update(question="这次考试我能通过吗？", spread_id="exam")
+        positions = draft["question_plan"]["positions"]
+        analysis = {"question": request["question"], "language": request["language"],
+                    "spread_options": {"exam": [item["name"] for item in positions]},
+                    "draw_reference": request["draw_reference"]}
+        behavior.update(plan_gate=Event(), plan_started=Event(), plan={
+            "intent": "trend", "spread_id": "exam", "restated_question": request["question"],
+            "translated_question": "การสอบครั้งนี้ฉันจะสอบผ่านไหม",
+            "position_questions": [item["question"] for item in positions],
+        })
+    report_id = draft["report_id"]
+    lookup = {"request_key": "b" * 32, "report_id": report_id}
+    checkout = {**request, **lookup}
+    path = "/api/tarot/payment"
+    store = Storage(settings.database_url)
+    with TestClient(create_app(settings), base_url=origin, client=("127.0.0.1", 50000)) as client, ThreadPoolExecutor(2) as pool:
+        try:
+            denied = client.post(path, json=checkout)
+            assert denied.status_code == 409 and denied.json()["code"] == "tarot_draw_plan_conflict"
+            if pending_plan:
+                planning = pool.submit(client.post, "/api/tarot/question-analysis", json=analysis)
+                assert behavior["plan_started"].wait(5)
+            else:
+                assert client.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+            forged = {**checkout, "draw_reference": {**request["draw_reference"], "request_key": "c" * 32}}
+            assert client.post(path, json=forged).json()["code"] == "tarot_draw_plan_conflict"
+            assert calls == []
+            started = monotonic()
+            payment = client.post(path, json=checkout)
+            assert payment.status_code == 200, payment.text
+            assert payment.json()["redirect_url"] == wallet
+            assert monotonic() - started < 15
+            if pending_plan:
+                assert not behavior["formal_started"].is_set()
+            elif not staged:
+                assert behavior["formal_started"].wait(5)
+            assert client.post(path, json=checkout).json() == payment.json()
+            assert client.post(path + "/status", json=lookup).json()["state"] == "pending"
+            confirmed = client.post(path + "/status?check=true", json=lookup).json()
+            assert confirmed["state"] == "paid_generating" and "reading" not in confirmed
+            with store.connect() as db:
+                if staged:
+                    assert db.execute("SELECT staged_preview, staged_reading FROM tarot_draw_drafts WHERE report_id=%s",
+                                      (report_id,)).fetchone() == {"staged_preview": None, "staged_reading": None}
+                else:
+                    assert db.execute("SELECT payload, reading FROM tarot_report_previews WHERE report_id=%s",
+                                      (report_id,)).fetchone() == {"payload": None, "reading": None}
+        finally:
+            gate.set()
+            if pending_plan:
+                behavior["plan_gate"].set()
+        if pending_plan:
+            assert planning.result(timeout=8).status_code == 200
+        reading_request = pool.submit(client.post, "/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
+        preview = reading_request.result(timeout=42)
+        assert preview.status_code == 200, preview.text
+        events = [json.loads(line[6:]) for line in preview.text.splitlines() if line.startswith("data: ")]
+        assert "report" in events[-1], events
+        public = events[-1]["report"]
+        assert "synthesis" not in public and public["card_previews"]
+        if staged:
+            deadline = monotonic() + 8
+            while monotonic() < deadline:
+                paid = client.post(path + "/status", json=lookup).json()
+                if paid["state"] == "paid":
+                    break
+                sleep(0.05)
+            assert paid["state"] == "paid" and paid["order_reference"] == confirmed["order_reference"]
+            assert [call["tarot_phase"] for call in prompts] == ["preview", "continuation"]
+            assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+            return
+        formal = wait_for_formal(store, report_id)
+        paid = client.post(path + "/status", json=lookup).json()
+        assert paid["amount"] == 3200 and formal["payload"] == public
+        assert paid["order_reference"] == payment.json()["order_reference"] == confirmed["order_reference"]
+        if report_conflict:
+            assert formal["reading"] is None
+            assert paid["state"] == "paid_report_failed" and paid["report_resolution"] == "manual_review"
+            assert client.post(path, json=checkout).json()["order_reference"] == paid["order_reference"]
+        else:
+            assert paid["state"] == "paid" and paid["reading"] == formal["reading"]
+            assert paid["reading"]["headline"] == public["summary"]
+            assert [card["interpretation"][:len(text)] for card, text in
+                    zip(paid["reading"]["cards"], public["card_previews"], strict=True)] == public["card_previews"]
+        assert sum(call.get("stage") != "question_analysis" for call in prompts) == 1
+        assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+
 def test_tarot_persists_validated_preview_and_reuses_it_after_restart(tarot_settings, tarot_transport):
     prompts, behavior = tarot_transport
     draft, request = staged_draw()
@@ -416,15 +605,26 @@ def test_formal_tarot_freezes_stream_before_scalar_repair_and_joins_concurrent_r
     with ThreadPoolExecutor(2) as pool:
         streams = list(pool.map(lambda _: report(), range(2)))
     expected = [public_card_excerpt(text) for text in FULL_CARD_PROSE["zh"]]
-    assert len(prompts) == 2 and prompts[-1]["correction"]["fields"] == {"summary": ["summary"]}
     for events in streams:
         assert events[-1]["report"]["card_previews"] == expected
         assert all(event["text"] == expected[event["index"]] for event in events[:-1])
     assert any(len(events) == 4 for events in streams)
-    with Storage(postgres_url).connect() as db:
-        row = db.execute("SELECT frozen_cards,reading FROM tarot_report_previews").fetchone()
-        assert [row["frozen_cards"][str(i)]["text"] for i in range(3)] == expected
-        assert all(card["interpretation"].startswith(text) for card, text in zip(row["reading"]["cards"], expected, strict=True))
+    row = wait_for_formal(Storage(postgres_url), request["draw_reference"]["report_id"])
+    assert len(prompts) == 2 and prompts[-1]["correction"]["fields"] == {"summary": ["summary"]}
+    assert [row["frozen_cards"][str(i)]["text"] for i in range(3)] == expected
+    assert all(card["interpretation"].startswith(text) for card, text in zip(row["reading"]["cards"], expected, strict=True))
+
+
+def wait_for_formal(store, report_id):
+    deadline = monotonic() + 6
+    while monotonic() < deadline:
+        with store.connect() as db:
+            row = db.execute("SELECT reading,payload,failure_code,frozen_cards FROM tarot_report_previews WHERE report_id=%s",
+                             (report_id,)).fetchone()
+        if row and (row["reading"] or row["failure_code"]):
+            return row
+        sleep(0.025)
+    pytest.fail("The formal reading did not finish")
 
 
 def test_formal_tarot_blocks_a_final_result_that_conflicts_with_persisted_stream(tarot_client, postgres_url, monkeypatch):
@@ -442,12 +642,11 @@ def test_formal_tarot_blocks_a_final_result_that_conflicts_with_persisted_stream
     response = client.post("/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     assert events[0] == {"type": "card", "index": 0, "text": public_card_excerpt(FULL_CARD_PROSE["zh"][0])}
-    assert events[-1] == {"type": "error", "code": "tarot_frozen_conflict"}
-    assert client.post("/api/tarot/readings", json=request).json()["code"] == "tarot_frozen_conflict"
-    with Storage(postgres_url).connect() as db:
-        row = db.execute("SELECT reading,failure_code,frozen_cards FROM tarot_report_previews").fetchone()
-        assert row["reading"] is None and row["failure_code"] == "tarot_frozen_conflict"
-        assert row["frozen_cards"]["0"]["text"] == events[0]["text"]
+    public = events[-1]["report"]
+    row = wait_for_formal(Storage(postgres_url), request["draw_reference"]["report_id"])
+    assert row["reading"] is None and row["failure_code"] == "tarot_frozen_conflict"
+    assert row["frozen_cards"]["0"]["text"] == events[0]["text"]
+    assert row["payload"] == public == client.post("/api/tarot/readings", json=request).json()
     assert len(prompts) == 1
 
 
@@ -528,6 +727,7 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
         return
     assert response.status_code == 200, response.text
     assert response.json()["card_previews"] == original
+    assert wait_for_formal(store, report_id)["reading"] is not None
     assert len(prompts) == 1
     if history == "interrupted":
         assert "card_1" not in prompts[0]["correction"]["fields"]
@@ -561,7 +761,6 @@ def test_tarot_staged_preview_survives_reads_and_paid_retry(tarot_client, postgr
         result = client.post("/api/tarot/readings", json=request)
         assert result.status_code == 200, result.text
         preview = result.json()
-        assert preview["ready_for_payment"] is False
         assert behavior["tail_started"].wait(5)
         with ThreadPoolExecutor(2) as pool:
             refreshed = list(pool.map(lambda _: client.post("/api/tarot/readings", json=request).json(), range(2)))
@@ -605,7 +804,7 @@ def test_tarot_staged_preview_survives_reads_and_paid_retry(tarot_client, postgr
 
     if fail_first:
         assert "reading" not in wait_for("paid_report_failed")
-        assert client.post("/api/tarot/readings", json=request).status_code == 503
+        assert client.post("/api/tarot/readings", json=request).json() == preview
         assert len(prompts) == 3
         behavior["bad_tail"] = False
         client.post(status + "?retry_report=true", json=lookup).raise_for_status()
@@ -684,7 +883,6 @@ def test_tarot_staged_recovery_resumes_saved_preview(tarot_settings, tarot_trans
             sleep(0.05)
         assert reading is not None
         pending = preview.json()
-        assert pending.pop("ready_for_payment") is False
         if paid_legacy:
             result = restarted.post("/api/tarot/payment/status", json={"report_id": report_id, "request_key": "b" * 32}).json()
             assert result["state"] == "paid"
@@ -770,7 +968,7 @@ def test_quick_tarot_spread_requires_an_unambiguous_full_question(question, spre
 
 
 @pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
-def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, postgres_url):
+def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, tarot_settings, postgres_url):
     client, prompts, behavior = tarot_client
     positions = [
         {"zh": "过去", "th": "อดีต"}, {"zh": "现在", "th": "ปัจจุบัน"}, {"zh": "未来", "th": "อนาคต"},
@@ -791,13 +989,17 @@ def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, po
     }
     behavior["plan_gate"], behavior["plan_started"] = Event(), Event()
     endpoint = "/api/tarot/question-analysis"
-    with ThreadPoolExecutor(max_workers=2) as executor:
+    with TestClient(create_app(tarot_settings)) as other, ThreadPoolExecutor(max_workers=2) as executor:
+        assert other.post(endpoint + "/status", json=body).json() == {"state": "missing"}
         first = executor.submit(client.post, endpoint, json=body, headers={"Accept": "text/event-stream"})
         try:
             assert behavior["plan_started"].wait(5)
             with Storage(postgres_url).connect() as db:
                 frozen = db.execute("SELECT report_id, spread_id, question_plan FROM tarot_draw_drafts").fetchone()
-            assert frozen == {"report_id": None, "spread_id": "timeline", "question_plan": None}
+            assert frozen == {"report_id": reference["report_id"], "spread_id": "timeline", "question_plan": None}
+            assert other.post(endpoint + "/status", json=body).json() == {"state": "running", "spread_id": "timeline"}
+            assert other.post(endpoint + "?retry=true", json=body).status_code == 409
+            assert other.post(endpoint + "/status", json={**body, "question": "不同的问题"}).status_code == 409
             second = executor.submit(client.post, endpoint, json=body)
             changed = client.post(endpoint, json={**body, "question": "下个月工作怎么样？"})
             assert changed.status_code == 409
@@ -814,6 +1016,10 @@ def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, po
     assert result["plan"]["question_context"]["scope"]["timeframe"] == "未来三个月"
     retry = client.post(endpoint, json=body)
     assert retry.json() == result and retry.headers["server-timing"] == "draft_reuse"
+    with TestClient(create_app(tarot_settings)) as restarted:
+        status = restarted.post(endpoint + "/status", json=body)
+        assert status.json() == {"state": "ready", "result": result}
+        assert status.headers["cache-control"] == "no-store"
     assert client.post(endpoint, json={**body, "question": "下个月工作怎么样？"}).status_code == 409
     assert len(prompts) == 1
     assert "draw_reference" not in prompts[0]
@@ -823,6 +1029,84 @@ def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, po
             SELECT report_id, original_question, spread_id FROM tarot_draw_drafts
             """).fetchall()
     assert rows == [{"report_id": reference["report_id"], "original_question": body["question"], "spread_id": "timeline"}]
+
+
+def test_tarot_plan_requires_confirmed_failure_before_retry(tarot_client, monkeypatch):
+    client, _, _ = tarot_client
+    calls = []
+
+    async def writer(_self, bundle):
+        calls.append(bundle["stage"])
+        if len(calls) == 1:
+            raise RuntimeError("fixture: original task cannot continue")
+        raise HTTPException(503, "upstream_unavailable")
+
+    monkeypatch.setattr("backend.app.tarot_readings.TarotQuestionAnalysisWriter.write", writer)
+    positions = [{"zh": f"牌位{i}", "th": f"ตำแหน่ง {i}"} for i in range(1, 4)]
+    body = {"question": "我的工作机会有什么变化？", "language": "zh", "spread_options": {"universal": positions},
+            "draw_reference": {"request_key": "29" * 16, "revision": 1, "report_id": "MIRA-CONFIRMED-FAILURE"}}
+    endpoint = "/api/tarot/question-analysis"
+    assert client.post(endpoint + "?retry=true", json=body).status_code == 409
+    assert not calls
+    response = client.post(endpoint, json=body, headers={"Accept": "text/event-stream"})
+    assert '"type": "error"' in response.text
+    assert client.post(endpoint + "/status", json=body).json() == {"state": "failed"}
+    assert client.post(endpoint, json=body).status_code == 409
+    assert len(calls) == 1
+    retry = client.post(endpoint + "?retry=true", json=body)
+    assert retry.status_code == 200
+    assert retry.json()["plan"]["source"] == "fallback"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("failure", ["ungrounded_scope", "timeout", "late_recommendation"])
+def test_automatic_draw_keeps_the_saved_spread_through_report_generation(tarot_client, postgres_url, monkeypatch, failure):
+    client, prompts, behavior = tarot_client
+    monkeypatch.setattr("backend.app.tarot_readings.DRAW_SPREAD_WAIT_SECONDS", 0.05)
+    analysis_timeout = 0.15 if failure == "timeout" else 2
+    monkeypatch.setattr("backend.app.tarot_readings.DRAW_ANALYSIS_TIMEOUT_SECONDS", analysis_timeout)
+    if failure in ("timeout", "late_recommendation"):
+        behavior["plan_delay"] = 1 if failure == "timeout" else 0.3
+    positions = [
+        {"zh": "眼下能确认什么", "th": "ตอนนี้ยืนยันอะไรได้บ้าง"},
+        {"zh": "哪项条件还需核对", "th": "เงื่อนไขไหนยังต้องตรวจสอบ"},
+        {"zh": "接下来可以怎么做", "th": "จากนี้ลองทำอะไรได้บ้าง"},
+    ]
+    question = "新工作的通勤会影响家里安排，我该怎么权衡？"
+    reference = {"request_key": "2f" * 16, "revision": 1, "report_id": "MIRA-RECOVER-DRAW"}
+    behavior["plan"] = {
+        "spread_id": "triangle", "intent": "choice", "restated_question": "你该怎么权衡通勤和家里安排",
+        "translated_question": "คุณจะชั่งน้ำหนักเรื่องการเดินทางกับการจัดการที่บ้านอย่างไร",
+        "question_context": {"scope": {"choices": ["辞职"]} if failure == "ungrounded_scope" else {}},
+        "position_questions": positions,
+    }
+    body = {"question": question, "language": "zh", "spread_options": {"universal": positions, "triangle": positions},
+            "draw_reference": reference}
+    endpoint = "/api/tarot/question-analysis"
+    stream = client.post(endpoint, json=body, headers={"Accept": "text/event-stream"})
+    frames = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
+    assert frames[0] == {"type": "spread", "spread_id": "universal"}
+    assert frames[1]["type"] == "result"
+    result = frames[1]["analysis"]
+    assert result["spread_id"] == "universal"
+    assert result["plan"]["source"] == ("model_context" if failure == "late_recommendation" else "fallback")
+    assert client.post(endpoint, json=body).json() == result
+    assert sum(p.get("stage") == "question_analysis" for p in prompts) == (2 if failure == "ungrounded_scope" else 1)
+    cards = [{"id": card, "reversed": reverse} for card, reverse in [(11, True), (1, False), (20, True)]]
+    report = client.post("/api/tarot/readings", json={
+        "question": question, "spread_id": "universal", "language": "zh", "topic": "general",
+        "draw_reference": reference, "cards": cards,
+    })
+    assert report.status_code == 200
+    assert prompts[-1]["question"] == question
+    assert prompts[-1]["core_question"] == result["plan"]["core_question"]
+    assert ("question_context" in prompts[-1]) == (failure == "late_recommendation")
+    with Storage(postgres_url).connect() as db:
+        saved = db.execute("SELECT question_plan, drawn_cards FROM tarot_draw_drafts").fetchone()
+    assert TarotQuestionPlan.model_validate(saved["question_plan"]).model_dump(exclude_none=True) == result["plan"]
+    assert [(card["card_id"], card["reversed"]) for card in saved["drawn_cards"]] == [
+        (card["id"], card["reversed"]) for card in cards
+    ]
 
 
 def test_tarot_open_work_question_retries_a_presumed_next_task(tarot_client):

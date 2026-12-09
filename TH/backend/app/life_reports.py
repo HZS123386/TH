@@ -1867,11 +1867,7 @@ def life_report_router(service):
     async def lifespan(app):
         service.start()
         try:
-            if service.card_payments.order_only:
-                async with service.card_payments.sunlands_gateway() as gateway:
-                    yield {"h5_sunlands_gateway": gateway}
-            else:
-                yield
+            yield
         finally:
             await service.close()
     router = APIRouter(prefix="/api/life-reports", lifespan=lifespan)
@@ -1946,7 +1942,7 @@ def life_report_router(service):
         return await service.create_card_order(
             report_id, *scopes(key, request), contact=body if body and (body.mobile or body.nationCode) else None,
             visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"), prepare=prepare,
-            device_type=sunlands_device_type(request.headers), gateway=getattr(request.state, "h5_sunlands_gateway", None))
+            device_type=sunlands_device_type(request.headers))
 
     @router.get("/{report_id}/payment/methods")
     async def payment_methods(report_id: str, request: Request, key: key_header):
@@ -1973,18 +1969,17 @@ def life_report_router(service):
         if service.settings.sunlands_payment_required and body.method not in FATE_CHECKOUT_WALLETS:
             raise HTTPException(409, "life_checkout_method_unavailable")
         new_order = False
-        gateway = getattr(request.state, "h5_sunlands_gateway", None)
         if body.checkout:
             order = service.card_payments.order_for(report_id)
             if language is None:
                 return {"redirect_url": None, "paid": service.card_payments.verified_sunlands_order(order)}
             if body.checkout == "pay" and (not order or service.card_payments.can_retry_sunlands_creation(order)):
                 await service.create_card_order(report_id, owner, network, visit_id=request.headers.get("X-Visit-Id"),
-                                                origin=origin, gateway=gateway)
+                                                origin=origin)
                 new_order = True
         result = await service.card_payments.start_sunlands_payment(
             report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers),
-            gateway=gateway, checkout=body.checkout, new_order=new_order)
+            checkout=body.checkout, new_order=new_order)
         if result.get("paid"):
             service.wake_dispatcher()
         return result
@@ -1998,7 +1993,7 @@ def life_report_router(service):
         order = service.card_payments.order_for(report_id)
         if service.h5_line_checkout and (not order or not order["merchant"].startswith("sunlands:")):
             return {"paid": False, "order": None} if include_order else {"paid": False}
-        paid = await service.confirm_card_order(order, owner, gateway=getattr(request.state, "h5_sunlands_gateway", None))
+        paid = await service.confirm_card_order(order, owner)
         if not paid and include_order and service.card_payments.order_only:
             current = service.card_payments.existing_sunlands(report_id)
             return {"paid": bool(current and current["paid"]), "order": current}

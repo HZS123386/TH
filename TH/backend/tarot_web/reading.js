@@ -399,7 +399,7 @@
         throw new Error('Invalid overview');
       }
       if([...frozen].some(([index,text])=>previews[index]!==text))throw new Error('tarot_frozen_conflict');
-      return {language,summary:overview.summary,previews,readyForPayment:overview.ready_for_payment!==false};
+      return {language,summary:overview.summary,previews};
     } catch (error) {
       analytics?.journey('report_client_error', {code: error?.name === 'AbortError' ? 'preview_timeout' : 'preview_request_failed'},report);
       throw error;

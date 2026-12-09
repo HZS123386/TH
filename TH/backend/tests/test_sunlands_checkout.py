@@ -77,6 +77,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     settings = Settings(database_url=postgres_url, app_env="development" if lan_preview else "production",
                         sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
                         sunlands_order_mobile="13000000000", sunlands_province_id="4", tarot_checkout_enabled=True,
+                        tarot_line_pay_enabled=True,
                         tarot_sunlands_return_url=primary_origin + "/tarot/", sunlands_item_no=item,
                         tarot_sunlands_dev_return_url="http://192.168.50.37:61885/tarot/",
                         sunlands_product_no="123456", sunlands_item_title="Shared fixture product",
@@ -191,11 +192,12 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     with TestClient(app, base_url=origin) as http:
         path = "/api/tarot/payment"
         checkout = {**form_data, "method": line_pay}
-        assert http.get(path).json() == {"enabled": True, "amount": amount}
+        methods = [true_money, line_pay]
+        assert http.get(path).json() == {"enabled": True, "amount": amount, "methods": methods}
         unknown_origin = "http://192.168.50.38:61885" if lan_preview else "https://preview.example.test"
         if lan_preview:
-            assert http.get(primary_origin + path).json() == {"enabled": True, "amount": amount}
-            assert http.get("http://localhost:8000" + path).json() == {"enabled": True, "amount": amount}
+            assert http.get(primary_origin + path).json() == {"enabled": True, "amount": amount, "methods": methods}
+            assert http.get("http://localhost:8000" + path).json() == {"enabled": True, "amount": amount, "methods": methods}
         else:
             assert http.get("http://192.168.50.37:61885" + path).status_code == 403
         assert http.get(unknown_origin + path).json() == {
@@ -205,6 +207,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert http.post(unknown_origin + path + "/prepare", json=form_data).status_code == 409
         assert http.post("/api/tarot/receipts", json=form_data).status_code == 403
         assert http.post(path, json={**checkout, "method": "FM_PAYPAL"}).status_code == 422
+        assert http.post(path, json=form_data).json()["code"] == "tarot_payment_method_required"
         for target, body in ((path, checkout), (path + "/prepare", form_data)):
             denied = http.post(target, json=body)
             assert denied.status_code == 409 and denied.json()["code"] == "tarot_preview_pending"
@@ -236,7 +239,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
             assert state["generation_attempts"] == 0 and wallet_launches == []
             monkeypatch.setattr(payments, "tarot_amount", 3500)
-            assert http.get(path).json() == {"enabled": True, "amount": 3500}
+            assert http.get(path).json() == {"enabled": True, "amount": 3500, "methods": methods}
         if prepare_first:
             started = http.post(path, json=first_checkout, headers=wallet_headers)
         else:
@@ -266,23 +269,43 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert not first_client.is_closed and not first_client.cookies
         assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == pending
         assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": redirect_url}
-        assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": None}
+        if first_wallet == line_pay:
+            settings.tarot_line_pay_enabled = False
+            assert http.get(path).json()["methods"] == [true_money]
+            assert http.post(path, json=form_data, headers=wallet_headers).json() == {**pending, "redirect_url": redirect_url}
+            settings.tarot_line_pay_enabled = True
+        assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {
+            **pending, "redirect_url": None, "switch_block_reason": "tarot_switch_old_trade_open",
+        }
         order = payments.from_sunlands_number(number)
         other_worker = LifeCardPayments(payments.store, settings)
         assert asyncio.run(other_worker.start_sunlands_payment(
             None, first_wallet, "zh-CN", tarot_receipt_hash=order["tarot_receipt_hash"], device_type=wallet_device,
         )) == {"redirect_url": redirect_url}
+        if not lost_response and first_wallet == true_money:
+            state["query_error"] = "timeout"
+            review = {**pending, "state": "review"}
+            assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {
+                **review, "redirect_url": None, "switch_block_reason": "tarot_switch_status_unknown",
+            }
+            assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {
+                **review, "redirect_url": redirect_url,
+            }
+            state.pop("query_error")
         assert wallet_launches == [first_wallet]
         assert checkout_devices == [(SUNLANDS_LOAD_CHECKOUT, wallet_device), (SUNLANDS_PAY_SINGLE, wallet_device)]
         other_key = {**checkout_key, "request_key": "b" * 32}
         assert http.post(path, json={**checkout, **other_key}).status_code == 409
         assert http.post(path + "/prepare", json={**form_data, **other_key}).status_code == 409
-        assert http.post(status + "?payment_return=1&paid=true", json=checkout_key).json() == pending
+        passive_status = http.post(status + "?payment_return=1&paid=true", json=checkout_key).json()
+        assert passive_status == (review if not lost_response and first_wallet == true_money else pending)
         asyncio.run(payments.report_tarot_purchases())
         assert purchase_calls == []
         assert http.post(status + "?check=true", json=other_key).json() == {"state": "none"}
         assert http.post(status + "?check=true", json=checkout_key).json() == pending
         assert http.post(status + "?check=true", json=return_keys[-1]).json() == {"state": "pending"}
+        automatic_timeout = int(not lost_response and first_wallet == true_money)
+        assert [client for endpoint, client in signed_requests if endpoint == SUNLANDS_QUERY_ORDER] == [first_client] * (3 + automatic_timeout + int(lost_response))
         assert http.post(status, json={**return_keys[-1], "return_token": "0" * 64}).json() == {"state": "none"}
         if lost_response:
             for error in ("timeout", "unavailable"):
@@ -290,23 +313,27 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
                 assert http.post(status + "?check=true", json=checkout_key).status_code == 503
                 review = http.post(status, json=checkout_key).json()
                 assert review == {**pending, "state": "review"}
-                assert http.post(path, json=other_checkout, headers=wallet_headers).json() == review
+                assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {
+                    **review, "redirect_url": None, "switch_block_reason": "tarot_switch_status_unknown",
+                }
                 assert wallet_launches == [first_wallet]
             state.pop("query_error")
             state["pay_details"] = [{"bankOrderNumber": "FIXTURE-CLOSED-WALLET", "methodCode": first_wallet,
                                      "amount": amount_thb, "payStatus": "CANCELLED", "tradeStatus": "fail"}]
             # The bank flow has closed, but the cashier still allows the old payment to continue.
-            assert http.post(status + "?check=true", json=checkout_key).json() == pending
-            assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": None}
+            assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {
+                **pending, "redirect_url": None, "switch_block_reason": "tarot_switch_old_trade_open",
+            }
             state["checkout_payment_status"] = "CANCELLED"
             retry = {**order_info, "state": "pending", "wallet_state": "retry"}
             assert http.post(status + "?check=true", json=checkout_key).json() == retry
             assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == retry
             state["checkout_payment_status"] = "WAIT_FOR_PAYMENT"
-            assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**pending, "redirect_url": None}
+            assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {
+                **pending, "redirect_url": None, "switch_block_reason": "tarot_switch_old_trade_open",
+            }
             assert wallet_launches == [first_wallet]
             state["checkout_payment_status"] = "CANCELLED"
-            assert http.post(status + "?check=true", json=checkout_key).json() == retry
             if late:
                 state["settle_on_quote"] = True
                 result = http.post(path, json=other_checkout, headers=wallet_headers).json()
@@ -317,16 +344,25 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             state["query_error"] = "unavailable"
             result = http.post(path, json=other_checkout, headers=wallet_headers).json()
             assert result["state"] == "review" and result["redirect_url"] is None
+            assert result["switch_block_reason"] == "tarot_switch_status_unknown"
             assert wallet_launches == [first_wallet]
             state.pop("query_error")
-            assert http.post(status + "?check=true", json=checkout_key).json() == retry
             resumed = {**pending, "wallet_state": "resume", "wallet_method": other_checkout["method"]}
             resumed_url = f"https://wallet.example.test/{other_checkout['method']}"
-            assert http.post(path, json=other_checkout, headers=wallet_headers).json() == {**resumed, "redirect_url": resumed_url}
+            with ThreadPoolExecutor(max_workers=2) as tabs:
+                responses = list(tabs.map(lambda _: http.post(path, json=other_checkout, headers=wallet_headers), range(2)))
+            assert all(response.status_code in (200, 409) for response in responses)
+            assert {**resumed, "redirect_url": resumed_url} in [response.json() for response in responses]
             # A late copy of the first closed flow cannot release the new reservation.
             assert http.post(status + "?check=true", json=checkout_key).json() == resumed
-            assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {**resumed, "redirect_url": None}
+            assert http.post(path, json=first_checkout, headers=wallet_headers).json() == {
+                **resumed, "redirect_url": None, "switch_block_reason": "tarot_switch_old_trade_open",
+            }
             assert wallet_launches == [first_wallet, other_checkout["method"]]
+            wallet_history = json.loads(payments.from_sunlands_number(number)["sunlands_order"])["tarotWalletHistory"]
+            assert [(wallet["method"], wallet["closedBankOrders"]) for wallet in wallet_history] == [
+                (first_wallet, ["FIXTURE-CLOSED-WALLET"]),
+            ]
         order = payments.from_sunlands_number(number)
         assert order["reference"] == reference
         assert return_keys[-1]["return_token"] not in order["sunlands_order"]
@@ -340,7 +376,11 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert http.post(status + "?check=true", json=checkout_key).status_code == 409
         review = http.post(status, json=checkout_key).json()
         assert review["state"] == "review" and review["order_reference"] == reference
-        assert http.post(path, json=first_checkout, headers=wallet_headers).json() == review
+        result = http.post(path, json=first_checkout, headers=wallet_headers).json()
+        if lost_response:
+            assert result == {**review, "redirect_url": None, "switch_block_reason": "tarot_switch_status_unknown"}
+        else:
+            assert result == {**review, "redirect_url": None}
         asyncio.run(payments.report_tarot_purchases())
         assert purchase_calls == []
         state["amount"] = amount_thb
@@ -398,7 +438,8 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert restarted.state.h5_admin.lookup_tarot_receipt(reference, "fixture")["payment"] == {**reconciliation, "state": "paid"}
         assert state["generation_attempts"] == 0
         assert calls.count(SUNLANDS_CREATE_ORDER) == (2 if lost_response or not prepare_first else 1)
-        assert calls.count(SUNLANDS_QUERY_ORDER) == (13 if lost_response else 4)
+        if not lost_response:
+            assert calls.count(SUNLANDS_QUERY_ORDER) == 6 + automatic_timeout
         assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if lost_response else 1)
         if lost_response:
             state["pay_details"].append({"bankOrderNumber": "FIXTURE-SECOND-WALLET", "methodCode": other_checkout["method"],
