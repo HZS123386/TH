@@ -85,8 +85,8 @@ def create_app(settings: Settings | None = None):
         async with life_reports.card_payments.sunlands_worker(), tarot_readings.model_clients():
             stop = asyncio.Event()
             cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
-            tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
-            formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled else None
+            tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled and not settings.tarot_local_payment_isolated else None
+            formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled and not settings.tarot_local_payment_isolated else None
             payment_reconciliation = None
             h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
             if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
@@ -104,6 +104,12 @@ def create_app(settings: Settings | None = None):
                 await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
+    if settings.tarot_local_payment_isolated:
+        @app.middleware("http")
+        async def local_payment_test_only(request: Request, call_next):
+            if request.url.hostname not in {"127.0.0.1", "localhost"}:
+                return JSONResponse({"code": "local_test_origin_required"}, status_code=403)
+            return await call_next(request)
     models = CompanionModels(registry)
     roxy = RoxyBazi(settings, store)
     app.state.roxy = roxy
@@ -127,13 +133,16 @@ def create_app(settings: Settings | None = None):
     app.state.thai_reports = thai_reports
     app.state.bazi_reports = bazi_reports
     app.state.fortune_reports = reports
-    life_reports = LifeReports(store, settings, model_slots, thai_slots)
+    life_reports = LifeReports(store, settings, model_slots, thai_slots, dispatch_jobs=not settings.tarot_local_payment_isolated)
     app.state.life_reports = life_reports
     app.include_router(life_report_router(life_reports))
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
     tarot_readings = TarotReadings(store, settings, model_slots)
     app.include_router(tarot_router(tarot_readings))
     app.include_router(tarot_receipt_router(tarot_readings, life_reports.card_payments))
+    if settings.tarot_payment_test_mode:
+        from .local_payment_test import local_wallet_router
+        app.include_router(local_wallet_router(life_reports.card_payments.local_test))
     app.include_router(tarot_activity_router(
         store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
@@ -303,7 +312,10 @@ def create_app(settings: Settings | None = None):
         if h5_request and response.status_code >= 400 and getattr(request.state, "failure_code", None) != "database_unavailable":
             await asyncio.to_thread(app.state.h5_admin.record_failure, request, response.status_code, round((time.monotonic() - started) * 1000))
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Referrer-Policy"] = (
+            "strict-origin" if settings.tarot_payment_test_mode
+            and request.url.path.startswith("/api/tarot/payment/test-wallet/") else "same-origin"
+        )
         response.headers["Content-Language"] = LOCALES[request_language(request)]
         if (request.url.path == "/api/auth/h5-code"
                 or request.url.path.startswith(("/api/app/h5-reports", "/api/tarot/"))

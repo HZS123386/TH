@@ -1,14 +1,44 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { python } from './python.mjs';
 // Resolve the existing services from their source directory, even when launched at the repository root.
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const e2e = process.argv.includes('--e2e');
-if (!e2e && existsSync('.env')) loadEnvFile('.env');
 const tarotOnly = process.argv.includes('--tarot');
+const localPaymentTest = process.argv.includes('--local-payment-test');
+const localPaymentLive = process.argv.includes('--local-payment-live');
+const isolatedPayment = localPaymentTest || localPaymentLive;
 const upstreamIndex = process.argv.indexOf('--api-upstream');
+const envFile = localPaymentLive ? '.env.tarot-live' : localPaymentTest ? '.env.tarot-local' : '.env';
+if (localPaymentLive && localPaymentTest) {
+  console.error('--local-payment-live 和 --local-payment-test 不能同时使用。');
+  process.exit(1);
+}
+if (isolatedPayment && (!tarotOnly || e2e || upstreamIndex !== -1)) {
+  const flag = localPaymentLive ? '--local-payment-live' : '--local-payment-test';
+  console.error(`${flag} 必须与 --tarot 一起使用，且不能与 --e2e 或 --api-upstream 同时使用。`);
+  process.exit(1);
+}
+let launchEnv = process.env;
+if (isolatedPayment) {
+  // Inherited project settings and libpq defaults can override the private profile.
+  const runtimeNames = new Set([
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP',
+    'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'LANG', 'LC_ALL', 'TZ',
+  ]);
+  const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => runtimeNames.has(name.toUpperCase())));
+  try {
+    launchEnv = { ...runtimeEnv, ...parseEnv(readFileSync(envFile, 'utf8')) };
+  } catch {
+    console.error(`无法加载 TH/${envFile}，请创建对应的本地塔罗支付配置。`);
+    process.exit(1);
+  }
+} else if (!e2e && existsSync(envFile)) {
+  loadEnvFile(envFile);
+}
 let remoteApi;
 if (upstreamIndex !== -1) {
   try {
@@ -27,24 +57,28 @@ if (!remoteApi && !existsSync(python)) {
   console.error('请先运行 pnpm setup:api');
   process.exit(1);
 }
-if (!remoteApi && !e2e && !/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
-  console.error('请在 TH/.env 中配置 FATE 的 PostgreSQL DATABASE_URL');
+if (!remoteApi && !e2e && !/^postgres(?:ql)?:\/\//.test(launchEnv.DATABASE_URL || '')) {
+  console.error(`请在 TH/${envFile} 中配置 FATE 的 PostgreSQL DATABASE_URL`);
   process.exit(1);
 }
-const postgresContainer = e2e || remoteApi ? null : process.env.FATE_POSTGRES_CONTAINER;
+const postgresContainer = e2e || remoteApi ? null : launchEnv.FATE_POSTGRES_CONTAINER;
 if (postgresContainer) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(postgresContainer)) {
     console.error('FATE_POSTGRES_CONTAINER 不是有效的 Docker 容器名');
     process.exit(1);
   }
-  const started = spawnSync('docker', ['start', postgresContainer], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true });
+  const started = spawnSync('docker', ['start', postgresContainer], {
+    env: launchEnv, stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true,
+  });
   if (started.status !== 0) {
     console.error('无法启动 FATE 的 PostgreSQL 容器，请检查 Docker 服务');
     process.exit(1);
   }
   let ready = false;
   for (let attempt = 0; attempt < 20 && !ready; attempt++) {
-    ready = spawnSync('docker', ['exec', postgresContainer, 'pg_isready', '-q'], { stdio: 'ignore', windowsHide: true }).status === 0;
+    ready = spawnSync('docker', ['exec', postgresContainer, 'pg_isready', '-q'], {
+      env: launchEnv, stdio: 'ignore', windowsHide: true,
+    }).status === 0;
     if (!ready) await new Promise(resolve => setTimeout(resolve, 300));
   }
   if (!ready) {
@@ -52,22 +86,28 @@ if (postgresContainer) {
     process.exit(1);
   }
 }
-const apiPort = process.env.SABAI_API_PORT || '8000';
+const apiPort = launchEnv.SABAI_API_PORT || '8000';
 const apiOnly = process.argv.includes('--api-only') || tarotOnly;
 if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
   const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
-    stdio: 'inherit', windowsHide: true,
+    env: launchEnv, stdio: 'inherit', windowsHide: true,
   });
   if (built.status !== 0 || !existsSync('backend/tarot_web/dist/index.html')) {
     console.error('无法构建塔罗页面，请检查 TH 的前端依赖。');
     process.exit(1);
   }
 }
-const webPort = process.env.SABAI_WEB_PORT || process.env.FATE_APP_PORT || '5176';
+const webPort = launchEnv.SABAI_WEB_PORT || launchEnv.FATE_APP_PORT || '5176';
 const previewArgs = process.argv.includes('--skip-build') ? ['--skip-build'] : [];
-const previewEnv = { ...process.env, FATE_API_UPSTREAM: remoteApi || `http://127.0.0.1:${apiPort}` };
-const apiEnv = { ...process.env };
+const previewEnv = { ...launchEnv, FATE_API_UPSTREAM: remoteApi || `http://127.0.0.1:${apiPort}` };
+const apiEnv = { ...launchEnv };
 if (e2e) delete apiEnv.DATABASE_URL;
+if (isolatedPayment) {
+  apiEnv.TAROT_PAYMENT_TEST_MODE = String(localPaymentTest);
+  apiEnv.TAROT_LOCAL_PAYMENT_LIVE = String(localPaymentLive);
+  // Do not let the Python settings loader discover the regular .env.
+  apiEnv.PYTHON_DOTENV_DISABLED = '1';
+}
 if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.H5_CHECKOUT_ENABLED?.toLowerCase() === 'true') {
   // Return to the preview origin that holds the browser's report key.
   apiEnv.SUNLANDS_H5_RETURN_URL = `http://127.0.0.1:${apiEnv.FATE_H5_PORT || '8765'}${apiEnv.FATE_H5_BASE_PATH || '/thai-landing/'}report.html`;
@@ -91,7 +131,8 @@ const children = [
       '127.0.0.1',
       '--port',
       apiPort,
-      ...(process.env.SABAI_NO_RELOAD === '1' ? [] : ['--reload', '--reload-dir', 'backend']),
+      ...(isolatedPayment ? ['--workers', '1'] : []),
+      ...(isolatedPayment || launchEnv.SABAI_NO_RELOAD === '1' ? [] : ['--reload', '--reload-dir', 'backend']),
     ],
     { stdio: 'inherit', env: apiEnv },
   ),
@@ -118,6 +159,7 @@ function close(code = 0) {
   for (const child of children) {
     if (process.platform === 'win32' && child.pid)
       spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], {
+        env: launchEnv,
         stdio: 'ignore',
         windowsHide: true,
       });

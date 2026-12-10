@@ -610,6 +610,8 @@ class LifeReports:
         return self.public(current)
 
     def start(self):
+        if not self.dispatch_jobs:
+            return
         if self.dispatcher is None or self.dispatcher.done():
             self.queue_closing = False
             self.dispatcher = asyncio.create_task(self.dispatch_generation())

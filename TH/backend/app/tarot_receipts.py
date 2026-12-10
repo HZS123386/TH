@@ -134,7 +134,7 @@ def tarot_receipt_router(readings, payments):
         if (readings.staged_enabled or staged_receipt) and not payments.verified_sunlands_order(order):
             return order_status(order)
         result = {"claim_code": receipt["claim_code"], "amount": order["amount"], "order_reference": order["reference"]}
-        if purchase := payments.tarot_purchase_event(order):
+        if not settings.tarot_local_payment_isolated and (purchase := payments.tarot_purchase_event(order)):
             result["purchase_event"] = purchase
         if receipt["paid_reading"] is not None:
             with store.connect() as db:
@@ -200,6 +200,10 @@ def tarot_receipt_router(readings, payments):
         if origin not in payments.tarot_return_pages:
             return {"enabled": False, "amount": payments.tarot_amount, "reason": "return_origin_mismatch"}
         result = {"enabled": True, "amount": payments.tarot_amount, "methods": checkout_methods()}
+        if settings.tarot_payment_test_mode:
+            result["test_mode"] = True
+        elif settings.tarot_local_payment_live:
+            result["local_live_mode"] = True
         if prepare_enabled(report_id):
             result["prepare_enabled"] = True
         return result
@@ -301,7 +305,14 @@ def tarot_receipt_router(readings, payments):
                 order = payments.existing_sunlands(None, tarot_receipt_hash=request_hash, for_checkout=method is None)
             result = {"amount": order["amount"], "order_reference": order["reference"]}
             if method is None:
-                if not await payments.prepare_sunlands_checkout(order, language, device_type, require_payable=True):
+                prepared = await payments.prepare_sunlands_checkout(order, language, device_type, require_payable=True)
+                if prepared is None:
+                    saved = payments.order_for(None, tarot_receipt_hash=request_hash)
+                    saved = await payments.recheck_tarot_order(saved, source="checkout_quote")
+                    if payments.verified_sunlands_order(saved):
+                        return paid_result(receipt, saved, request_hash)
+                    raise HTTPException(409, "life_payment_required")
+                if not prepared:
                     raise HTTPException(409, "life_checkout_method_unavailable")
                 log_tarot_timing("wallet_prepare_ready", report_id=body.report_id,
                                  duration_ms=round((monotonic() - started) * 1000, 2))
@@ -312,7 +323,7 @@ def tarot_receipt_router(readings, payments):
                 current = payments.order_for(None, tarot_receipt_hash=request_hash)
                 return {**order_status(current), "amount_confirmation_required": True}
             meta_purchase = None
-            if not meta_opted_out(request):
+            if not settings.tarot_local_payment_isolated and not meta_opted_out(request):
                 meta_purchase = {}
                 if settings.tarot_unlock_meta_capi_access_token:
                     user_data = meta_user_data(request)

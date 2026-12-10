@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from psycopg.conninfo import conninfo_to_dict
@@ -81,6 +82,8 @@ class Settings:
     tarot_checkout_enabled: bool = False
     tarot_line_pay_enabled: bool = False
     tarot_prepare_enabled: bool = False
+    tarot_payment_test_mode: bool = False
+    tarot_local_payment_live: bool = False
     tarot_prepare_percent: int = 100
     tarot_gateway_orders_per_minute: int = 60
     tarot_full_report_test: bool = False
@@ -104,15 +107,42 @@ class Settings:
     tarot_meta_capi_access_token: str = field(default="", repr=False)
     tarot_unlock_meta_capi_access_token: str = field(default="", repr=False)
 
+    @property
+    def tarot_local_payment_isolated(self):
+        return self.tarot_payment_test_mode or self.tarot_local_payment_live
+
     def __post_init__(self):
-        if self.tarot_staged_test:
+        if self.tarot_payment_test_mode and self.tarot_local_payment_live:
+            raise RuntimeError("Choose only one local payment mode.")
+        if self.tarot_staged_test or self.tarot_local_payment_isolated:
             connection = conninfo_to_dict(self.database_url)
             name = connection.get("dbname", "")
             local = {"localhost", "127.0.0.1", "::1"}
             if (self.app_env != "development" or not (name == "fate_test" or name.startswith("fate_test_"))
                     or connection.get("host") not in local or connection.get("hostaddr") not in (local | {None})
                     or connection.get("service")):
-                raise RuntimeError("Staged Tarot requires an isolated local development database.")
+                raise RuntimeError("Tarot test modes require an isolated local development database.")
+        if self.tarot_local_payment_isolated:
+            page = urlsplit(self.tarot_sunlands_return_url)
+            if (os.environ.get("PGSERVICE") or os.environ.get("PGSERVICEFILE")
+                    or os.environ.get("PGHOSTADDR") not in (None, "", "127.0.0.1", "::1")
+                    or not self.tarot_checkout_enabled or not self.sunlands_order_only
+                    or self.sunlands_payment_required or self.h5_checkout_enabled or self.admin_natal_database_url
+                    or self.tarot_meta_capi_access_token or self.tarot_unlock_meta_capi_access_token
+                    or self.payso_test_api_key or self.payso_test_secret_key or self.payso_test_merchant_id
+                    or self.sunlands_merchant_notify_uri or self.sunlands_h5_return_url or self.tarot_sunlands_dev_return_url
+                    or page.scheme != "http" or page.hostname not in {"127.0.0.1", "localhost"}
+                    or page.username or page.password or page.path != "/tarot/" or page.query or page.fragment):
+                raise RuntimeError("Local payment modes require isolated local settings.")
+        if self.tarot_payment_test_mode and (
+                self.sunlands_app_secret != "local-payment-test-only" or self.sunlands_app_key != "local_payment_test"):
+            raise RuntimeError("Mock local payments require synthetic merchant credentials.")
+        if self.tarot_local_payment_live and (
+                connection.get("dbname") != "fate_test_tarot_live"
+                or self.sunlands_base_url != "https://api-prod.sunlands.com"
+                or not self.sunlands_app_secret or not self.sunlands_app_key
+                or self.sunlands_app_secret == "local-payment-test-only" or self.sunlands_app_key == "local_payment_test"):
+            raise RuntimeError("Live local payments require the dedicated database and real merchant configuration.")
 
     @classmethod
     def from_env(cls):
@@ -189,6 +219,8 @@ class Settings:
             tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
             tarot_line_pay_enabled=os.getenv("TAROT_LINE_PAY_ENABLED", "false").lower() == "true",
             tarot_prepare_enabled=os.getenv("TAROT_PREPARE_ENABLED", "false").lower() == "true",
+            tarot_payment_test_mode=os.getenv("TAROT_PAYMENT_TEST_MODE", "false").lower() == "true",
+            tarot_local_payment_live=os.getenv("TAROT_LOCAL_PAYMENT_LIVE", "false").lower() == "true",
             tarot_prepare_percent=min(100, max(0, int(os.getenv("TAROT_PREPARE_PERCENT", "100")))),
             tarot_gateway_orders_per_minute=max(1, int(os.getenv("TAROT_GATEWAY_ORDERS_PER_MINUTE", "60"))),
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",

@@ -975,6 +975,79 @@ for(const cancellation of ['hidden','dialog'])test(`tarot: a late wallet respons
   }finally{releasePayment();await context.close()}
 });
 
+const testWalletPath=`/api/tarot/payment/test-wallet/${'a'.repeat(32)}`;
+for(const {name,testMode,localLiveMode,redirect,allowed} of [
+  {name:'opens the local wallet in test mode',testMode:true,redirect:()=>origin+testWalletPath,allowed:true},
+  {name:'rejects the local wallet without test mode',redirect:()=>origin+testWalletPath},
+  {name:'rejects a different loopback origin',testMode:true,redirect:()=>`http://localhost:${new URL(origin).port}${testWalletPath}`},
+  {name:'rejects a different local path',testMode:true,redirect:()=>origin+'/api/tarot/payment/other-wallet'},
+  {name:'rejects a malformed local wallet token',testMode:true,redirect:()=>origin+testWalletPath.slice(0,-1)+'G'},
+  {name:'rejects a local wallet query',testMode:true,redirect:()=>origin+testWalletPath+'?extra=1'},
+  {name:'rejects a local wallet fragment',testMode:true,redirect:()=>origin+testWalletPath+'#extra'},
+  {name:'rejects an empty local wallet query',testMode:true,redirect:()=>origin+testWalletPath+'?'},
+  {name:'rejects an empty local wallet fragment',testMode:true,redirect:()=>origin+testWalletPath+'#'},
+  {name:'rejects local wallet credentials',testMode:true,redirect:()=>origin.replace('://','://user:pass@')+testWalletPath},
+  {name:'opens an HTTPS wallet in local live mode',localLiveMode:true,redirect:()=>'https://wallet.test/checkout',allowed:true},
+  {name:'rejects the HTTP mock wallet in local live mode',localLiveMode:true,redirect:()=>origin+testWalletPath},
+  {name:'opens an HTTPS wallet in production mode',redirect:()=>'https://wallet.test/checkout',allowed:true},
+])test(`tarot: wallet navigation ${name}`,async()=>{
+  const {context,page,errors}=await freshPage(report);
+  try{
+    const redirectUrl=redirect();
+    const target=new URL(redirectUrl);
+    let walletRequests=0;
+    let checkoutPixels=0;
+    const checkLocalTracking=(testMode&&allowed)||localLiveMode;
+    if(checkLocalTracking)await context.route('https://www.facebook.com/tr**',route=>{
+      if(new URL(route.request().url()).searchParams.get('ev')==='InitiateCheckout')checkoutPixels++;
+      return route.fulfill({status:204});
+    });
+    await page.route(paymentRoute,route=>route.request().method()==='GET'
+      ?route.fulfill({json:{...singlePayment,test_mode:testMode,local_live_mode:localLiveMode}})
+      :route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:redirectUrl}}));
+    await page.route(url=>url.origin===target.origin&&url.pathname===target.pathname,route=>{
+      walletRequests++;
+      return route.fulfill({contentType:'text/html',body:'<h1>Test wallet only</h1>'});
+    });
+    const reportUrl=origin+'/tarot/?lang=zh#report/'+report.id;
+    await page.goto(reportUrl);
+    await button(page,'payment_open').click();
+    if(allowed){
+      await page.waitForURL(redirectUrl,{timeout:4000});
+      await expect(page.getByRole('heading',{name:'Test wallet only'})).toBeVisible();
+      assert.equal(walletRequests,1);
+    }else{
+      await expect(page.locator('.report-purchase-bar')).toContainText('暂时无法打开付款，请稍后再试。');
+      assert.equal(page.url(),reportUrl);
+      assert.equal(walletRequests,0);
+      await expect(button(page,'payment_resume')).toHaveCount(0);
+    }
+    if(checkLocalTracking)assert.equal(checkoutPixels,0,'Local checkout must not send Meta InitiateCheckout');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+for(const errorCode of ['life_checkout_unavailable','unsafe signed-url?token=synthetic-secret'])test(`tarot: wallet errors record only controlled codes (${errorCode.startsWith('life_')?'known':'redacted'})`,async()=>{
+  const {context,page,errors}=await freshPage(report);
+  try{
+    await page.route(paymentRoute,route=>route.request().method()==='GET'
+      ?route.fulfill({json:singlePayment})
+      :route.fulfill({status:409,json:{code:errorCode}}));
+    await page.route('**/api/tarot/payment/status',route=>route.fulfill({json:{state:'prepared',amount:3200,order_reference:'123456789012'}}));
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect(button(page,'payment_open')).toBeEnabled();
+    const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
+    await button(page,'payment_open').click();
+    await waitFor(()=>received.some(entry=>entry.visitor===visitor&&entry.event==='wallet_error'));
+    const entry=received.find(entry=>entry.visitor===visitor&&entry.event==='wallet_error');
+    assert.equal(entry.code,errorCode.startsWith('life_')?'launch:life_checkout_unavailable':'launch:checkout_request_failed');
+    assert.equal(entry.channel,trueMoney);
+    assert.ok(!JSON.stringify(entry).includes('synthetic-secret'));
+    await expect(page.locator('.report-purchase-bar')).toContainText('123456789012');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
 for(const preparation of ['limited','unavailable','review'])test(`tarot: ${preparation} preparation preserves the formal payment decision`,async()=>{
   const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
   const {context,page,errors}=await freshPage({...report,drawReference});
@@ -1318,8 +1391,14 @@ test('tarot: interrupted preparation reuses its receipt after reconnecting',asyn
   }
 });
 
-for(const walletState of ['resume','review','missing'])test(`tarot: a blocked wallet navigation checks ${walletState} before reusing its link`,async t=>{
+for(const {walletState,testMode} of [
+  {walletState:'resume'},
+  {walletState:'review'},
+  {walletState:'missing'},
+  {walletState:'resume',testMode:true},
+])test(`tarot: a blocked ${testMode?'local ':''}wallet navigation checks ${walletState} before reusing its link`,async t=>{
   const {context,page}=await freshPage(report);
+  const redirectUrl=testMode?origin+testWalletPath:'https://wallet.test/checkout';
   let requests=0, walletRequests=0, checks=0;
   const failures=[];
   page.on('requestfailed',request=>{
@@ -1333,11 +1412,11 @@ for(const walletState of ['resume','review','missing'])test(`tarot: a blocked wa
       return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',state:check&&walletState==='review'?'review':'pending'}});
     });
     await page.route(paymentRoute,route=>{
-      if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,test_mode:testMode}});
       requests++;
-      return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
+      return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:redirectUrl}});
     });
-    await page.route('https://wallet.test/checkout',route=>{
+    await page.route(redirectUrl,route=>{
       if(++walletRequests===1)return route.fulfill({status:204});
       return route.fulfill({contentType:'text/html',body:'<h1>Test wallet only</h1>'});
     });
@@ -1345,12 +1424,12 @@ for(const walletState of ['resume','review','missing'])test(`tarot: a blocked wa
     await button(page,'payment_open').click();
     const resume=button(page,'payment_resume');
     await expect(resume).toHaveCount(0);
-    const point=await page.waitForFunction(()=>{
+    const point=await page.waitForFunction(url=>{
       const link=document.querySelector('[data-tarot-button="payment_resume"]');
-      if(link?.getAttribute('href')!=='https://wallet.test/checkout')return null;
+      if(link?.getAttribute('href')!==url)return null;
       const box=link.getBoundingClientRect();
       return box.width&&box.height?{x:box.x+box.width/2,y:box.y+box.height/2}:null;
-    },undefined,{timeout:12000});
+    },redirectUrl,{timeout:12000});
     const {x,y}=await point.jsonValue();
     // Chromium can leave the first 204 navigation pending in the locator's auto-wait.
     await page.mouse.click(x,y);
