@@ -2029,7 +2029,7 @@ def life_report_router(service):
             if any(len(values) != 1 for values in params.values()):
                 raise ValueError("duplicate_fields")
             notice = {key: values[0] for key, values in params.items()}
-            order = service.card_payments.from_sunlands_number(notice.get("orderNumber", ""))
+            order = await asyncio.to_thread(service.card_payments.from_sunlands_number, notice.get("orderNumber", ""))
             if not order:
                 raise HTTPException(404, "order_not_found")
             # The documented callback is a signal; only an authenticated server inquiry can grant access.

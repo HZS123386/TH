@@ -21,9 +21,9 @@ const pendingKey='fate-pending-checkout-report';
 const trueMoney='FM_ANTOM_TRUEMONEY';
 const terminalOrderErrors=['life_order_needs_review','life_order_rejected','life_order_channel_invalid'];
 const lineCheckoutCopy={
-  zh:{hint:'付款确认后，本页会显示 LINE 二维码和领取编号。把编号发给客服即可领取完整报告。',waiting:'正在核对付款。到账后会在这里显示领取编号。',method:'选择支付方式',pay:'前往付款',resume:'继续支付'},
-  th:{hint:'หลังยืนยันการชำระเงิน หน้านี้จะแสดงคิวอาร์โค้ด LINE และรหัสรับรายงาน ส่งรหัสให้เจ้าหน้าที่เพื่อรับรายงานฉบับเต็ม',waiting:'กำลังตรวจสอบการชำระเงิน เมื่อยืนยันแล้ว รหัสรับรายงานจะแสดงที่นี่',method:'เลือกวิธีชำระเงิน',pay:'ไปชำระเงิน',resume:'ชำระเงินต่อ'},
-  en:{hint:'Once payment is confirmed, this page will show a LINE QR code and a claim code. Send the code to support to receive your full report.',waiting:'We’re verifying your payment. Your claim code will appear here once it’s confirmed.',method:'Choose a payment method',pay:'Continue to payment',resume:'Continue payment'},
+  zh:{hint:'付款确认后，本页会显示 LINE 二维码和领取编号。把编号发给客服即可领取完整报告。',waiting:'正在核对付款。到账后会在这里显示领取编号。',cancelled:'支付已取消，可以重新支付。',method:'选择支付方式',pay:'前往付款',resume:'继续支付'},
+  th:{hint:'หลังยืนยันการชำระเงิน หน้านี้จะแสดงคิวอาร์โค้ด LINE และรหัสรับรายงาน ส่งรหัสให้เจ้าหน้าที่เพื่อรับรายงานฉบับเต็ม',waiting:'กำลังตรวจสอบการชำระเงิน เมื่อยืนยันแล้ว รหัสรับรายงานจะแสดงที่นี่',cancelled:'ยกเลิกการชำระเงินแล้ว คุณสามารถชำระเงินอีกครั้งได้',method:'เลือกวิธีชำระเงิน',pay:'ไปชำระเงิน',resume:'ชำระเงินต่อ'},
+  en:{hint:'Once payment is confirmed, this page will show a LINE QR code and a claim code. Send the code to support to receive your full report.',waiting:'We’re verifying your payment. Your claim code will appear here once it’s confirmed.',cancelled:'Payment was cancelled. You can try again.',method:'Choose a payment method',pay:'Continue to payment',resume:'Continue payment'},
 };
 const checkoutOriginNotice={
   zh:(host:string)=>`当前网址无法付款。请在 ${host} 重新生成报告后付款。`,
@@ -145,6 +145,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const [open,setOpen]=useState(false);
   const [phase,setPhase]=useState<Phase>('idle');
   const [order,setOrder]=useState<PaymentOrder>();
+  const walletState=order?order.walletState:report.checkout_wallet_state;
   const [error,setError]=useState('');
   const [canRetry,setCanRetry]=useState(true);
   const [card,setCard]=useState({number:'',expiry:'',code:''});
@@ -189,7 +190,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
           currentOrder=saved?validateOrder(report,saved):undefined;
           setOrder(currentOrder);
           if(currentOrder?.paid){await completePayment();return;}
-          if(!currentOrder)clearPending();
+          if(!currentOrder||currentOrder.walletState==='retry')clearPending();
         }
         const readyToPay=isSunlands&&(!currentOrder?.walletState||currentOrder.walletState==='retry');
         setPhase(readyToPay?'methods':'waiting');
@@ -205,7 +206,6 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     if(creating.current||starting.current)return;
     setOpen(true);
     if(!canRetry)return;
-    const walletState=order?order.walletState:report.checkout_wallet_state;
     if(!walletState&&!preparingCheckout.current&&report.preview_state==='ready'
       &&(!report.personal||report.personal.availability.reason==='ready')){
       // Start order and quote preparation on the unlock click, before recording the dialog activity.
@@ -358,6 +358,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         {phase==='waiting'&&<p role="status">{payForLine?lineCopy.waiting:copy.sunlandsWaiting}</p>}
         {phase==='paid'&&<p role="status">{copy.successHint}</p>}
         {phase==='methods'&&isSunlands&&<div className="report-payment-methods">
+          {walletState==='retry'&&<p role="status">{lineCopy.cancelled}</p>}
           <fieldset className="report-wallets">
             <legend>{lineCopy.method}</legend>
             <label className="report-wallet">
