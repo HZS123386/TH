@@ -1115,6 +1115,10 @@ class LifeReports:
     def h5_line_checkout(self):
         return self.card_payments.order_only and (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required)
 
+    @property
+    def h5_checkout_methods(self):
+        return FATE_CHECKOUT_WALLETS if self.settings.h5_line_pay_enabled else FATE_CHECKOUT_WALLETS[:1]
+
     def public(self, row, *, line_delivery=False):
         requires_payment = self.h5_line_checkout
         order = self.card_payments.order_for(row["id"]) if row["preview"] and (requires_payment or row["unlocked"]) else None
@@ -1286,6 +1290,7 @@ class LifeReports:
         if not requires_payment or verified_payment or legacy_claim or line_delivery:
             result["claim_code"] = str(row["claim_code"])
         if result["checkout_enabled"] and self.card_payments.order_only:
+            result["checkout_methods"] = list(self.h5_checkout_methods)
             if checkout_origin := self.card_payments.h5_return_origin:
                 result["checkout_origin"] = checkout_origin
             if order and not verified_payment and order["merchant"].startswith("sunlands:"):
@@ -1969,7 +1974,7 @@ def life_report_router(service):
         checkout_origin = service.card_payments.h5_return_origin
         if origin and checkout_origin and origin != checkout_origin:
             raise HTTPException(503, "life_checkout_return_unavailable")
-        if body.checkout and body.method != "FM_ANTOM_TRUEMONEY":
+        if body.checkout and body.method not in service.h5_checkout_methods:
             raise HTTPException(409, "life_checkout_method_unavailable")
         if service.settings.sunlands_payment_required and body.method not in FATE_CHECKOUT_WALLETS:
             raise HTTPException(409, "life_checkout_method_unavailable")

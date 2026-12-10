@@ -64,6 +64,7 @@ class Settings:
     payso_test_api_key: str = field(default="", repr=False)
     payso_test_secret_key: str = field(default="", repr=False)
     h5_checkout_enabled: bool = False
+    h5_line_pay_enabled: bool = False
     sunlands_payment_required: bool = False
     sunlands_order_only: bool = False
     sunlands_base_url: str = "https://api-prod.sunlands.com"
@@ -167,6 +168,7 @@ class Settings:
             payso_test_api_key=os.getenv("PAYSO_TEST_API_KEY", ""),
             payso_test_secret_key=os.getenv("PAYSO_TEST_SECRET_KEY", ""),
             h5_checkout_enabled=os.getenv("H5_CHECKOUT_ENABLED", "false").lower() == "true",
+            h5_line_pay_enabled=os.getenv("H5_LINE_PAY_ENABLED", "false").lower() == "true",
             sunlands_payment_required=os.getenv("SUNLANDS_PAYMENT_REQUIRED", "false").lower() == "true",
             sunlands_order_mobile=os.getenv("SUNLANDS_ORDER_MOBILE", ""),
             sunlands_order_nation_code=os.getenv("SUNLANDS_ORDER_NATION_CODE", "86"),

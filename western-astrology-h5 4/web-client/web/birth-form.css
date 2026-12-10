@@ -150,9 +150,7 @@ html[data-embedded-browser=meta][data-meta-platform=android] #fate-birth { paddi
 .birth-board { display:flex; align-items:center; gap:10px; background:#39244b; padding:8px; border-radius:8px;
   box-shadow:inset 0 0 0 1px #886750; }
 .birth-board:nth-child(2) { flex-direction:row-reverse; }
-.birth-art { width:49%; aspect-ratio:517/389; border-radius:6px; background-image:url(assets/assets/images/theme-thai-artwork.jpg);
-  background-size:254.35% 307.71%; background-position:15.16% 24.26%; }
-.birth-board:nth-child(2) .birth-art { aspect-ratio:517/443; background-size:254.35% 270.2%; background-position:82.21% 85.41%; }
+.birth-art { display:block; width:49%; height:auto; border-radius:6px; }
 #birth-boards ul { display:grid; gap:7px; flex:1; min-width:0; padding:0; margin:0; list-style:none; }
 #birth-boards li { display:grid; place-items:center; min-height:34px; padding:4px 8px;
   border:2px solid #b18a53; border-radius:999px; background:linear-gradient(#583f64,#3b274b);

@@ -105,6 +105,32 @@ test('astrology button analytics records native birth controls and touch city se
   }finally{await page.close();}
 });
 
+test('first city list opens while the full directory request is still pending', async () => {
+  const page=await browser.newPage({viewport:{width:390,height:844},hasTouch:true,isMobile:true});
+  let releaseDirectory;
+  const directory=new Promise(resolve=>{releaseDirectory=resolve;});
+  try {
+    await page.route('**/api/**',async route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path!=='/api/thai-locations')return route.fulfill({json:{ok:true}});
+      await directory;
+      return route.fulfill({json:{items:[beijing],total:1}});
+    });
+    await page.goto(url+'?lang=zh',{waitUntil:'domcontentloaded'});
+    await page.locator('#birth-city').tap();
+    const options=page.getByRole('option');
+    await expect(options).toHaveCount(6);
+    await expect(options.first()).toContainText(beijing.nameChinese);
+    releaseDirectory();
+    await expect(options).toHaveCount(1);
+    await options.first().tap();
+    await expect(page.locator('#birth-city')).toHaveValue(beijing.nameChinese);
+  } finally {
+    releaseDirectory();
+    await page.close();
+  }
+});
+
 test('astrology button analytics separates five checkout entrances and records pay before navigation', async () => {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const collector=visitCollector();
@@ -849,6 +875,15 @@ test('Facebook report entry shows the rich shell, follows server progress, and h
     assert.equal(reportLayout.pageTop,0);
     assert.equal(reportLayout.frameTop,0);
     assert.equal(reportLayout.cardShadow,'none');
+    // Mobile WebKit's test driver has no wheel input. Verify its document scroll directly.
+    if(browserName==='webkit'){
+      await page.evaluate(()=>window.scrollBy(0,240));
+    }else{
+      await page.mouse.move(132,42);
+      await page.mouse.wheel(0,240);
+    }
+    await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(0);
+    await expect(page.locator('.report-header a')).toBeInViewport();
     await expect(page.locator('.fate-react-report-page iframe')).toHaveCount(0);
     await expect(page.locator('#fate-flutter')).toBeHidden();
     assert.equal(documents,1);
@@ -1430,7 +1465,10 @@ test('the old IP shows a payment notice without contacting checkout', async () =
   } finally { await page.close(); }
 });
 
-test('ipplay.top returns from a simulated wallet to the same report and checks its saved order', async () => {
+for (const [method, label] of [
+  ['FM_ANTOM_TRUEMONEY', 'TrueMoney'],
+  ['FM_ANTOM_LINEPAY', 'LINE Pay'],
+]) test(`ipplay.top returns from a simulated ${label} wallet to the same report and checks its saved order`, async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const origin = 'https://ipplay.top';
@@ -1440,6 +1478,7 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
   returnUrl.searchParams.set('payment_return','1');
   const walletUrl = 'https://wallet.example.test/order';
   const preview = {...fixture,format:'thai-marriage',checkout_enabled:true,checkout_origin:origin,
+    ...(label==='LINE Pay'?{checkout_methods:['FM_ANTOM_TRUEMONEY','FM_ANTOM_LINEPAY']}:{}),
     payment_simulation:false,line_delivery:'payment_required',
     price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
   const claimable = {...preview,line_delivery:'paid',claim_code:'54321'};
@@ -1463,7 +1502,11 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
       if (signature === 'GET ' + base) return route.fulfill({json:paid ? claimable : preview});
       if (signature === 'GET ' + base + '/payment') return orderCreated?route.fulfill({json:order}):route.fulfill({status:204});
       if (signature === 'POST ' + base + '/payment') {orderCreated=true;return route.fulfill({json:order});}
-      if (signature === 'POST ' + base + '/payment/start') { orderCreated=true;return route.fulfill({json:{redirect_url:walletUrl}}); }
+      if (signature === 'POST ' + base + '/payment/start') {
+        assert.deepEqual(request.postDataJSON(),{method,checkout:'pay'});
+        orderCreated=true;
+        return route.fulfill({json:{redirect_url:walletUrl}});
+      }
       if (signature === 'POST ' + base + '/payment/check') { paid = walletOpened; return route.fulfill({json:{paid}}); }
       return route.fulfill({json:{ok:true}});
     });
@@ -1473,6 +1516,13 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
     await delivery.locator('.report-payment-button').click();
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
     await expect(dialog.getByRole('radio',{name:'TrueMoney'})).toBeChecked();
+    const linePay = dialog.getByRole('radio',{name:'LINE Pay'});
+    if (label==='LINE Pay') {
+      await linePay.check();
+      await expect(linePay).toBeChecked();
+    } else {
+      await expect(linePay).toHaveCount(0);
+    }
     await dialog.locator('.report-payment-methods .report-payment-button').click();
     await expect(page).toHaveURL(walletUrl);
     await page.getByRole('link',{name:'Complete simulated payment'}).click();

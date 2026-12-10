@@ -3,18 +3,21 @@
   --report-cream:#fff5df;
   --report-muted:#b4a8c6;
   --report-line:#463655;
-  position:fixed; inset:0; z-index:3; display:flex; justify-content:center;
-  box-sizing:border-box; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  --report-top:env(safe-area-inset-top);
+  display:flex; justify-content:center; min-height:100vh; min-height:100dvh;
+  box-sizing:border-box; padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background:#0b0715; color:var(--report-cream); font:14px/1.55 system-ui,-apple-system,"Noto Sans Thai","Noto Sans SC",sans-serif;
   text-align:start; color-scheme:dark;
 }
-#fate-generation-status.fate-showing-report { padding:0; overflow:hidden; background:#0b0715; }
-.report-frame { width:min(100%,900px); min-height:0; background:#130c24; }
-.report-header { flex:none; box-sizing:border-box; height:58px; display:flex; align-items:center; padding-inline:21px; background:#110b1f; }
+/* The document scrolls as soon as the report replaces the fixed generation panel. */
+#fate-generation-status.fate-showing-report { position:static; display:block; padding:0; overflow:visible; background:#0b0715; }
+.report-frame { width:min(100%,900px); min-width:0; background:#130c24; }
+.report-header { position:sticky; top:0; z-index:1; flex:none; box-sizing:border-box; height:calc(58px + var(--report-top));
+  display:flex; align-items:center; padding-inline:21px; border-top:var(--report-top) solid #0b0715; background:#110b1f; }
 .report-header a { display:inline-flex; align-items:center; gap:8px; min-height:44px; padding:0 8px; color:var(--report-gold); text-decoration:none; font-size:22px; }
 .report-header img { height:32px; width:auto; }
 .report-scroll {
-  flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; padding:24px 20px 20px;
+  flex:1; overflow-wrap:anywhere; padding:24px 20px 20px;
   background:radial-gradient(ellipse at 50% 8%,#392353 0%,#160d29 55%,#0c0816 100%);
 }
 .report-byline { height:18px; margin-bottom:20px; }
@@ -111,8 +114,8 @@
 .report-footer button:disabled { opacity:.55; }
 .report-downloads { flex-basis:100%; display:flex; flex-wrap:wrap; gap:8px; margin:6px 0; }
 @media (min-width:700px) { .fate-react-report-page { padding-inline:max(24px,env(safe-area-inset-left)); } }
-@media (min-width:700px) and (min-height:600px) { .fate-react-report-page { padding-block:max(24px,env(safe-area-inset-top)); } }
-html[data-embedded-browser=meta][data-meta-platform=android] .fate-react-report-page { padding-top:0; }
+@media (min-width:700px) and (min-height:600px) { .fate-react-report-page { --report-top:max(24px,env(safe-area-inset-top)); padding-bottom:max(24px,env(safe-area-inset-bottom)); } }
+html[data-embedded-browser=meta][data-meta-platform=android] .fate-react-report-page { --report-top:0px; }
 html[data-embedded-browser=meta] .report-card { box-shadow:none; }
 html[data-embedded-browser=meta] .report-scroll { background:#130c24; }
 html[data-embedded-browser=meta] .report-section { content-visibility:auto; contain-intrinsic-size:auto 320px; }

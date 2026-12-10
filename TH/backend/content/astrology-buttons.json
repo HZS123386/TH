@@ -44,6 +44,7 @@
   {"id": "payment_hook_4", "group": "支付入口", "page": "preview_report", "label": "主题 4 打开支付弹窗"},
   {"id": "payment_hook_5", "group": "支付入口", "page": "preview_report", "label": "主题 5 打开支付弹窗"},
   {"id": "payment_truemoney", "group": "支付弹窗", "page": "payment", "label": "选择 TrueMoney"},
+  {"id": "payment_linepay", "group": "支付弹窗", "page": "payment", "label": "选择 LINE Pay"},
   {"id": "payment_pay", "group": "支付弹窗", "page": "payment", "label": "前往付款"},
   {"id": "payment_resume", "group": "支付弹窗", "page": "payment", "label": "继续支付"},
   {"id": "payment_hosted", "group": "支付弹窗", "page": "payment", "label": "打开测试收银台"},

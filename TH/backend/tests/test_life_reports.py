@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import re
+from threading import Event
 import time
 from uuid import uuid4
 
@@ -1166,6 +1167,73 @@ def test_sunlands_cancelled_request_is_recorded_without_retry(client, monkeypatc
     assert receipt["attempts"][0]["errorType"] == "CancelledError"
     assert http.post(f"/api/life-reports/{report['id']}/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"}).status_code == 409
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("write_stage", ["reservation", "receipt"])
+def test_sunlands_finishes_async_order_writes_when_cancelled(client, monkeypatch, sunlands_phone_response, write_stage):
+    http, app, _, _ = client
+    calls = []
+
+    def upstream(request):
+        saved = payments.order_for(report["id"])
+        assert json.loads(saved["sunlands_order"])["state"] == "CREATING"
+        calls.append(request.url.path)
+        return httpx.Response(200, content=sunlands_phone_response)
+
+    payments = sunlands_order_only(app, monkeypatch, upstream)
+    report = preview(http)
+
+    async def prepare_order():
+        return await payments.create_sunlands(report["id"], "test-network", "13000000000", "86", prepare_only=True)
+
+    async def cancel_during_write():
+        entered = asyncio.Event()
+        release = Event()
+        loop = asyncio.get_running_loop()
+        writer_name = "_insert_order" if write_stage == "reservation" else "_save_sunlands"
+        write = getattr(payments, writer_name)
+
+        def delayed_write(*args, **kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5), "Database write blocked the event loop"
+            return write(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(payments, writer_name, delayed_write)
+            task = asyncio.create_task(prepare_order())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=4)
+                task.cancel()
+                await asyncio.sleep(0)
+                finished_before_commit = task.done()
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert not finished_before_commit
+
+    http.portal.call(cancel_during_write)
+    saved = payments.order_for(report["id"])
+    receipt = json.loads(saved["sunlands_order"])
+    if write_stage == "reservation":
+        assert receipt["state"] == "NOT_SENT" and receipt["failureStage"] == "before_gateway"
+        assert not calls and saved["sunlands_order_number"] is None
+        path = f"/api/life-reports/{report['id']}/payment"
+        assert http.get(path, headers=HEADERS).status_code == 204
+        assert http.post(path + "/check?include_order=true", headers=HEADERS).json() == {"paid": False, "order": None}
+        # Earlier H5 versions recorded the same pre-gateway cancellation as a transport failure.
+        receipt["failureStage"] = "transport"
+        with payments.store.connect() as db:
+            db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
+                       (json.dumps(receipt), saved["reference"]))
+        assert http.get(path, headers=HEADERS).status_code == 204
+        assert not calls
+    else:
+        assert receipt["state"] == "CREATED" and saved["sunlands_order_number"] == "OFFLINE_PHONE_ORDER_001"
+        assert len(calls) == 1
+
+    assert http.portal.call(prepare_order)["reference"] == saved["reference"]
+    assert calls == ["/tradeApi/trade/externalCreateOrder"]
 
 
 @pytest.mark.parametrize("postgres_url", ["20261116_postgres"], indirect=True)

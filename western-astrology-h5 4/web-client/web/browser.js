@@ -260,11 +260,13 @@ let fateUnstored = new Map(), fateRemoved = new Set(), fateStoredKeys = new Set(
 let fateSending = 0, fateRetryAt = 0, fateRetryCount = 0, fateSendTimer, fateDwellTimer;
 const fateTrackingAllowed = () => window.navigator?.globalPrivacyControl !== true && window.navigator?.doNotTrack !== '1';
 const fateMetaPixelId = '1140354352111829';
+const fateMetaLinePixelId = '1226622369803642';
 const fateMetaSite = location.protocol === 'https:' && location.host === 'ipplay.top';
 function isFateMetaPage() {
   return fateMetaSite && ['/', '/index.html', '/report.html', '/thai-landing/', '/thai-landing/index.html', '/thai-landing/report.html'].includes(location.pathname);
 }
 let fateMetaPixelStarted = false;
+let fateMetaLinePixelStarted = false;
 function prepareFateMetaPixel() {
   if (fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
   try {
@@ -291,8 +293,21 @@ function prepareFateMetaPixel() {
   }
 }
 // Prepare the SDK before checkout so tracking never delays the wallet redirect.
-// Page views and checkout events are sent only by the actual pay/resume button.
 prepareFateMetaPixel();
+function trackFateReadingClick() {
+  if (!fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
+  try {
+    if (!fateMetaLinePixelStarted) {
+      window.fbq('set', 'autoConfig', false, fateMetaLinePixelId);
+      window.fbq('init', fateMetaLinePixelId);
+      fateMetaLinePixelStarted = true;
+    }
+    window.fbq('trackSingle', fateMetaLinePixelId, 'PageView');
+  } catch {
+    // Tracking failures must not interrupt report generation.
+  }
+}
+
 function trackFateCheckoutClick(amount, currency) {
   if (!fateMetaPixelStarted || !isFateMetaPage() || !fateTrackingAllowed()) return;
   if (!Number.isSafeInteger(amount) || amount <= 0 || currency !== 'THB') return;
@@ -513,7 +528,9 @@ document.addEventListener('click', event => {
 }, true);
 document.addEventListener('click', event => {
   const id = fateClickedButtons.get(event);
-  if (id && !event.defaultPrevented) recordFateButtonClick(id);
+  if (!id || event.defaultPrevented) return;
+  if (id === 'birth_submit') trackFateReadingClick();
+  recordFateButtonClick(id);
 });
 function scheduleFateDwell() {
   clearTimeout(fateDwellTimer);

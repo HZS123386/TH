@@ -3,6 +3,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
+from threading import Event
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 import httpx
 import pytest
 
+from backend.app import landing_features
 from backend.app.accounts import password_hash
 from backend.app.config import ProviderConfig, Settings
 from backend.app.life_report_content import LifeWriter
@@ -877,9 +879,13 @@ def test_sunlands_pooled_signature_lookup_still_rejects_external_redirects(sunla
 
 
 @pytest.mark.parametrize("sunlands_settlement", [(32, "zh")], indirect=True)
-@pytest.mark.parametrize("method,lost_response", [("FM_ANTOM_LINEPAY", False), ("FM_ANTOM_TRUEMONEY", True)])
+@pytest.mark.parametrize("method,lost_response,h5_line_pay", [
+    ("FM_ANTOM_LINEPAY", False, False),
+    ("FM_ANTOM_TRUEMONEY", True, False),
+    ("FM_ANTOM_LINEPAY", False, True),
+])
 def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verification(
-        sunlands_settlement, monkeypatch, method, lost_response):
+        sunlands_settlement, monkeypatch, method, lost_response, h5_line_pay):
     http, app, payments, report, path, state, calls, notice = sunlands_settlement
     settled = deepcopy(state["response"])
     state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
@@ -887,7 +893,16 @@ def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verificati
     assert report["line_delivery"] == "payment_required" and "claim_code" not in report
     assert http.post(path + "/unlock", headers=HEADERS).status_code == 402
     start = path + "/payment/start"
-    first = http.post(start, headers=HEADERS, json={"method": method})
+    payload = {"method": method}
+    if h5_line_pay:
+        payload["checkout"] = "pay"
+        assert http.get(path, headers=HEADERS).json()["checkout_methods"] == ["FM_ANTOM_TRUEMONEY"]
+        denied = http.post(start, headers=HEADERS, json=payload)
+        assert denied.status_code == 409 and denied.json()["code"] == "life_checkout_method_unavailable"
+        assert SUNLANDS_PAY_SINGLE not in calls
+        monkeypatch.setattr(app.state.life_reports.settings, "h5_line_pay_enabled", True)
+        assert http.get(path, headers=HEADERS).json()["checkout_methods"] == ["FM_ANTOM_TRUEMONEY", method]
+    first = http.post(start, headers=HEADERS, json=payload)
     assert first.status_code == (503 if lost_response else 200)
     expected_link = None if lost_response else state["pay_url"]
     if not lost_response:
@@ -949,6 +964,71 @@ def test_astrology_payment_reuses_wallet_and_unlocks_line_claim_after_verificati
     history, = http.get("/api/life-reports", headers=HEADERS).json()["items"]
     assert history["access"] == "preview"
     assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+
+@pytest.mark.parametrize("write_stage", ["reservation", "redirect_link"])
+def test_astrology_wallet_writes_async_without_duplicate_launch_when_cancelled(
+        sunlands_settlement, monkeypatch, write_stage):
+    http, _, payments, report, path, state, calls, _ = sunlands_settlement
+    method = "FM_ANTOM_TRUEMONEY"
+    unpaid = state["response"]["data"][0]
+    unpaid.update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=state["checkout_total"])
+    unpaid["orderDetails"][0]["subOrderStatus"] = "UNPAID"
+    unpaid["orderDetails"][0]["payInfo"]["paidAmount"] = "0.00"
+    state.update(start_method=method, true_money_limit=state["checkout_total"])
+    post = payments._sunlands_checkout_post
+
+    async def check_reserved_attempt(endpoint, *args, **kwargs):
+        if endpoint == SUNLANDS_PAY_SINGLE:
+            saved = payments.order_for(report["id"])
+            assert json.loads(saved["sunlands_order"])["tarotWallet"] == {"method": method}
+        return await post(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(payments, "_sunlands_checkout_post", check_reserved_attempt)
+
+    async def start():
+        return await payments.start_sunlands_payment(
+            report["id"], method, "zh-CN", checkout="pay", new_order=True,
+        )
+
+    async def cancel_during_write():
+        entered = asyncio.Event()
+        release = Event()
+        loop = asyncio.get_running_loop()
+        writer_name = "_reserve_sunlands_wallet" if write_stage == "reservation" else "_save_sunlands_wallet_link"
+        write = getattr(payments, writer_name)
+
+        def delayed_write(*args, **kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=5), "Wallet write blocked the event loop"
+            return write(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(payments, writer_name, delayed_write)
+            task = asyncio.create_task(start())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=4)
+                assert calls.count(SUNLANDS_PAY_SINGLE) == (0 if write_stage == "reservation" else 1)
+                task.cancel()
+                await asyncio.sleep(0)
+                assert not task.done()
+                with pytest.raises(HTTPException) as busy:
+                    await start()
+                assert (busy.value.status_code, busy.value.detail) == (409, "life_checkout_start_busy")
+            finally:
+                release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    http.portal.call(cancel_during_write)
+    saved = payments.order_for(report["id"])
+    assert saved["provider_order"] is None
+    assert json.loads(saved["sunlands_order"])["tarotWallet"]["redirectUrl"] == state["pay_url"]
+    before = len(calls)
+    resumed = http.post(path + "/payment/start", headers=HEADERS, json={"method": method, "checkout": "resume"})
+    assert resumed.status_code == 200 and resumed.json()["redirect_url"] == state["pay_url"]
+    assert calls[before:] == [SUNLANDS_QUERY_ORDER]
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 
 def test_astrology_wallet_retry_returns_late_settlement_without_launching_again(sunlands_settlement, monkeypatch):
@@ -1046,6 +1126,43 @@ def test_astrology_prepares_order_and_quote_without_launching_or_unlocking(sunla
     before = len(calls)
     assert http.post(prepare, headers=headers, json={}).status_code == 200
     assert calls[before:] == []  # Existing attempts are never prepared or launched again.
+
+
+def test_astrology_checkout_prepares_while_payment_activity_is_being_saved(sunlands_settlement, monkeypatch):
+    http, _, payments, report, path, state, calls, _ = sunlands_settlement
+    with payments.store.connect() as db:
+        db.execute("DELETE FROM life_card_payments WHERE report_id=%s", (report["id"],))
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=state["checkout_total"])
+    calls.clear()
+
+    visit = {"id": str(uuid4()), "events": [{
+        "sequence": 1, "page_view_id": str(uuid4()), "occurred_at": time(), "page": "payment",
+        "action": "open_payment", "state": "visible", "visible_ms": 0,
+    }]}
+    writing = Event()
+    release = Event()
+    record_visit = landing_features.record_visit
+
+    def delayed_visit_write(*args, **kwargs):
+        writing.set()
+        assert release.wait(timeout=8), "The visit write blocked checkout preparation"
+        return record_visit(*args, **kwargs)
+
+    monkeypatch.setattr(landing_features, "record_visit", delayed_visit_write)
+    with ThreadPoolExecutor(max_workers=2) as requests:
+        activity = requests.submit(http.post, "/api/landing/visits", headers=HEADERS, json=visit)
+        try:
+            assert writing.wait(timeout=4)
+            preparation = requests.submit(
+                http.post, path + "/payment?prepare=true", headers={**HEADERS, "X-Visit-Id": visit["id"]}, json={},
+            )
+            assert preparation.result(timeout=5).status_code == 200
+            assert calls[0] == SUNLANDS_CREATE_ORDER and calls[-1] == SUNLANDS_LOAD_CHECKOUT
+            assert SUNLANDS_PAY_SINGLE not in calls
+            assert not activity.done()
+        finally:
+            release.set()
+        assert activity.result(timeout=5).json() == {"ok": True, "accepted_sequences": [1]}
 
 
 def test_astrology_pending_preparation_can_be_reloaded_after_the_other_tab_finishes(sunlands_settlement):
