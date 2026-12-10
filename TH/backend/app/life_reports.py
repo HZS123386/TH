@@ -15,7 +15,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import psycopg
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import Field, model_validator
 
@@ -1511,7 +1511,7 @@ class LifeReports:
         return not self.card_payments.order_only and self.development and (bool(career) or not self.card_payments.enabled)
 
     async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None,
-                                prepare=False, device_type=None, gateway=None):
+                                prepare=False, device_type=None, gateway=None, defer_visit_attribution=False):
         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
             raise HTTPException(404, "life_payment_unavailable")
         row = self.row(report_id, owner)
@@ -1537,7 +1537,8 @@ class LifeReports:
         if self.card_payments.order_only:
             order = await self.card_payments.create_sunlands(
                 report_id, network, contact.mobile if contact else None, contact.nationCode if contact else None,
-                visit_id=visit_id, return_url=return_url, prepare_only=prepare, gateway=gateway)
+                visit_id=visit_id, return_url=return_url, prepare_only=prepare, gateway=gateway,
+                defer_visit_attribution=prepare or defer_visit_attribution)
             if not prepare:
                 return order
             if not order["paid"] and "wallet_state" not in order:
@@ -1959,7 +1960,7 @@ def life_report_router(service):
         return result
 
     @router.post("/{report_id}/payment/start")
-    async def start_payment(report_id: str, body: SunlandsPayment, request: Request, key: key_header):
+    async def start_payment(report_id: str, body: SunlandsPayment, request: Request, background: BackgroundTasks, key: key_header):
         owner, network = scopes(key, request)
         language = service.sunlands_checkout_language(report_id, owner)
         if language is None and not body.checkout:
@@ -1980,13 +1981,15 @@ def life_report_router(service):
                 return {"redirect_url": None, "paid": service.card_payments.verified_sunlands_order(order)}
             if body.checkout == "pay" and (not order or service.card_payments.can_retry_sunlands_creation(order)):
                 await service.create_card_order(report_id, owner, network, visit_id=request.headers.get("X-Visit-Id"),
-                                                origin=origin, gateway=gateway)
+                                                origin=origin, gateway=gateway, defer_visit_attribution=True)
                 new_order = True
         result = await service.card_payments.start_sunlands_payment(
             report_id, body.method, language, origin=origin, device_type=sunlands_device_type(request.headers),
             gateway=gateway, checkout=body.checkout, new_order=new_order)
         if result.get("paid"):
             service.wake_dispatcher()
+        if result.get("redirect_url") or result.get("paid"):
+            background.add_task(service.card_payments.sync_sunlands_visit_attribution, report_id)
         return result
 
     @router.post("/{report_id}/payment/check")

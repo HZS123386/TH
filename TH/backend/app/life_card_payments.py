@@ -776,7 +776,7 @@ class LifeCardPayments:
             raise HTTPException(503, "life_checkout_start_failed")
 
     async def create_sunlands(self, report_id, network, mobile=None, nation_code=None, *, visit_id=None, return_url=None,
-                              tarot_receipt_hash=None, gateway=None, prepare_only=False):
+                              tarot_receipt_hash=None, gateway=None, prepare_only=False, defer_visit_attribution=False):
         if not self.order_only or not self.sunlands_ready:
             raise HTTPException(503, "life_order_configuration_required")
         s = self.settings
@@ -827,13 +827,21 @@ class LifeCardPayments:
                 details["createdAt"] = saved.get("createdAt", details["createdAt"])
                 details["attemptCount"] = saved.get("attemptCount", 1) + 1
                 details["attempts"] = saved.get("attempts") or [self._sunlands_attempt(saved)]
+                if saved.get("pendingLandingVisitId"):
+                    details["pendingLandingVisitId"] = saved["pendingLandingVisitId"]
                 db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
                            (json.dumps(details), reference))
             else:
                 number = db.execute("UPDATE life_simulated_payment_sequence SET number=number+1 RETURNING number").fetchone()["number"]
                 reference = f"{number:012d}"
+                if defer_visit_attribution and visit_id:
+                    try:
+                        details["pendingLandingVisitId"] = str(UUID(visit_id))
+                    except ValueError:
+                        pass
                 self._insert_order(db, reference, report_id, network, merchant, order_amount,
-                                   details=details, visit_id=visit_id, tarot_receipt_hash=tarot_receipt_hash)
+                                   details=details, visit_id=None if defer_visit_attribution else visit_id,
+                                   tarot_receipt_hash=tarot_receipt_hash)
         expected_amount = Decimal(order_amount) / 100
         amount_text = f"{expected_amount:.2f}"
         # Use the phone-order contract; overseas enum values were documented only for the old endpoint.
@@ -1333,6 +1341,23 @@ class LifeCardPayments:
         event_key = f'tarot-purchase:{order["reference"]}:{order["tarot_receipt_hash"]}'
         return {"event_id": hashlib.sha256(event_key.encode()).hexdigest(),
                 "currency": "THB", "value": order["amount"] / 100}
+
+    def sync_sunlands_visit_attribution(self, report_id):
+        # Attribute the original visit off the response path after the gateway issues a wallet link.
+        try:
+            with self.store.connect() as db:
+                db.execute("""
+                    UPDATE life_card_payments AS payment
+                    SET landing_visit_id=visit.id, landing_source=visit.source, landing_campaign=visit.campaign,
+                        landing_region=visit.region_code,
+                        sunlands_order=(payment.sunlands_order::jsonb - 'pendingLandingVisitId')::text
+                    FROM life_reports AS report, landing_visits AS visit
+                    WHERE payment.report_id=%s AND report.id=payment.report_id AND payment.landing_visit_id IS NULL
+                        AND visit.id=payment.sunlands_order::jsonb->>'pendingLandingVisitId' AND visit.owner=report.owner
+                        AND visit.visited_at>=%s
+                """, (report_id, time.time() - VISIT_RETENTION_SECONDS))
+        except psycopg.Error:
+            PAYMENT_LOG.info("Sunlands checkout visit attribution unavailable")
 
     def _insert_order(self, db, reference, report_id, network, merchant, amount, *, details=None, visit_id=None,
                       tarot_receipt_hash=None):

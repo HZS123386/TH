@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
@@ -756,6 +757,49 @@ def test_astrology_checkout_creates_and_starts_once_with_a_bounded_quote_retry(s
         assert SUNLANDS_PAY_SINGLE not in calls
         assert http.get(path + "/payment", headers=HEADERS).json()["resume_url"] is None
     assert http.get(path, headers=HEADERS).json()["line_delivery"] == "payment_required"
+
+
+@pytest.mark.parametrize(("prepared", "owned"), [(True, True), (False, True), (True, False)])
+def test_astrology_syncs_the_original_visit_after_the_wallet_response(sunlands_settlement, monkeypatch, prepared, owned):
+    http, _, payments, report, path, state, calls, notice = sunlands_settlement
+    with payments.store.connect() as db:
+        db.execute("DELETE FROM life_card_payments WHERE report_id=%s", (report["id"],))
+    state["response"]["data"][0].update(orderStatus="UNPAID", paidAmount="0.00", unpaidAmount=notice["amount"])
+    state.update(start_method="FM_ANTOM_TRUEMONEY", true_money_limit=notice["amount"])
+    visit = {"id": str(uuid4()), "source": "facebook", "campaign": "checkout-test", "region": "TH"}
+    visit_headers = HEADERS if owned else {**HEADERS, "X-Report-Key": "z" * 48}
+    assert http.post("/api/landing/visits", headers=visit_headers, json=visit).status_code == 200
+    headers = {**HEADERS, "X-Visit-Id": visit["id"]}
+    post = payments._sunlands_post
+
+    async def before_gateway_response(endpoint, *args, **kwargs):
+        if endpoint in {SUNLANDS_CREATE_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE}:
+            saved = payments.order_for(report["id"])
+            assert saved["landing_visit_id"] is None
+            assert json.loads(saved["sunlands_order"])["pendingLandingVisitId"] == visit["id"]
+        return await post(endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(payments, "_sunlands_post", before_gateway_response)
+    calls.clear()
+    if prepared:
+        assert http.post(path + "/payment?prepare=true", headers=headers, json={}).status_code == 200
+        assert calls[0] == SUNLANDS_CREATE_ORDER and calls[-1] == SUNLANDS_LOAD_CHECKOUT
+        assert SUNLANDS_PAY_SINGLE not in calls
+        assert payments.order_for(report["id"])["landing_visit_id"] is None
+        # The original visit still applies if the confirmation request carries no visit header.
+        headers = HEADERS
+    result = http.post(path + "/payment/start", headers=headers,
+                       json={"method": "FM_ANTOM_TRUEMONEY", "checkout": "pay"})
+    assert result.status_code == 200 and result.json()["redirect_url"] == state["pay_url"]
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_LOAD_CHECKOUT) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    saved = payments.order_for(report["id"])
+    assert saved["provider_order"] is None
+    if owned:
+        assert (saved["landing_visit_id"], saved["landing_source"], saved["landing_campaign"], saved["landing_region"]) == (
+            visit["id"], "facebook", "checkout-test", "TH")
+        assert "pendingLandingVisitId" not in json.loads(saved["sunlands_order"])
+    else:
+        assert saved["landing_visit_id"] is None
 
 
 def test_astrology_checkout_quote_timeout_does_not_restart_signature_lookup(sunlands_settlement):
