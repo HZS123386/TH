@@ -69,6 +69,20 @@ class HeadlineHeldTarotStream(httpx.AsyncByteStream):
         yield b"data: [DONE]\n\n"
 
 
+class RepairHeldTarotStream(httpx.AsyncByteStream):
+    def __init__(self, story, gate, started):
+        self.story, self.gate, self.started = story, gate, started
+
+    async def __aiter__(self):
+        raw = json.dumps(self.story, ensure_ascii=False)
+        for index, text in enumerate((raw[:-1], raw[-1:])):
+            if index:
+                self.started.set()
+                assert await asyncio.to_thread(self.gate.wait, 12)
+            packet = {"choices": [{"finish_reason": "stop" if index else None, "delta": {"content": text}}]}
+            yield f"data: {json.dumps(packet, ensure_ascii=False)}\n\n".encode()
+
+
 CARD_IDS = {
     "world": 21, "fool": 0, "strength": 8, "temperance": 14, "judgement": 20,
     "justice": 11, "magician": 1,
@@ -202,6 +216,8 @@ def tarot_transport(tarot_settings, monkeypatch):
                 card["interpretation"] = card["interpretation"][len(prefix["interpretation"]):].lstrip()
                 if behavior.get("bad_tail"):
                     card["interpretation"] = (card["interpretation"] + "牌面更支持先看手上的条件。" * 40)[:420]
+        if bundle.get("include_synthesis") and not phase:
+            story = TarotWriter.slot_draft(story)
         if "correction" in bundle:
             if repairs := behavior.pop("sentence_replacements", None):
                 story = repairs
@@ -213,6 +229,12 @@ def tarot_transport(tarot_settings, monkeypatch):
                         value = value[part]
                     replacements[name] = value
                 story = replacements
+            if gate := behavior.get("repair_tail_gate"):
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                      stream=RepairHeldTarotStream(story, gate, behavior["repair_started"]))
+        if behavior.get("non_streamed_report"):
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+                "content": json.dumps(story, ensure_ascii=False)}}]})
         if (gate := behavior.get("headline_gate")) is not None and "headline" in story and "cards" in story:
             return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
                                   stream=HeadlineHeldTarotStream(story, gate, behavior["headline_processed"]))
@@ -676,6 +698,15 @@ def test_tarot_publishes_only_a_persisted_valid_headline_before_any_card(tarot_c
         future = pool.submit(client.post, "/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
         try:
             assert processed.wait(5), "The model did not reach the card gate"
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                messages = [record.getMessage() for record in caplog.records]
+                wanted = '"event":"headline_validation_finished"' if invalid else '"event":"first_content_sent"'
+                if any(wanted in message for message in messages):
+                    break
+                sleep(0.01)
+            else:
+                pytest.fail("The independent progress consumer did not finish the opening")
             with store.connect() as db:
                 row = db.execute("SELECT frozen_cards,payload,reading FROM tarot_report_previews WHERE report_id=%s",
                                  (draft["report_id"],)).fetchone()
@@ -804,7 +835,7 @@ def test_tarot_never_streams_an_opening_when_its_commit_fails(tarot_client, post
     def unavailable(*args, **kwargs):
         raise psycopg.OperationalError("Synthetic commit failure")
 
-    monkeypatch.setattr(TarotReadings, "save_frozen_headline", unavailable)
+    monkeypatch.setattr(TarotReadings, "save_frozen_progress", unavailable)
     response = client.post("/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
     assert len(events) == 1 and events[0]["type"] == "error"
@@ -1150,7 +1181,7 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
         assert {f"card_{index + 1}" for index in range(3)} <= correction["fields"].keys()
     elif history == "open_passage":
         resumed = json.loads(prompts[0]["correction"]["draft"])
-        assert resumed["cards"][0]["interpretation"] == opening and resumed["headline"] == COPIES["zh"][0]
+        assert resumed["cards"]["card_1"]["interpretation"] == opening and resumed["headline"] == COPIES["zh"][0]
         assert "headline" not in prompts[0]["correction"]["fields"]
     else:
         assert prompts[0]["tarot_phase"] == "continuation"
@@ -2009,7 +2040,7 @@ def test_full_tarot_repairs_only_two_claims_in_same_paragraph(tarot_client, taro
     report = asyncio.run(readings.read(request, "tarot:sentence-repair"))
     assert len(prompts) == 2
     correction = prompts[1]["correction"]
-    assert json.loads(correction["draft"])["cards"][1]["interpretation"] == (
+    assert json.loads(correction["draft"])["cards"]["card_2"]["interpretation"] == (
         "[card_2_sentence_1]。想往前走，又怕自己太着急。[card_2_sentence_3]。"
     )
     assert report["cards"][1]["interpretation"] == (
@@ -2020,7 +2051,7 @@ def test_full_tarot_repairs_only_two_claims_in_same_paragraph(tarot_client, taro
     assert report["synthesis"] == SYNTHESES["zh"]
 
 
-def test_tarot_retries_the_complete_reading_without_redrawing(tarot_client, tarot_settings):
+def test_tarot_repairs_only_the_overconfident_summary_without_redrawing(tarot_client, tarot_settings):
     _, prompts, behavior = tarot_client
     request = TarotRequest(question="这件事我该往哪个方向走？", spread_id="triangle", language="zh", topic="general",
                            cards=[{"id": 11, "reversed": True}, {"id": 1, "reversed": True}, {"id": 20, "reversed": False}])
@@ -2034,9 +2065,13 @@ def test_tarot_retries_the_complete_reading_without_redrawing(tarot_client, taro
         WORD_CARD_MEANINGS["zh"][card.id][card.reversed] for card in request.cards
     ]
     assert len(prompts) == 2
-    assert prompts[1].pop("retry_issue") == ["State a clear tendency without guaranteeing a future outcome."]
-    assert prompts[0] == prompts[1]
-    assert "correction" not in prompts[1]
+    correction = prompts[1]["correction"]
+    assert correction["fields"] == {"summary": ["summary"]}
+    assert correction["field_errors"] == ["State a clear tendency without guaranteeing a future outcome."]
+    assert prompts[0]["cards"] == prompts[1]["cards"]
+    draft = json.loads(correction["draft"])
+    assert draft["summary"] is None and draft["synthesis"] == report["synthesis"]
+    assert [card["interpretation"] for card in draft["cards"].values()] == [card["interpretation"] for card in report["cards"]]
 
 
 @pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
@@ -2053,13 +2088,13 @@ def test_tarot_repairs_a_single_invalid_scalar_and_validates_the_merged_report(t
     assert draft["summary"] is None
     assert report["summary"] == COPIES["zh"][1]
     assert report["synthesis"] == draft["synthesis"]
-    assert [card["interpretation"] for card in report["cards"]] == [card["interpretation"] for card in draft["cards"]]
+    assert [card["interpretation"] for card in report["cards"]] == [card["interpretation"] for card in draft["cards"].values()]
 
     prompts.clear()
     behavior["invalid_scalar_once"] = ("headline", "长" * 161)
     behavior["invented_sentences_once"] = "你昨天给前任发了三条消息。"
     asyncio.run(readings.read(request, "tarot:scalar-with-invented-fact"))
-    assert "retry_issue" in prompts[1] and "correction" not in prompts[1]
+    assert set(map(tuple, prompts[1]["correction"]["fields"].values())) == {("headline",), ("cards", "card_2", "interpretation")}
 
     prompts.clear()
     behavior["invalid_scalar_once"] = ("summary", "")
@@ -2091,7 +2126,7 @@ def test_tarot_repairs_only_the_invalid_report_field(tarot_client, tarot_setting
     for key in ("headline", "summary", "synthesis", "next_step"):
         if key != field:
             assert report[key] == draft[key]
-    assert [card["interpretation"] for card in report["cards"]] == [card["interpretation"] for card in draft["cards"]]
+    assert [card["interpretation"] for card in report["cards"]] == [card["interpretation"] for card in draft["cards"].values()]
 
 
 def test_tarot_usage_write_failure_preserves_validation_and_report(tarot_client, tarot_settings, caplog):

@@ -67,6 +67,8 @@ def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, mon
                  "iOS", "FM_ANTOM_TRUEMONEY", False, "overlap", False, id="early-click-joins-preparation"),
     pytest.param("https://tarot.example.test", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
                  "iOS", "FM_ANTOM_TRUEMONEY", False, "expired", False, id="expired-quote-reuses-order"),
+    pytest.param("https://tarot.example.test", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
+                 "iOS", "FM_ANTOM_TRUEMONEY", False, "missing", False, id="missing-quote-reuses-order"),
 ])
 def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     postgres_url, monkeypatch, sunlands_phone_response, origin, wallet_user_agent, wallet_device, first_wallet, lost_response, prepare_first, late,
@@ -286,8 +288,12 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             assert preparation.status_code == 200
             prepared_reference = preparation.json()["order_reference"]
             prepared = {"state": "prepared", "amount": amount, "order_reference": prepared_reference}
-            assert preparation.json() == http.post(status, json=checkout_key).json() == prepared
-            assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == prepared
+            assert 0 < preparation.json().pop("quote_expires_in", 0) <= 60
+            assert {k: v for k, v in preparation.json().items() if k != "quote_expires_in"} == prepared
+            assert http.post(status, json=checkout_key).json() == prepared
+            repeated = http.post(path + "/prepare", json=form_data, headers=wallet_headers).json()
+            assert 0 < repeated.pop("quote_expires_in", 0) <= 60
+            assert repeated == prepared
             first_client = signed_requests[0][1]
             assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
             assert state["generation_attempts"] == 0 and wallet_launches == []
@@ -297,11 +303,26 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             changed = http.post(path, json={**first_checkout, "expected_amount": 3500}, headers=wallet_headers)
             assert changed.json() == {**prepared, "amount_confirmation_required": True}
             assert len(signed_requests) == request_count and wallet_launches == []
-            if prepare_first == "expired":
-                payments._checkout_quotes = {key: (0, quote) for key, (_, quote) in payments._checkout_quotes.items()}
-                assert http.post(path + "/prepare", json=form_data, headers=wallet_headers).json() == prepared
-                assert len(signed_requests) == request_count
+            if prepare_first in {"expired", "missing"}:
+                if prepare_first == "expired":
+                    payments._checkout_quotes = {key: (0, quote) for key, (_, quote) in payments._checkout_quotes.items()}
+                    state["checkout_payment_status"] = "CLOSED"
+                    refused = http.post(path + "/prepare", json=form_data, headers=wallet_headers)
+                    assert refused.status_code == 409 and refused.json()["code"] == "life_checkout_unavailable"
+                    refused = http.post(path, json=first_checkout, headers=wallet_headers)
+                    assert refused.status_code == 409 and wallet_launches == []
+                    assert payments.order_for(None, tarot_receipt_hash=payments.store.hash(form_data["request_key"]))["sunlands_order_number"] == number
+                    state.pop("checkout_payment_status")
+                else:
+                    payments._checkout_quotes.clear()
+                refreshed = http.post(path + "/prepare", json=form_data, headers=wallet_headers).json()
+                assert 0 < refreshed.pop("quote_expires_in", 0) <= 60
+                assert refreshed == prepared
+                assert len(signed_requests) == request_count + (3 if prepare_first == "expired" else 1)
+                assert wallet_launches == []
+            before_payment = len(signed_requests)
             started = http.post(path, json=first_checkout, headers=wallet_headers)
+            assert [endpoint for endpoint, _ in signed_requests[before_payment:]] == [SUNLANDS_PAY_SINGLE]
         else:
             with ThreadPoolExecutor(max_workers=2) as tabs:
                 responses = list(tabs.map(
@@ -322,7 +343,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         redirect_url = None if lost_response else f"https://wallet.example.test/{first_wallet}"
         assert started.json() == {**pending, "redirect_url": redirect_url}
         first_client = signed_requests[0][1]
-        quote_requests = 2 if prepare_first == "expired" else 1
+        quote_requests = 4 if prepare_first == "expired" else 2 if prepare_first == "missing" else 1
         assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client)] * (1 if prepare_first else 2) + [
             (SUNLANDS_LOAD_CHECKOUT, first_client),
         ] * quote_requests + [(SUNLANDS_PAY_SINGLE, first_client)]
@@ -651,8 +672,12 @@ def test_tarot_prepare_recovers_an_uncertain_order_without_creating_or_launching
         result = http.post("/api/tarot/payment/prepare", json=checkout)
         assert result.status_code == 200, result.text
         prepared = result.json()
+        lifetime = prepared.pop("quote_expires_in")
+        assert 0 < lifetime <= 60
         assert prepared == {"state": "prepared", "amount": 3200, "order_reference": prepared["order_reference"]}
-        assert http.post("/api/tarot/payment/prepare", json=checkout).json() == prepared
+        repeated = http.post("/api/tarot/payment/prepare", json=checkout).json()
+        assert 0 < repeated.pop("quote_expires_in") <= lifetime
+        assert repeated == prepared
         assert calls == [SUNLANDS_CREATE_ORDER, SUNLANDS_QUERY_ORDER,
                          "/trade/web/trade/payDirect.action", SUNLANDS_LOAD_CHECKOUT]
         order = payments.from_sunlands_number(number)
@@ -707,7 +732,10 @@ def test_tarot_preparation_leaves_shared_gateway_capacity_for_payment(postgres_u
         assert len(orders) == 2 and launched == []
         for form, response in zip(forms, responses):
             if response.status_code == 200:
-                assert http.post(path + "/prepare", json=form).json() == response.json()
+                original = response.json()
+                repeated = http.post(path + "/prepare", json=form).json()
+                assert 0 < repeated.pop("quote_expires_in") <= original.pop("quote_expires_in") <= 60
+                assert repeated == original
             else:
                 assert response.json()["code"] == "tarot_prepare_limited"
                 result = http.post(path, json={**form, "expected_amount": 3200})

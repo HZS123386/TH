@@ -51,6 +51,7 @@ type Payment = {
   amount?:number; order_reference?:string; redirect_url?:string; reading?:PaidReading;
   amount_confirmation_required?:boolean;
   preparation_only?:boolean;
+  quote_expires_in?:number;
   wallet_state?:'resume'|'check_only'|'retry'; wallet_method?:PaymentMethod;
   switch_block_reason?:'tarot_switch_status_unknown'|'tarot_switch_old_trade_open'|'tarot_switch_method_unavailable'|'tarot_switch_launch_unconfirmed';
   purchase_event?:PurchaseEvent;
@@ -120,6 +121,12 @@ const PAYMENT_HANDOFF_KEY = 'fate-mira-payment-handoff';
 const MAX_RECENT_REPORTS = 12;
 const PIXEL_ID = '4517930138423951';
 const PURCHASE_PIXEL_ID = '1021036334378854';
+function mergePaymentStatus(previous:Payment|null|undefined,result:Payment):Payment {
+  if(previous?.state==='paid')return previous;
+  // A missing lookup cannot erase an order whose wallet has already been launched.
+  if(result.state==='none'&&previous?.order_reference)return {...previous,state:'review'};
+  return result;
+}
 const keepReports = (reports:Report[]) => reports.filter((report,index)=>index<MAX_RECENT_REPORTS||report.checkoutStarted);
 
 function readSavedState(key:string) {
@@ -796,7 +803,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const [previewRetry,setPreviewRetry]=useState(0);
   const [options,setOptions]=useState<PaymentOptions|false|null>(null);
   const [payment,setPayment]=useState<Payment|null>(recoveredPayment||null);
-  const [paymentActivity,setPaymentActivity]=useState<'working'|'switching'|null>(null);
+  const [paymentActivity,setPaymentActivity]=useState<'preparing'|'working'|'switching'|null>(null);
   const [method,setMethod]=useState<PaymentMethod>();
   const [navigating,setNavigating]=useState(false);
   const [walletFallback,setWalletFallback]=useState<string>();
@@ -813,7 +820,10 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const purchaseButton=useRef<HTMLButtonElement>(null);
   const navigationTimer=useRef<number|undefined>(undefined);
   const paymentIntentStarted=useRef<number|undefined>(undefined);
-  const preparationStarted=useRef(false);
+  const preparationRequest=useRef<Promise<{receipt:CheckoutReceipt;result:Payment}|null>|null>(null);
+  const preparedQuote=useRef<{receipt:CheckoutReceipt;result:Payment;expires:number}|null>(null);
+  const paymentIntentEpoch=useRef(0);
+  const paymentSubmitted=useRef(false);
   const operation=useRef(false);
   const checkingStatus=useRef(false);
   const paymentAction=useRef(0);
@@ -975,32 +985,85 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     });
   },[receipt,line,report.id,report.question,language]);
 
-  useEffect(()=>{
-    if(!options||!options.enabled||!options.prepare_enabled||report.drawReference?.report_id!==report.id
-      ||storedReceipt===undefined||receipt?.orderAmount||report.checkoutStarted||payment?.order_reference||paid||pendingReport)return;
-    const prepare=async(retryNetwork=true)=>{
-      if(!mounted.current||!navigator.onLine||operation.current||preparationStarted.current)return;
-      preparationStarted.current=true;
-      const action=paymentAction.current;
-      try{
-        const claimed=await claimCheckoutReceipt();
-        if(!claimed||!mounted.current||operation.current)return;
-        const result=await line.requestPayment('/prepare',line.paymentPayload({...report,checkoutReceipt:claimed}),75000);
-        if(!result.order_reference||!result.amount)return;
-        void line.checkoutReceipt(report.id,{...claimed,orderAmount:result.amount}).catch(()=>{});
-        if(mounted.current&&action===paymentAction.current)setPayment(previous=>previous?.state==='paid'?previous:result);
-      }catch(error){
-        if(action===paymentAction.current&&(error instanceof TypeError||!navigator.onLine)){
-          preparationStarted.current=false;
-          if(retryNetwork&&navigator.onLine)void prepare(false);
+  const canPrepare=Boolean(!fullReportTest&&!recoveredPayment&&options&&options.enabled&&options.prepare_enabled
+    &&report.drawReference?.report_id===report.id&&!paid&&!pendingReport&&!payment?.wallet_state
+    &&payment?.state!=='review'&&(!report.checkoutStarted||payment));
+
+  const prepareCheckout=useCallback(():Promise<{receipt:CheckoutReceipt;result:Payment}|null>=>{
+    if(preparationRequest.current)return preparationRequest.current;
+    if(!canPrepare||!mounted.current||!navigator.onLine)return Promise.resolve(null);
+    const cached=preparedQuote.current;
+    if(cached&&cached.expires>performance.now())return Promise.resolve(cached);
+    const started=performance.now();
+    const action=paymentAction.current;
+    const request=(async()=>{
+      const claimed=await claimCheckoutReceipt();
+      if(!claimed||!mounted.current)return null;
+      const result=await line.requestPayment('/prepare',line.paymentPayload({...report,checkoutReceipt:claimed}),75000);
+      const saved=result.order_reference&&result.amount?{...claimed,orderAmount:result.amount}:claimed;
+      if(result.order_reference&&result.amount)await line.checkoutReceipt(report.id,saved).catch(()=>{});
+      const value={receipt:saved,result};
+      const ttl=result.quote_expires_in;
+      preparedQuote.current=result.state==='prepared'&&typeof ttl==='number'&&Number.isFinite(ttl)&&ttl>0
+        ?{...value,expires:started+ttl*1000}:null;
+      if(mounted.current){
+        setStoredReceipt(saved);
+        if(action===paymentAction.current&&!operation.current){
+          paymentAction.current++;
+          setPayment(previous=>mergePaymentStatus(previous,result));
         }
       }
+      return value;
+    })();
+    preparationRequest.current=request;
+    void request.finally(()=>{
+      if(preparationRequest.current===request)preparationRequest.current=null;
+    }).catch(()=>{});
+    return request;
+  },[canPrepare,claimCheckoutReceipt,line,report]);
+  const prepareCheckoutRef=useRef(prepareCheckout);
+  prepareCheckoutRef.current=prepareCheckout;
+  const receiptLoaded=storedReceipt!==undefined;
+
+  useEffect(()=>{
+    const prepare=()=>{
+      if(!document.hidden&&!operation.current)void prepareCheckoutRef.current().catch(()=>{});
     };
-    void prepare();
-    const resumePreparation=()=>void prepare();
-    window.addEventListener('online',resumePreparation);
-    return()=>window.removeEventListener('online',resumePreparation);
-  },[options,report,line,storedReceipt,receipt?.orderAmount,payment?.order_reference,claimCheckoutReceipt,paid,pendingReport]);
+    if(canPrepare&&receiptLoaded)prepare();
+    const onPageShow=(event:PageTransitionEvent)=>{if(event.persisted)prepare()};
+    window.addEventListener('online',prepare);
+    window.addEventListener('pageshow',onPageShow);
+    document.addEventListener('visibilitychange',prepare);
+    return()=>{
+      window.removeEventListener('online',prepare);
+      window.removeEventListener('pageshow',onPageShow);
+      document.removeEventListener('visibilitychange',prepare);
+    };
+  },[canPrepare,receiptLoaded,report.id]);
+
+  useEffect(()=>{
+    if(checkoutOpen&&!operation.current)void prepareCheckoutRef.current().catch(()=>{});
+  },[checkoutOpen]);
+
+  function cancelAutomaticPayment() {
+    paymentIntentEpoch.current++;
+    if(!paymentSubmitted.current){
+      operation.current=false;
+      setPaymentActivity(null);
+    }
+  }
+
+  useEffect(()=>{
+    const cancel=()=>cancelAutomaticPayment();
+    const onHidden=()=>{if(document.hidden)cancel()};
+    window.addEventListener('pagehide',cancel);
+    document.addEventListener('visibilitychange',onHidden);
+    return()=>{
+      paymentIntentEpoch.current++;
+      window.removeEventListener('pagehide',cancel);
+      document.removeEventListener('visibilitychange',onHidden);
+    };
+  },[]);
 
   useEffect(()=>{
     if(!receipt||!payment?.order_reference||!payment.amount||payment.amount===receipt.orderAmount)return;
@@ -1018,13 +1081,13 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     try{
       const value=await line.requestPayment('/status?check=true',receipt);
       if(mounted.current&&action===paymentAction.current){
-        setPayment(previous=>previous?.state==='paid'?previous:value);
+        setPayment(previous=>mergePaymentStatus(previous,value));
         setUnpaidCheck(manual&&value.state==='pending');
       }
     }catch{
       const latest=await line.requestPayment('/status',receipt).catch(()=>null);
       if(mounted.current&&action===paymentAction.current){
-        if(latest)setPayment(previous=>previous?.state==='paid'?previous:latest);
+        if(latest)setPayment(previous=>mergePaymentStatus(previous,latest));
         setError(true);
       }
     }finally{
@@ -1063,8 +1126,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       }else if(initial){
         const action=paymentAction.current;
         void line.requestPayment('/status',receipt).then(value=>{
-          if(current&&action===paymentAction.current)setPayment(previous=>
-            previous?.state==='paid'||(previous?.order_reference&&value.state==='none')?previous:value);
+          if(current&&action===paymentAction.current)setPayment(previous=>mergePaymentStatus(previous,value));
         }).catch(()=>{
           if(current&&action===paymentAction.current)setError(true);
         });
@@ -1109,7 +1171,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       try{
         const result=await line.requestPayment('/status',{request_key:key,report_id:report.id});
         if(!current)return;
-        if(action===paymentAction.current)setPayment(previous=>previous?.state==='paid'?previous:result);
+        if(action===paymentAction.current)setPayment(previous=>mergePaymentStatus(previous,result));
         if(--remaining>0||!pending)schedule();
       }catch{
         if(current&&(--remaining>0||!pending))schedule();
@@ -1156,7 +1218,10 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     const launchCycle=dialogCycle.current;
     const started=(pickedMethod&&paymentIntentStarted.current)||performance.now();
     operation.current=true;
-    paymentAction.current++;
+    const actionId=++paymentAction.current;
+    const intent=++paymentIntentEpoch.current;
+    paymentSubmitted.current=false;
+    const intentActive=()=>mounted.current&&!document.hidden&&intent===paymentIntentEpoch.current;
     const requestedChannel=pickedMethod??(canResumeWallet?payment?.wallet_method:methods[0]);
     const switching=action==='create'&&(canRetryWallet||Boolean(payment?.wallet_method&&payment.wallet_method!==requestedChannel));
     setPaymentActivity(switching?'switching':'working');
@@ -1167,15 +1232,40 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     let checkoutReport=report;
     try{
       if(action==='create'){
-        const claimed=await claimCheckoutReceipt();
-        if(!claimed||!mounted.current)return;
+        setPaymentActivity('preparing');
+        const prepared=await prepareCheckout().catch(()=>null);
+        if(!intentActive())return;
+        if(prepared){
+          const value=prepared.result;
+          setPayment(previous=>mergePaymentStatus(previous,value));
+          if(['paid','paid_generating','paid_report_failed','review'].includes(value.state)){
+            return;
+          }
+          if(value.amount&&value.amount!==amount){
+            setConfirmAmount(true);
+            return;
+          }
+        }
+        const claimed=prepared?.receipt??await claimCheckoutReceipt();
+        if(!claimed||!intentActive())return;
         setStoredReceipt(claimed);
         checkoutReport={...report,checkoutStarted:true,checkoutReceipt:claimed};
         const payload=line.paymentPayload(checkoutReport);
+        if((prepared?.result??payment)?.wallet_state){
+          const current=mergePaymentStatus(prepared?.result??payment,
+            await line.requestPayment('/status?check=true',line.paymentReportKey(checkoutReport)));
+          if(!intentActive()||actionId!==paymentAction.current)return;
+          setPayment(previous=>mergePaymentStatus(previous,current));
+          if(['paid','paid_generating','paid_report_failed','review'].includes(current.state))return;
+        }
+        if(!intentActive())return;
+        setPaymentActivity(switching?'switching':'working');
+        paymentSubmitted.current=true;
+        preparedQuote.current=null;
         const result=await line.requestPayment('',{...payload,method:pickedMethod,expected_amount:amount||null},switching?45000:130000);
-        if(!mounted.current)return;
+        if(!mounted.current||actionId!==paymentAction.current)return;
         if(result.order_reference)onSave(checkoutReport);
-        setPayment(result);
+        setPayment(previous=>mergePaymentStatus(previous,result));
         if(result.amount_confirmation_required||(result.redirect_url&&result.amount!==amount)){
           setConfirmAmount(true);
           return;
@@ -1186,27 +1276,31 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
           if(redirect.protocol!=='https:')throw new Error('Invalid checkout URL');
           const channel=result.wallet_method??pickedMethod??line.defaultPaymentMethod;
           window.TarotAnalytics?.journey?.('wallet_link_ready',{duration_ms:Math.round(performance.now()-started),channel},report);
-          if(!pickedMethod||(checkoutDialog.current?.open&&launchCycle===dialogCycle.current))navigateWallet(redirect,channel,started);
+          if(intentActive()&&(!pickedMethod||(checkoutDialog.current?.open&&launchCycle===dialogCycle.current)))navigateWallet(redirect,channel,started);
         }
       }else{
         const path=action==='retry'?'/status?retry_report=true':'/status';
         const result=await line.requestPayment(path,line.paymentReportKey({...report,checkoutReceipt:receipt}));
-        if(mounted.current)setPayment(result);
+        if(mounted.current&&actionId===paymentAction.current)setPayment(previous=>mergePaymentStatus(previous,result));
       }
     }catch{
+      if(!mounted.current||actionId!==paymentAction.current)return;
       const latest=checkoutReport.checkoutReceipt?.key&&action==='create'
         ?await line.requestPayment('/status',line.paymentReportKey(checkoutReport),switching?6000:undefined).catch(()=>null):null;
-      if(mounted.current){
+      if(mounted.current&&actionId===paymentAction.current){
         if(latest){
           if(latest.order_reference)onSave(checkoutReport);
-          setPayment(previous=>previous?.state==='paid'?previous:latest);
+          setPayment(previous=>mergePaymentStatus(previous,latest));
         }
         if(switching)setSwitchBlock('tarot_switch_status_unknown');
         else setError(true);
       }
     }finally{
-      operation.current=false;
-      if(mounted.current)setPaymentActivity(null);
+      if(actionId===paymentAction.current){
+        operation.current=false;
+        paymentSubmitted.current=false;
+        if(mounted.current)setPaymentActivity(null);
+      }
     }
   }
 
@@ -1227,7 +1321,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const canResumeWallet=payment?.wallet_state==='resume'&&Boolean(payment.wallet_method);
   const selectedMethod=method??(canResumeWallet?payment?.wallet_method:undefined)??methods[0];
   const awaitingStatus=Boolean(key&&!payment);
-  const canStartPayment=drawConfirmed&&canPay&&methods.length>0&&!creating&&!paid&&!pendingReport;
+  const canStartPayment=drawConfirmed&&canPay&&methods.length>0&&!creating&&!needsReview&&!paid&&!pendingReport;
   const previewFailed=pendingAnalysis?.failed||previewState==='failed';
   const loadingPayment=showCheckout&&(busy||checking||creating||options===null||(awaitingStatus&&!error)
     ||(canPay&&!drawConfirmed&&!previewFailed));
@@ -1241,13 +1335,39 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         ?t('暂未取得新渠道的付款链接。','ยังไม่ได้รับลิงก์ชำระเงินของช่องทางใหม่')
         :t('暂时无法确认原交易的状态，暂时无法切换。','ยังยืนยันสถานะรายการเดิมไม่ได้ จึงยังเปลี่ยนช่องทางไม่ได้');
   const walletLink=walletFallback&&<a href={walletFallback} target="_self" rel="noreferrer" data-tarot-button="payment_resume"
-    className="primary full tarot-payment-submit" aria-disabled={navigating} onClick={event=>{
-      if(launchedWallet.current){event.preventDefault();return}
-      rememberWalletHandoff();
-      setNavigating(true);
-      navigationTimer.current=window.setTimeout(()=>{
-        if(!document.hidden)clearWalletHandoff();
-      },8000);
+    className="primary full tarot-payment-submit" aria-disabled={busy} onClick={async event=>{
+      event.preventDefault();
+      if(operation.current||launchedWallet.current||!key)return;
+      operation.current=true;
+      paymentSubmitted.current=false;
+      const actionId=++paymentAction.current;
+      const intent=++paymentIntentEpoch.current;
+      const started=performance.now();
+      setPaymentActivity('preparing');
+      setError(false);
+      try{
+        const current=mergePaymentStatus(payment,
+          await line.requestPayment('/status?check=true',{request_key:key,report_id:report.id}));
+        if(!mounted.current||document.hidden||intent!==paymentIntentEpoch.current||actionId!==paymentAction.current)return;
+        setPayment(previous=>mergePaymentStatus(previous,current));
+        if(current.state==='pending'&&current.wallet_state==='resume'&&current.wallet_method===payment?.wallet_method
+          &&current.amount===amount){
+          navigateWallet(new URL(walletFallback),current.wallet_method??line.defaultPaymentMethod,started);
+        }else{
+          setWalletFallback(undefined);
+          if(current.amount&&current.amount!==amount)setConfirmAmount(true);
+        }
+      }catch{
+        if(mounted.current&&intent===paymentIntentEpoch.current&&actionId===paymentAction.current){
+          setWalletFallback(undefined);
+          setError(true);
+        }
+      }finally{
+        if(actionId===paymentAction.current){
+          operation.current=false;
+          if(mounted.current)setPaymentActivity(null);
+        }
+      }
     }}>{t('继续付款','ชำระเงินต่อ')}</a>;
   const delivery=<section className="line-receipt-panel" aria-labelledby="tarot-delivery-title">
     <h2 id="tarot-delivery-title">{paid?t('已解锁完整报告','ปลดล็อกคำอ่านฉบับเต็มแล้ว'):pendingReport
@@ -1284,6 +1404,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     {loadingPayment&&<div className="tarot-payment-wait" role="status">
       <span className="tarot-payment-spinner" aria-hidden="true"/>
       {paymentActivity==='switching'?<span>{t('正在切换支付方式…','กำลังเปลี่ยนช่องทางชำระเงิน…')}</span>
+        :paymentActivity==='preparing'?<span>{t('正在准备付款…','กำลังเตรียมการชำระเงิน…')}</span>
         :<span className="sr-only">{t('正在处理，请稍候…','กำลังดำเนินการ โปรดรอสักครู่…')}</span>}
     </div>}
     {switchBlock&&showCheckout&&<p role="status">{switchMessage}{payment?.wallet_state==='resume'
@@ -1406,6 +1527,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       </section>
     {showCheckout?createPortal(<>
       <div className={`report-purchase-bar${chooseMethod?'':' report-purchase-bar--direct'}`}>
+        {!chooseMethod&&paymentActivity==='preparing'&&<button data-tarot-button="payment_close" type="button"
+          className="text-button" onClick={cancelAutomaticPayment}>{t('取消','ยกเลิก')}</button>}
         {!chooseMethod&&confirmAmount&&<p role="status">{amountUpdated}</p>}
         {!chooseMethod&&walletFallback&&<p role="status">{t('还停在报告页，可以继续打开钱包。','ยังอยู่ที่หน้าคำอ่าน กดเพื่อเปิดกระเป๋าเงินได้')}</p>}
         {!chooseMethod&&!walletFallback&&(switchBlock||error||needsReview||payment?.wallet_state==='check_only'||payment?.state==='retryable'||options===false)&&
@@ -1415,6 +1538,9 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
             :t('暂时无法打开付款，请稍后再试。','ยังเปิดหน้าชำระเงินไม่ได้ โปรดลองอีกครั้ง')} {' '}
             {payment?.order_reference&&`${t('订单号','เลขที่คำสั่งซื้อ')} ${payment.order_reference} `}
             <a data-tarot-button="line_support" href={line.addFriendUrl}>{t('联系 LINE 客服','ติดต่อทีมงานทาง LINE')}</a></p>}
+        {!chooseMethod&&!walletFallback&&key&&(needsReview||error||payment?.wallet_state==='check_only')&&
+          <button data-tarot-button="payment_verify" type="button" className="text-button" disabled={busy||checking}
+            onClick={()=>void checkPayment(true)}>{t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>}
         {(!chooseMethod&&walletLink)||<button data-tarot-button="payment_open" ref={purchaseButton}
           type="button" className="primary full" aria-haspopup={chooseMethod?'dialog':undefined}
           aria-controls={chooseMethod?'tarot-payment-dialog':undefined} disabled={!chooseMethod&&(busy||!canStartPayment)}
@@ -1430,6 +1556,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
       </div>
       {chooseMethod&&<dialog ref={checkoutDialog} id="tarot-payment-dialog" className="tarot-payment-dialog" aria-labelledby="tarot-delivery-title"
         onClose={()=>{
+          cancelAutomaticPayment();
           dialogCycle.current++;
           setCheckoutOpen(false);
           if(walletFallback)setWalletFallback(undefined);

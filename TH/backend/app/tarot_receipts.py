@@ -251,7 +251,7 @@ def tarot_receipt_router(readings, payments):
             wallet = payments.sunlands_wallet_status(order)
             if order and order["provider_order"] is not None:
                 return paid_result(receipt, order, request_hash, retry=start)
-            if not start and order:
+            if not start and order and payments.tarot_order_state(order) != "prepared":
                 return order_status(order)
             resume_only = False
             if start:
@@ -301,11 +301,12 @@ def tarot_receipt_router(readings, payments):
                 order = payments.existing_sunlands(None, tarot_receipt_hash=request_hash, for_checkout=method is None)
             result = {"amount": order["amount"], "order_reference": order["reference"]}
             if method is None:
-                if not await payments.prepare_sunlands_checkout(order, language, device_type):
+                if not await payments.prepare_sunlands_checkout(order, language, device_type, require_payable=True):
                     raise HTTPException(409, "life_checkout_method_unavailable")
                 log_tarot_timing("wallet_prepare_ready", report_id=body.report_id,
                                  duration_ms=round((monotonic() - started) * 1000, 2))
-                return {**result, "state": "prepared"}
+                return {**result, "state": "prepared",
+                        "quote_expires_in": payments.sunlands_quote_expires_in(order, language, device_type)}
             if expected_amount != order["amount"]:
                 # Another request can create a persistent order before this request reaches the gateway.
                 current = payments.order_for(None, tarot_receipt_hash=request_hash)

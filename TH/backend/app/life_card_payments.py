@@ -577,12 +577,19 @@ class LifeCardPayments:
     def _checkout_quote_key(order, language, device_type):
         return (order["reference"], order["order_number"], order["amount"], language, device_type)
 
-    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None) -> bool:
+    def sunlands_quote_expires_in(self, order, language, device_type):
+        cached = self._checkout_quotes.get(self._checkout_quote_key(order, language, device_type))
+        return max(0, cached[0] - time.monotonic()) if cached else 0
+
+    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None, require_payable=False) -> bool:
         key = self._checkout_quote_key(order, language, device_type)
         cached = self._checkout_quotes.get(key)
         if cached and cached[0] > time.monotonic():
             return True
         quote = await self._sunlands_checkout(order, language, device_type=device_type, gateway=gateway)
+        if require_payable and quote[3] not in (None, "WAIT_FOR_PAYMENT"):
+            self._checkout_quotes.pop(key, None)
+            raise HTTPException(409, "life_checkout_unavailable")
         if quote[2] or not quote[1]:
             self._checkout_quotes.pop(key, None)
             return False
@@ -838,6 +845,8 @@ class LifeCardPayments:
                 )
                 quote_source = "saved_sign" if prepared_sign else "fresh"
             if not switching_tarot:
+                if tarot_receipt_hash and wallet is None and payment_status not in (None, "WAIT_FOR_PAYMENT"):
+                    raise HTTPException(409, "life_checkout_unavailable")
                 if closed_bank_orders and (check_payment or payment_status != "CANCELLED"):
                     self._clear_sunlands_wallet_retry(order["reference"], closed_bank_orders)
                     return {"redirect_url": None}
