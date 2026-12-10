@@ -1331,6 +1331,78 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
   }finally{await page.close();}
 });
 
+test('returning to the preserved payment page checks and resumes the same wallet order', async () => {
+  const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
+  try {
+    const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
+    const report={...fixture,personal:null,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
+      price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
+    const claimable={...report,line_delivery:'paid',claim_code:'54321'};
+    const siteOrigin=new URL(url).origin;
+    const reportUrl=url+'report.html?id='+fixture.id+'&lang=zh';
+    const walletUrl='https://wallet.example.test/preserved-page';
+    const base='/api/life-reports/'+fixture.id;
+    const order={reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_BACK',
+      wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',resume_url:walletUrl};
+    const calls=[];
+    let paid=false;
+    let walletNavigations=0;
+    await page.route('**/*',async route=>{
+      const request=route.request(),address=new URL(request.url());
+      // Keep the original document alive so the test can exercise restoration without a fresh mount.
+      if(address.href===walletUrl){
+        await route.abort('aborted');
+        walletNavigations++;
+        return;
+      }
+      if(address.origin!==siteOrigin)return route.abort();
+      if(!address.pathname.startsWith('/api/'))return route.continue();
+      if(address.pathname===base)return route.fulfill({json:paid?claimable:report});
+      if(address.pathname.startsWith(base+'/payment')){
+        const action=address.pathname.slice(base.length)+address.search;
+        calls.push([request.method(),action,request.postDataJSON()]);
+        if(action==='/payment?prepare=true')return route.fulfill({json:preparedCheckoutOrder(report)});
+        if(action==='/payment/start')return route.fulfill({json:{redirect_url:walletUrl}});
+        if(action==='/payment/check?include_order=true')return route.fulfill({json:{paid,order}});
+        return route.fulfill({json:order});
+      }
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.goto(reportUrl,{waitUntil:'domcontentloaded'});
+    await page.locator('.report-payment-entry>.report-payment-button').click();
+    const dialog=page.getByRole('dialog',{name:'解锁完整报告'});
+    await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
+    await expect.poll(()=>walletNavigations).toBe(1);
+    assert.equal(await page.evaluate(()=>location.href),reportUrl);
+    await expect(dialog.getByRole('status')).toContainText('正在打开支付页面');
+    await page.evaluate(()=>{
+      window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const resume=dialog.getByRole('button',{name:'继续支付',exact:true});
+    await expect(resume).toBeVisible();
+    await expect(dialog.getByRole('button',{name:'返回报告',exact:true})).toBeEnabled();
+    await expect(dialog).toContainText('ORDER_BACK');
+    const initialCalls=[
+      ['POST','/payment?prepare=true',{}],
+      ['POST','/payment/start',{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'}],
+      ['GET','/payment',null],
+      ['POST','/payment/check?include_order=true',{}],
+    ];
+    assert.deepEqual(calls,initialCalls);
+    await resume.click();
+    await expect.poll(()=>walletNavigations).toBe(2);
+    paid=true;
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await expect(page.locator('.report-claim-number')).toHaveText(claimable.claim_code);
+    assert.deepEqual(calls,[...initialCalls,
+      ['POST','/payment/start',{method:'FM_ANTOM_TRUEMONEY',checkout:'resume'}],
+      ['GET','/payment',null],
+      ['POST','/payment/check?include_order=true',{}],
+    ]);
+  } finally {await page.close();}
+});
+
 test('the old IP shows a payment notice without contacting checkout', async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));

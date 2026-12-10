@@ -153,6 +153,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const preparingCheckout=useRef<Promise<unknown>|null>(null);
   const creating=useRef(false);
   const starting=useRef(false);
+  const awaitingWalletReturn=useRef(false);
   const returning=useRef(false);
   const dialog=useRef<HTMLElement>(null);
   const trigger=useRef<HTMLButtonElement>(null);
@@ -204,16 +205,16 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     if(creating.current||starting.current)return;
     setOpen(true);
     if(!canRetry)return;
-    setError('');
-    track('open_payment');
     const walletState=order?order.walletState:report.checkout_wallet_state;
-    setPhase(walletState==='resume'||walletState==='check_only'?'resume':'methods');
     if(!walletState&&!preparingCheckout.current&&report.preview_state==='ready'
       &&(!report.personal||report.personal.availability.reason==='ready')){
-      // Only prepare after opening checkout. This creates no wallet attempt and grants no report access.
+      // Start order and quote preparation on the unlock click, before recording the dialog activity.
       preparingCheckout.current=request(report,base+'/payment?prepare=true','POST',{},requestController.current.signal)
         .catch(()=>null); // The authoritative start endpoint safely handles a missing or uncertain preparation.
     }
+    setError('');
+    setPhase(walletState==='resume'||walletState==='check_only'?'resume':'methods');
+    track('open_payment');
   }
 
   async function prepare(isReturn=false) {
@@ -258,7 +259,10 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         let target:URL;
         try{target=new URL(result.redirect_url);}catch{throw Object.assign(new Error('bad'),{code:'badResult'});}
         if(target.protocol!=='https:'||target.username||target.password||(target.port&&target.port!=='443'))throw Object.assign(new Error('bad'),{code:'badResult'});
-        track('open_cashier');location.assign(target.href);return;
+        track('open_cashier');
+        awaitingWalletReturn.current=true;
+        location.assign(target.href);
+        return;
       }
       if(order&&result.wallet_state&&result.wallet_state!=='resume'){
         setOrder({...order,walletState:result.wallet_state,resumeUrl:undefined});
@@ -269,6 +273,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         setPhase(result.wallet_state==='resume'?'resume':'waiting');
       }
     }catch(reason){
+      awaitingWalletReturn.current=false;
       if(requestController.current.signal.aborted)return;
       const code=(reason as PaymentError).code;
       if(terminalOrderErrors.includes(code||''))setCanRetry(false);
@@ -307,7 +312,28 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     const opener=trigger.current;
     return ()=>{if(opener?.isConnected)opener.focus({preventScroll:true});};
   },[open]);
-  useEffect(()=>{if(!enabled)return;const query=new URLSearchParams(location.search);if(query.get('payment_return')==='1'||readPending()===report.id)void prepare(true)},[enabled,report.id]);
+  useEffect(()=>{
+    if(!enabled)return;
+    const query=new URLSearchParams(location.search);
+    if(query.get('payment_return')==='1'||readPending()===report.id)void prepare(true);
+    if(!isSunlands)return;
+
+    function restoreWalletReturn() {
+      if(!awaitingWalletReturn.current||document.visibilityState==='hidden')return;
+      // A cached document can resume without remounting the payment dialog.
+      awaitingWalletReturn.current=false;
+      void prepare(true);
+    }
+    function onPageShow(event:PageTransitionEvent) {
+      if(event.persisted)restoreWalletReturn();
+    }
+    window.addEventListener('pageshow',onPageShow);
+    document.addEventListener('visibilitychange',restoreWalletReturn);
+    return()=>{
+      window.removeEventListener('pageshow',onPageShow);
+      document.removeEventListener('visibilitychange',restoreWalletReturn);
+    };
+  },[enabled,isSunlands,report.id]);
   useEffect(()=>{if(!open||phase!=='waiting')return;const timer=window.setInterval(()=>{if(document.visibilityState==='visible'&&!starting.current)void checkPayment()},5000);return()=>clearInterval(timer)},[open,phase,report.id]);
   useEffect(()=>{if(!open)return;const close=(event:KeyboardEvent)=>{if(event.key==='Escape'&&!['preparing','opening'].includes(phase))setOpen(false)};document.addEventListener('keydown',close);return()=>document.removeEventListener('keydown',close)},[open,phase]);
 

@@ -10,7 +10,7 @@ for (const browser of ['chromium','firefox','webkit']) {
     ? [['tests/native-landing.browser.mjs','tests/birth-form.browser.mjs']]
     : [
         nativeArgs,
-        ['--test-name-pattern=desktop form shows generation|desktop handoff renders generation|iOS Safari shows generation|Facebook report entry',
+        ['--test-name-pattern=desktop form shows generation|desktop handoff renders generation|iOS Safari shows generation|Facebook report entry|returning to the preserved payment page',
           'tests/birth-form.browser.mjs'],
       ];
   for (const args of runs) {
