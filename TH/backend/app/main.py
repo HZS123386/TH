@@ -82,7 +82,7 @@ def create_app(settings: Settings | None = None):
 
     @asynccontextmanager
     async def lifespan(_app):
-        async with life_reports.card_payments.sunlands_worker():
+        async with life_reports.card_payments.sunlands_worker(), tarot_readings.model_clients():
             stop = asyncio.Event()
             cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
             tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled else None
@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None):
                 if tarot_recovery is not None:
                     await tarot_recovery
                     await formal_recovery
-                    await tarot_readings.stop_checkout_jobs()
+                await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
     models = CompanionModels(registry)

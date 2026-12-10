@@ -2,10 +2,12 @@ import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from threading import Event
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Event, Thread
 from time import monotonic, sleep
 
 import httpx
+import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from fastapi import HTTPException
@@ -45,6 +47,23 @@ class HeldTarotStream(httpx.AsyncByteStream):
                 assert await asyncio.to_thread(self.gate.wait, 12)
                 if self.interrupt:
                     raise httpx.ReadTimeout("Test stream interrupted")
+            packet = {"choices": [{"finish_reason": "stop" if last else None, "delta": {"content": text}}]}
+            yield f"data: {json.dumps(packet, ensure_ascii=False)}\n\n".encode()
+        yield b"data: [DONE]\n\n"
+
+
+class HeadlineHeldTarotStream(httpx.AsyncByteStream):
+    def __init__(self, story, gate, processed):
+        self.story, self.gate, self.processed = story, gate, processed
+
+    async def __aiter__(self):
+        ordered = {name: self.story[name] for name in ("headline", "cards", "summary", "synthesis", "next_step")}
+        raw = json.dumps(ordered, ensure_ascii=False)
+        boundary = raw.index(', "cards":')
+        for text, last in ((raw[:boundary] + ',', False), (raw[boundary + 1:], True)):
+            if last:
+                self.processed.set()
+                assert await asyncio.to_thread(self.gate.wait, 12)
             packet = {"choices": [{"finish_reason": "stop" if last else None, "delta": {"content": text}}]}
             yield f"data: {json.dumps(packet, ensure_ascii=False)}\n\n".encode()
         yield b"data: [DONE]\n\n"
@@ -142,7 +161,7 @@ def tarot_transport(tarot_settings, monkeypatch):
             phase = bundle.get("tarot_phase")
             assert contract["strict"] and contract["name"] == (f"tarot_staged_{phase}" if phase else "tarot_full_report")
             if not phase:
-                order = ["summary", "cards", "headline", "synthesis", "next_step"]
+                order = ["headline", "cards", "summary", "synthesis", "next_step"]
                 assert list(contract["schema"]["properties"]) == contract["schema"]["required"] == order
             if phase != "preview":
                 assert contract["schema"]["properties"]["synthesis"]["items"]["type"] == "string"
@@ -194,6 +213,9 @@ def tarot_transport(tarot_settings, monkeypatch):
                         value = value[part]
                     replacements[name] = value
                 story = replacements
+        if (gate := behavior.get("headline_gate")) is not None and "headline" in story and "cards" in story:
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  stream=HeadlineHeldTarotStream(story, gate, behavior["headline_processed"]))
         if (gate := behavior.get("formal_tail_gate")) is not None and set(("headline", "cards", "synthesis")) <= story.keys():
             return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
                                   stream=HeldTarotStream(story, gate,
@@ -631,6 +653,167 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
         assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
 
 
+def test_tarot_formal_schema_generates_the_opening_before_cards():
+    writer = TarotWriter(None, Settings(tarot_report_provider="doubao"), asyncio.Semaphore(1))
+    bundle = {"language": "zh", "include_synthesis": True, "spread": "relationship-assessment"}
+    schema = writer.response_format(bundle)["json_schema"]["schema"]
+    assert list(schema["properties"]) == schema["required"] == ["headline", "cards", "summary", "synthesis", "next_step"]
+    assert "headline → cards → summary → synthesis → next_step" in writer.prompt(bundle)
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_tarot_publishes_only_a_persisted_valid_headline_before_any_card(tarot_client, postgres_url, caplog, invalid):
+    client, _, behavior = tarot_client
+    caplog.set_level("INFO", logger="uvicorn.error.tarot_timing")
+    draft, request = staged_draw()
+    assert client.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+    gate, processed = Event(), Event()
+    behavior.update(headline_gate=gate, headline_processed=processed)
+    if invalid:
+        behavior["invalid_scalar_once"] = ("headline", "你一定会立刻得到自己想要的回答。")
+    store = Storage(postgres_url)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(client.post, "/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
+        try:
+            assert processed.wait(5), "The model did not reach the card gate"
+            with store.connect() as db:
+                row = db.execute("SELECT frozen_cards,payload,reading FROM tarot_report_previews WHERE report_id=%s",
+                                 (draft["report_id"],)).fetchone()
+            assert row["payload"] is row["reading"] is None
+            assert row["frozen_cards"] == ({} if invalid else {"headline": COPIES["zh"][0]})
+            timing = [json.loads(record.getMessage().removeprefix("tarot_timing ")) for record in caplog.records
+                      if record.getMessage().startswith("tarot_timing ")]
+            first = [event for event in timing if event["event"] == "first_content_sent"]
+            assert bool(first) is not invalid
+            if not invalid:
+                assert first[0]["frame_type"] == "headline"
+        finally:
+            gate.set()
+        response = future.result(timeout=8)
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[-1]["type"] == "result", response.text
+    openings = [event for event in events if event["type"] == "headline"]
+    assert events[-1]["report"]["summary"] == COPIES["zh"][0]
+    if invalid:
+        assert all(event["text"] == COPIES["zh"][0] for event in openings)
+    else:
+        assert openings == [events[0]] == [{"type": "headline", "text": COPIES["zh"][0]}]
+
+
+def test_tarot_model_clients_reuse_connections_and_isolate_credentials(tarot_settings, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    readings = TarotReadings(Storage(tarot_settings.database_url), tarot_settings, asyncio.Semaphore(1))
+
+    async def check():
+        async with readings.model_clients():
+            async with readings.writer.model_client() as first:
+                async with readings.writer.model_client() as second:
+                    assert second is first and not first.is_closed
+            assert not first.is_closed
+            config = tarot_settings.providers[readings.writer.provider]
+            tarot_settings.providers[readings.writer.provider] = replace(config, key="different-test-key")
+            async with readings.writer.model_client() as other:
+                assert other is not first
+        assert first.is_closed and other.is_closed
+        async with readings.writer.model_client() as independent:
+            assert independent is not first
+        assert independent.is_closed
+
+    asyncio.run(check())
+
+
+def test_tarot_shared_client_reuses_tcp_without_sharing_gateway_cookies(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            requests.append((self.client_address, self.headers.get("cookie")))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.send_header("Set-Cookie", "upstream-session=do-not-share; Path=/")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    settings = Settings(providers={"qwen": ProviderConfig(key="test-key", base_url=f"http://127.0.0.1:{server.server_port}")})
+    readings = TarotReadings(None, settings, asyncio.Semaphore(1))
+
+    async def check():
+        async with readings.model_clients():
+            for _ in range(2):
+                async with readings.writer.model_client() as client:
+                    assert (await client.get(settings.providers["qwen"].base_url)).text == "ok"
+
+    try:
+        asyncio.run(check())
+        assert len(requests) == 2 and requests[0][0] == requests[1][0]
+        assert all(cookie is None for _, cookie in requests)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_tarot_shutdown_stops_ordinary_generations_before_closing_model_clients(tarot_settings, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    readings = TarotReadings(None, tarot_settings, asyncio.Semaphore(1))
+
+    async def check():
+        started, stopped = asyncio.Event(), asyncio.Event()
+        async with readings.model_clients():
+            async with readings.writer.model_client() as client:
+                async def generation():
+                    started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    finally:
+                        assert not client.is_closed
+                        stopped.set()
+
+                task = asyncio.create_task(generation())
+                readings.inflight["ordinary"] = (task, {}, set(), None)
+                await started.wait()
+                try:
+                    await readings.stop_checkout_jobs()
+                    assert stopped.is_set() and task.cancelled()
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        assert client.is_closed
+
+    asyncio.run(check())
+
+
+def test_tarot_never_streams_an_opening_when_its_commit_fails(tarot_client, postgres_url, monkeypatch):
+    client, _, _ = tarot_client
+    draft, request = staged_draw()
+    assert client.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+
+    def unavailable(*args, **kwargs):
+        raise psycopg.OperationalError("Synthetic commit failure")
+
+    monkeypatch.setattr(TarotReadings, "save_frozen_headline", unavailable)
+    response = client.post("/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert len(events) == 1 and events[0]["type"] == "error"
+    assert events[0]["code"] in {"tarot_report_recovering", "tarot_report_retry_exhausted"}
+    with Storage(postgres_url).connect() as db:
+        assert db.execute("SELECT frozen_cards FROM tarot_report_previews WHERE report_id=%s",
+                          (draft["report_id"],)).fetchone()["frozen_cards"] == {}
+
+
 def test_tarot_persists_validated_preview_and_reuses_it_after_restart(tarot_settings, tarot_transport):
     prompts, behavior = tarot_transport
     draft, request = staged_draw()
@@ -757,13 +940,14 @@ def test_formal_tarot_freezes_stream_before_scalar_repair_and_joins_concurrent_r
               if (message := record.getMessage()).startswith("tarot_timing ")]
     for trace_id, events in streams:
         assert events[-1]["report"]["card_previews"] == expected
-        assert all(event["text"] == expected[event["index"]] for event in events[:-1])
+        assert all(event["text"] == expected[event["index"]] for event in events[:-1] if event["type"] == "card")
+        assert events[0] == {"type": "headline", "text": COPIES["zh"][0]}
         request_event, = (event for event in timing if event.get("trace_id") == trace_id and event["event"] == "request_entered")
         first_frame, = (event for event in timing if event.get("trace_id") == trace_id and event["event"] == "first_content_sent")
         assert first_frame["report_id"] == request_event["report_id"] == draft["report_id"]
         assert first_frame["frame_type"] == events[0]["type"]
         assert first_frame["timestamp"] >= request_event["timestamp"]
-    assert any(len(events) == 4 for _, events in streams)
+    assert any(len(events) == 5 for _, events in streams)
     starts = [event for event in timing if event["event"] == "card_validation_started"]
     ends = [event for event in timing if event["event"] == "card_validation_finished"]
     assert [(event["card_index"], event["accepted"]) for event in ends] == [(1, True), (2, True), (3, True)]
@@ -800,11 +984,12 @@ def test_formal_tarot_blocks_a_final_result_that_conflicts_with_persisted_stream
     monkeypatch.setattr(TarotWriter, "write", changed)
     response = client.post("/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
-    assert events[0] == {"type": "card", "index": 0, "text": public_card_excerpt(FULL_CARD_PROSE["zh"][0])}
+    assert events[0] == {"type": "headline", "text": COPIES["zh"][0]}
+    assert events[1] == {"type": "card", "index": 0, "text": public_card_excerpt(FULL_CARD_PROSE["zh"][0])}
     public = events[-1]["report"]
     row = wait_for_formal(Storage(postgres_url), request["draw_reference"]["report_id"])
     assert row["reading"] is None and row["failure_code"] == "tarot_frozen_conflict"
-    assert row["frozen_cards"]["0"]["text"] == events[0]["text"]
+    assert row["frozen_cards"]["0"]["text"] == events[1]["text"]
     assert row["payload"] == public == client.post("/api/tarot/readings", json=request).json()
     assert len(prompts) == 1
 
@@ -876,6 +1061,7 @@ def test_formal_tarot_rejects_all_stale_writes_after_connection_reuse(tarot_clie
             assert service.claim_formal(owner)
             for action in (
                 lambda: service.claim_formal(old_owner),
+                lambda: service.save_frozen_headline(key, COPIES["zh"][0], owner=old_owner),
                 lambda: service.save_frozen_card(key, 1, card, owner=old_owner),
                 lambda: service.complete_formal(key, {}, owner=old_owner),
                 lambda: service.save_formal_failure(key, "tarot_frozen_conflict", owner=old_owner),
@@ -893,7 +1079,7 @@ def test_formal_tarot_rejects_all_stale_writes_after_connection_reuse(tarot_clie
         old_connection.close()
 
 
-@pytest.mark.parametrize("history", ["interrupted", "open_passage", "public_only", "missing"])
+@pytest.mark.parametrize("history", ["interrupted", "headline_only", "open_passage", "public_only", "missing"])
 def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settings, postgres_url, history):
     client, prompts, behavior = tarot_client
     draft, request = staged_draw()
@@ -904,7 +1090,7 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
     service = TarotReadings(store, tarot_settings, asyncio.Semaphore(1))
     key = (report_id, service.preview_input_hash(body))
     original = [public_card_excerpt(text) for text in FULL_CARD_PROSE["zh"]]
-    if history in ("interrupted", "open_passage"):
+    if history in ("interrupted", "headline_only", "open_passage"):
         card = {**request["cards"][0], "interpretation": FULL_CARD_PROSE["zh"][0], "keyword": COPIES["zh"][3]}
         partial = history == "open_passage"
         if partial:
@@ -917,7 +1103,9 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
         connection, owner = service.lock_formal(formal_report_job_key(key))
         try:
             assert service.claim_formal(owner)
-            if partial:
+            if history == "headline_only":
+                service.save_frozen_headline(key, COPIES["zh"][0], owner=owner)
+            elif partial:
                 # Simulate a row saved before the streaming experiment was retired.
                 old = {"0": {**freeze_card(card, opening), "partial": True}, "headline": COPIES["zh"][0]}
                 with store.connect() as db:
@@ -955,6 +1143,11 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
     assert len(prompts) == 1
     if history == "interrupted":
         assert "card_1" not in prompts[0]["correction"]["fields"]
+    elif history == "headline_only":
+        correction = prompts[0]["correction"]
+        assert json.loads(correction["draft"])["headline"] == COPIES["zh"][0]
+        assert "headline" not in correction["fields"]
+        assert {f"card_{index + 1}" for index in range(3)} <= correction["fields"].keys()
     elif history == "open_passage":
         resumed = json.loads(prompts[0]["correction"]["draft"])
         assert resumed["cards"][0]["interpretation"] == opening and resumed["headline"] == COPIES["zh"][0]
@@ -1447,7 +1640,8 @@ def test_tarot_draw_first_saves_angles_and_binds_actual_cards(tarot_client, post
     assert stream.status_code == 200
     frames = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
     excerpts = [public_card_excerpt(text) for text in FULL_CARD_PROSE["zh"]]
-    assert frames[:-1] == [{"type": "card", "index": index, "text": text} for index, text in enumerate(excerpts)]
+    assert frames[:-1] == [{"type": "headline", "text": COPIES["zh"][0]},
+                          *[{"type": "card", "index": index, "text": text} for index, text in enumerate(excerpts)]]
     assert frames[-1]["type"] == "result" and frames[-1]["report"]["card_previews"] == excerpts
     assert set(frames[-1]["report"]) == {"source", "language", "summary", "base_meanings", "card_previews"}
     assert prompts[-1]["core_question"] == plan["core_question"]

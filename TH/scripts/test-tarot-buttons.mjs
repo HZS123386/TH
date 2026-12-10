@@ -11,7 +11,7 @@ const tarotBuild = process.env.TAROT_TEST_BUILD ? path.resolve(process.env.TAROT
 const registry = JSON.parse(await readFile(new URL('../backend/app/tarot_button_events.json', import.meta.url), 'utf8'));
 const ids = new Set(registry.map(item => item.id));
 const received = [];
-let browser, origin, server;
+let browser, origin, server, heldReading;
 const json = (res, value) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(value)); };
 const report = {
   id:'MIRA-BUTTON-TEST', topic:'general', question:'Synthetic test question', spreadId:'universal',
@@ -51,6 +51,13 @@ before(async () => {
       if (url.pathname === '/api/tarot/payment/status') { json(res,pendingPayment); return; }
       if (url.pathname === '/api/tarot/status') { json(res,{enabled:true}); return; }
       if (url.pathname === '/api/tarot/readings') {
+        if(heldReading){
+          res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+          res.write('data: '+JSON.stringify({type:'headline',text:heldReading.headline})+'\n\n');
+          await heldReading.gate;
+          res.end('data: '+JSON.stringify({type:'result',report:{language:body.language,summary:heldReading.headline,
+            card_previews:['One','Two','Three']}})+'\n\n');return;
+        }
         json(res,{language:body.language,summary:'Synthetic summary',card_previews:['One','Two','Three']}); return;
       }
       if (url.pathname === '/api/tarot/draw-drafts') { res.writeHead(204); res.end(); return; }
@@ -224,6 +231,28 @@ test('tarot: reconnects the same report after an interrupted stream',async()=>{
     assert.equal(new Set(requests).size,1);
   } finally {
     await context.close();
+  }
+});
+
+test('tarot: a persisted opening is visible and measured before any card or result',async()=>{
+  const saved={...report,analyticsId:'HEADLINE-FIRST'};
+  const {context,page}=await freshPage(saved);
+  let release;
+  const headline='The opening arrived before the card readings.';
+  heldReading={headline,gate:new Promise(resolve=>{release=resolve})};
+  try{
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect(page.getByText(headline,{exact:true})).toBeVisible();
+    await expect(page.locator('.tarot-card-loader')).toHaveCount(3);
+    await waitFor(()=>received.some(row=>row.event==='preview_visible'&&row.report_id===report.id));
+    assert.equal(received.filter(row=>row.event==='full_visible'&&row.report_id===report.id).length,0);
+    release();
+    await expect(page.locator('.tarot-card-loader')).toHaveCount(0);
+    await expect(page.getByText(headline,{exact:true})).toHaveCount(1);
+  }finally{
+    release();
+    await context.close();
+    heldReading=undefined;
   }
 });
 

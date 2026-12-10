@@ -1,10 +1,11 @@
 """Topic-specific Bazi writing from calculated evidence, with bounded paid calls."""
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from inspect import isawaitable
 import json
 import logging
@@ -295,6 +296,34 @@ class BaziReports:
         self._ssl_context = report_ssl_context()
         self.inflight = {}
 
+    @asynccontextmanager
+    async def model_client(self, config=None):
+        config = config or self.config
+        clients = getattr(self, "_shared_model_clients", None)
+        key = (config.base_url, config.proxy_url, config.key, id(self._ssl_context), self.read_timeout)
+        client = clients.get(key) if clients is not None else None
+        reused = client is not None and not client.is_closed
+        if not reused:
+            shared_options = {
+                "cookies": CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+                "limits": httpx.Limits(max_connections=100, max_keepalive_connections=16, keepalive_expiry=30),
+            } if clients is not None else {}
+            client = httpx.AsyncClient(
+                timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
+                verify=self._ssl_context,
+                **shared_options,
+                **({"proxy": config.proxy_url} if config.proxy_url else {}),
+            )
+            if clients is not None:
+                clients[key] = client
+        if observe := report_timing_context.get():
+            observe("model_client_acquired", reused=reused, timestamp=time.time())
+        try:
+            yield client
+        finally:
+            if clients is None:
+                await client.aclose()
+
     @property
     def provider(self):
         return self.settings.bazi_report_provider
@@ -486,9 +515,17 @@ class BaziReports:
             observe("prompt_assembled", duration_ms=round((started - preparing) * 1000, 2))
 
         model_post = False
+        transport_started = {}
 
         async def trace_transport(name, details):
             nonlocal model_post
+            for stage in ("connection.connect_tcp", "connection.start_tls"):
+                if name == stage + ".started":
+                    transport_started[stage] = time.monotonic()
+                elif name == stage + ".complete" and stage in transport_started:
+                    observe("model_transport_finished", stage=stage.rsplit(".", 1)[-1],
+                            duration_ms=round((time.monotonic() - transport_started.pop(stage)) * 1000, 2),
+                            timestamp=time.time())
             if name.endswith(".send_request_headers.started"):
                 # An HTTPS proxy can send a CONNECT before the actual completion POST.
                 model_post = getattr(details.get("request"), "method", None) == b"POST"
@@ -498,9 +535,7 @@ class BaziReports:
 
         try:
             finished = False
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
-                                         verify=self._ssl_context,
-                                         **({"proxy": config.proxy_url} if config.proxy_url else {})) as client:
+            async with self.model_client(config) as client:
                 if observe:
                     observe("model_request_started", provider=provider, timestamp=time.time())
                 async with client.stream(

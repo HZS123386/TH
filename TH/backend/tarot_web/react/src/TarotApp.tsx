@@ -835,7 +835,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const nextStep=full?.next_step;
   const reportOpened=useRef(performance.now());
   const visibleEvents=useRef(new Set<string>());
-  const hasPreview=Boolean(overview)||Object.keys(partial).length>0;
+  const freeHeadline=headlines[language]||(overview?.language===language?overview.summary:undefined);
+  const hasPreview=Boolean(freeHeadline||overview)||Object.keys(partial).length>0;
   const previewReady=previewState==='ready'&&overview?.language===language;
   useEffect(()=>{
     const event=full?'full_visible':hasPreview?'preview_visible':null;
@@ -1310,7 +1311,6 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     <span className="tarot-card-loader-lines" aria-hidden="true"><i/><i/></span>
   </div>;
   const title=report.question||t('三张牌的通用解读','คำอ่านทั่วไปจากไพ่สามใบ');
-  const freeHeadline=headlines[language]||(overview?.language===language?overview.summary:undefined);
   const first=report.entryMode==='cards-first'||!report.question;
   return <main id="app" tabIndex={-1}>
     <div className={`report-shell report-v5-shell report-story-shell${full?' is-unlocked':''}${showCheckout?' has-purchase-bar':''}`}>

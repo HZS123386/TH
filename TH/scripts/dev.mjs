@@ -7,15 +7,31 @@ import { python } from './python.mjs';
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 const e2e = process.argv.includes('--e2e');
 if (!e2e && existsSync('.env')) loadEnvFile('.env');
-if (!existsSync(python)) {
+const tarotOnly = process.argv.includes('--tarot');
+const upstreamIndex = process.argv.indexOf('--api-upstream');
+let remoteApi;
+if (upstreamIndex !== -1) {
+  try {
+    const target = new URL(process.argv[upstreamIndex + 1]);
+    if (!tarotOnly || e2e || target.username || target.password || target.pathname !== '/' || target.search || target.hash
+        || !(target.protocol === 'https:' || (target.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)))) {
+      throw new Error();
+    }
+    remoteApi = target.origin;
+  } catch {
+    console.error('--api-upstream 仅用于 --tarot，请提供 HTTPS API 根地址（本机接口可使用 HTTP）。');
+    process.exit(1);
+  }
+}
+if (!remoteApi && !existsSync(python)) {
   console.error('请先运行 pnpm setup:api');
   process.exit(1);
 }
-if (!e2e && !/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
+if (!remoteApi && !e2e && !/^postgres(?:ql)?:\/\//.test(process.env.DATABASE_URL || '')) {
   console.error('请在 TH/.env 中配置 FATE 的 PostgreSQL DATABASE_URL');
   process.exit(1);
 }
-const postgresContainer = e2e ? null : process.env.FATE_POSTGRES_CONTAINER;
+const postgresContainer = e2e || remoteApi ? null : process.env.FATE_POSTGRES_CONTAINER;
 if (postgresContainer) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(postgresContainer)) {
     console.error('FATE_POSTGRES_CONTAINER 不是有效的 Docker 容器名');
@@ -37,7 +53,6 @@ if (postgresContainer) {
   }
 }
 const apiPort = process.env.SABAI_API_PORT || '8000';
-const tarotOnly = process.argv.includes('--tarot');
 const apiOnly = process.argv.includes('--api-only') || tarotOnly;
 if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
   const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
@@ -50,7 +65,7 @@ if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !exist
 }
 const webPort = process.env.SABAI_WEB_PORT || process.env.FATE_APP_PORT || '5176';
 const previewArgs = process.argv.includes('--skip-build') ? ['--skip-build'] : [];
-const previewEnv = { ...process.env, FATE_API_UPSTREAM: `http://127.0.0.1:${apiPort}` };
+const previewEnv = { ...process.env, FATE_API_UPSTREAM: remoteApi || `http://127.0.0.1:${apiPort}` };
 const apiEnv = { ...process.env };
 if (e2e) delete apiEnv.DATABASE_URL;
 if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.H5_CHECKOUT_ENABLED?.toLowerCase() === 'true') {
@@ -61,6 +76,10 @@ if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.TAROT_CHECKOUT
   apiEnv.TAROT_SUNLANDS_RETURN_URL ||= `http://127.0.0.1:${apiPort}/tarot/`;
 }
 const children = [
+  remoteApi ? spawn(process.execPath, [
+    'node_modules/vite/bin/vite.js', 'preview', '--config', 'vite.tarot.config.ts',
+    '--host', '127.0.0.1', '--port', webPort, '--strictPort',
+  ], { stdio: 'inherit', env: previewEnv }) :
   spawn(
     python,
     e2e ? ['-m', 'backend.tests.postgres_fixture', apiPort] : [

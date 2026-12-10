@@ -22,6 +22,22 @@ const domainFiles = [
   'reading.js',
 ];
 
+const apiUpstream = process.env.FATE_API_UPSTREAM;
+const apiProxy = apiUpstream ? {
+  target: apiUpstream,
+  changeOrigin: true,
+  configure(proxy) {
+    proxy.on('proxyReq', (outgoing, request) => {
+      const localOrigin = `http://${request.headers.host}`;
+      // Map this preview's own origin to the upstream, preserving foreign origins for server validation.
+      if (request.headers.origin === localOrigin) outgoing.setHeader('Origin', new URL(apiUpstream).origin);
+      if (request.headers.referer?.startsWith(localOrigin + '/')) {
+        outgoing.setHeader('Referer', new URL(request.headers.referer.slice(localOrigin.length), apiUpstream).href);
+      }
+    });
+  },
+} satisfies import('vite').ProxyOptions : undefined;
+
 async function assetFiles(directory: string, prefix = ''): Promise<Array<{ name: string; source: Buffer }>> {
   const result: Array<{ name: string; source: Buffer }> = [];
   for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -97,6 +113,7 @@ function tarotAssets(): Plugin {
 export default defineConfig({
   root: reactRoot,
   base: '/tarot/',
+  preview: { proxy: apiProxy ? { '/api': apiProxy, '/health': apiProxy, '/ready': apiProxy } : undefined },
   plugins: [react(), tarotAssets()],
   css: {
     postcss: {
