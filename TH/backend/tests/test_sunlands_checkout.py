@@ -38,6 +38,94 @@ def save_tarot_preview(app, settings, checkout, reading=None):
     return readings.complete_formal(key, reading)["payload"]
 
 
+@pytest.fixture
+def tarot_quote_checkout(postgres_url, monkeypatch, sunlands_phone_response):
+    origin, number, item = "http://127.0.0.1:8000", "OFFLINE_PHONE_ORDER_001", "123456789"
+    settings = Settings(database_url=postgres_url, sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
+                        sunlands_order_mobile="13000000000", sunlands_province_id="4", sunlands_item_no=item,
+                        sunlands_product_no="123456", tarot_checkout_enabled=True, tarot_prepare_enabled=True,
+                        tarot_sunlands_return_url=origin + "/tarot/")
+    form = {"report_id": "MIRA-QUOTE-CHECK", "request_key": "a" * 32, "language": "zh", "topic": "general",
+            "question": "Synthetic question", "spread_id": "single", "cards": [{"id": 0, "reversed": False}]}
+    state = {"paid": False, "quote": {"orderNumber": number, "currency": "THB", "totalAmount": "32.00",
+             "waitPaidAmount": "32.00", "paymentStatus": "UNPAID",
+             "payBankList": [{"payMethodCode": "FM_ANTOM_TRUEMONEY", "payMaxLimitAmount": "32.00"}]}}
+    calls = []
+
+    def gateway(request):
+        calls.append(request.url.path)
+        if request.url.path == SUNLANDS_CREATE_ORDER:
+            data = json.loads(sunlands_phone_response)
+            data["data"]["totalAmount"] = 32
+            data["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
+            return httpx.Response(200, json=data)
+        if request.method == "HEAD":
+            return httpx.Response(302, headers={"Location":
+                f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=synthetic-signature"})
+        if request.url.path == SUNLANDS_LOAD_CHECKOUT:
+            return httpx.Response(200, json={"code": "1", "data": state["quote"]})
+        if request.url.path == SUNLANDS_PAY_SINGLE:
+            return httpx.Response(200, json={"code": "1", "data": {
+                "orderNumber": number, "actionType": "REDIRECT", "payUrl": "https://wallet.example.test/truemoney"}})
+        assert request.url.path == SUNLANDS_QUERY_ORDER
+        paid, status = state["paid"], "PAID" if state["paid"] else "UNPAID"
+        return httpx.Response(200, json={"retCode": "0", "data": [{
+            "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key,
+            "currency": "THB", "orderType": "NORMAL", "orderStatus": status, "totalAmount": "32.00",
+            "paidAmount": "32.00" if paid else "0.00", "unpaidAmount": "0.00" if paid else "32.00",
+            "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": status,
+                              "totalAmount": "32.00", "payInfo": {"currency": "THB", "totalAmount": "32.00",
+                                                                     "paidAmount": "32.00" if paid else "0.00"}}]}]})
+
+    monkeypatch.setattr(TarotReadings, "enabled", property(lambda _: True))
+    monkeypatch.setattr(TarotReadings, "queue_checkout", lambda *_: None)
+    app = create_app(settings)
+    payments = sunlands_order_only(app, monkeypatch, gateway)
+    save_tarot_preview(app, settings, form)
+    with TestClient(app, base_url=origin) as http:
+        yield http, payments, form, state, calls
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("orderNumber", "WRONG_ORDER", "order_mismatch"), ("currency", "USD", "currency_mismatch"),
+    ("totalAmount", "1.00", "total_mismatch"), ("waitPaidAmount", "1.00", "due_mismatch"),
+    ("payBankList", [], "method_unavailable"), ("paymentStatus", "CANCELLED", "cancelled"),
+])
+def test_tarot_quote_rejections_keep_the_order_and_redact_diagnostics(tarot_quote_checkout, caplog, field, value, reason):
+    http, payments, form, state, calls = tarot_quote_checkout
+    caplog.set_level("INFO", logger="uvicorn.error.sunlands_payment")
+    state["quote"][field] = value
+    response = http.post("/api/tarot/payment", json={**form, "expected_amount": 3200})
+    assert response.status_code == 409
+    assert SUNLANDS_PAY_SINGLE not in calls
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
+    row = payments.order_for(None, tarot_receipt_hash=payments.store.hash(form["request_key"]))
+    assert row["sunlands_order_number"] == "OFFLINE_PHONE_ORDER_001" and row["provider_order"] is None
+    assert "reason=" + reason in caplog.text
+    assert "stage=" in caplog.text and "order_last4=" in caplog.text
+    assert "synthetic-secret" not in caplog.text and "synthetic-signature" not in caplog.text
+    assert "13000000000" not in caplog.text
+
+
+@pytest.mark.parametrize("prepare", [False, True], ids=["direct", "prepare"])
+@pytest.mark.parametrize("paid", [False, True], ids=["not_verified", "verified"])
+def test_tarot_zero_quote_only_unblocks_after_server_verification(tarot_quote_checkout, prepare, paid):
+    http, payments, form, state, calls = tarot_quote_checkout
+    state["quote"].update(waitPaidAmount="0.00", paymentStatus="PAID")
+    state["paid"] = paid
+    response = http.post("/api/tarot/payment" + ("/prepare" if prepare else ""),
+                         json=form if prepare else {**form, "expected_amount": 3200})
+    assert SUNLANDS_QUERY_ORDER in calls
+    assert SUNLANDS_PAY_SINGLE not in calls
+    assert calls.count(SUNLANDS_CREATE_ORDER) == 1
+    if paid:
+        assert response.status_code == 200 and response.json()["state"] == "paid"
+    else:
+        assert response.status_code == 409
+    row = payments.order_for(None, tarot_receipt_hash=payments.store.hash(form["request_key"]))
+    assert payments.verified_sunlands_order(row) == paid
+
+
 def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, monkeypatch):
     http, app, _, _ = client
     def no_gateway(request):
@@ -70,8 +158,10 @@ def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, mon
     pytest.param("https://tarot.example.test", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)",
                  "iOS", "FM_ANTOM_TRUEMONEY", False, "missing", False, id="missing-quote-reuses-order"),
 ])
+@pytest.mark.parametrize("quote_status", [None, "WAIT_FOR_PAYMENT", "UNPAID", "WAIT_PAY", "PROVIDER_PENDING"])
 def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     postgres_url, monkeypatch, sunlands_phone_response, origin, wallet_user_agent, wallet_device, first_wallet, lost_response, prepare_first, late,
+    quote_status,
 ):
     lan_preview = origin.startswith("http:")
     primary_origin = "http://127.0.0.1:8000" if lan_preview else origin
@@ -106,7 +196,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     true_money = "FM_ANTOM_TRUEMONEY"
     state = {"amount": amount_thb, "status": "UNPAID", "generation_attempts": 0,
              "truemoney_limit": "1.00", "deny_create": lost_response,
-             "connect_timeout": not prepare_first}
+             "connect_timeout": not prepare_first, "checkout_payment_status": quote_status}
 
     def send_purchase(pixel, token, event):
         assert pixel == "1021036334378854" and token == "synthetic-meta-token"
@@ -306,7 +396,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             if prepare_first in {"expired", "missing"}:
                 if prepare_first == "expired":
                     payments._checkout_quotes = {key: (0, quote) for key, (_, quote) in payments._checkout_quotes.items()}
-                    state["checkout_payment_status"] = "CLOSED"
+                    state["checkout_payment_status"] = "CANCELLED"
                     refused = http.post(path + "/prepare", json=form_data, headers=wallet_headers)
                     assert refused.status_code == 409 and refused.json()["code"] == "life_checkout_unavailable"
                     refused = http.post(path, json=first_checkout, headers=wallet_headers)
