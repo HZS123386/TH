@@ -63,6 +63,7 @@ const views = {
   visits: ['访问与来源', '查看每次访问的填写进度、前台停留和最后记录。'],
   'page-diagnostics': ['页面停留与错误', '比较 H5 各页的前台停留时间，查看出错的环节和已记录的原因。'],
   'visit-funnel': ['H5 访问漏斗', '查看投放访客从进入资料填写页到点击 LINE 的各步数据。'],
+  'line-friends': ['LINE 好友添加', '查看占星（免）的投放访客如何从填写资料走到点击添加好友。'],
   'report-buttons': ['占星按钮点击', '查看资料填写、生成、报告、支付及 LINE 领取各入口的点击次数与去重人数。'],
   'tarot-h5-payment': ['H5 直接支付', '追踪塔罗测算、报告浏览与核实到账。'],
   'tarot-line-friend': ['LINE 好友添加', '追踪塔罗测算、报告浏览与添加好友按钮点击。'],
@@ -78,9 +79,10 @@ const views = {
 };
 const tarotViews = {'tarot-h5-payment': 'h5_payment', 'tarot-line-friend': 'line_friend'};
 const tarotMenuViews = [...Object.keys(tarotViews), 'tarot-activity'];
-const astrologyViews = Object.keys(views).filter((view) => view !== 'report-buttons' && !tarotMenuViews.includes(view));
+const mainViews = Object.keys(views).filter((view) => view !== 'line-friends');
+const astrologyViews = mainViews.filter((view) => view !== 'report-buttons' && !tarotMenuViews.includes(view));
 const projects = {
-  natal: { name: '占星（免）', views: astrologyViews },
+  natal: { name: '占星（免）', views: astrologyViews.flatMap((view) => view === 'visit-funnel' ? [view, 'line-friends'] : [view]) },
   zx: { name: '占星2.0', views: astrologyViews.flatMap(view => view === 'visit-funnel' ? [view,'line-friend'] : [view]) },
 };
 views['line-friend'] = ['LINE 好友添加', '查看占星 2.0 访客从填写问卷、查看免费报告到点击 LINE 的过程。'];
@@ -130,6 +132,7 @@ const visitActions = {
   leave_page: '离开当前页面', request_failed: '客户端请求失败',
   open_line_contact: '操作 LINE 领取入口', line_qr_shown: '显示 LINE 二维码',
   button_click: '点击占星按钮',
+  browser_prerender: '浏览器确认预渲染',
   click_welcome_start: '点击欢迎页按钮', click_generate_report: '点击生成报告', click_line: '点击打开 LINE',
   copy_claim_code: '点击复制领取编号',
 };
@@ -292,6 +295,7 @@ const state = {
   visitRange: null,
   buttonRange: null,
   tarotFilters: {},
+  natalLineFilters: {},
   funnelMeasure: 'people',
   funnelMetrics: null,
   overview: null,
@@ -427,7 +431,7 @@ function navigate(route, { refresh = false } = {}) {
   if (firstReportsOnly) view = 'reports';
   if (!Object.hasOwn(views, view)) view = 'overview';
   if (view === 'line-friend' && project !== 'zx') view = 'overview';
-  if (project && !projects[project].views.includes(view)) view = 'overview';
+  if (!(project ? projects[project].views : mainViews).includes(view)) view = 'overview';
   if (state.session.role === 'report_support') view = 'line-contacts';
   if (project !== state.project) {
     state.funnelMetrics = null;
@@ -464,7 +468,7 @@ function navLink(view, project = '') {
 
 function nav() {
   const support = state.session.role === 'report_support';
-  const visible = support ? ['line-contacts'] : Object.keys(views).filter(view => view !== 'line-friend');
+  const visible = support ? ['line-contacts'] : mainViews;
   const navigation = $('#navigation');
   navigation.innerHTML = visible.map((view) => {
     if (view === tarotMenuViews[0]) return projectMenu('tarot', '塔罗访问统计', tarotMenuViews);
@@ -541,7 +545,7 @@ async function loadView({ refresh = false } = {}) {
   $('#visit-funnel-controls').hidden = !hasDateRange;
   $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
   $('.funnel-measures').hidden = !isVisitFunnel;
-  $('#days').hidden = view === 'line-friend' || hasDateRange || Boolean(tarotViews[view]);
+  $('#days').hidden = view === 'line-friend' || hasDateRange || view === 'line-friends' || Boolean(tarotViews[view]);
   let visitRange;
   if (hasDateRange) {
     const today = beijingDay().toISOString().slice(0, 10);
@@ -593,6 +597,7 @@ async function loadView({ refresh = false } = {}) {
       const params = new URLSearchParams({ days, page_size: 5 });
       data = await api('/records/reports?' + params);
     } else if (visitRange) data = await api(`/${view}?` + new URLSearchParams(visitRange));
+    else if (view === 'line-friends') data = await api('/line-friends?' + natalLineParams());
     else if (tarotViews[view]) data = await api('/tarot-journeys?' + tarotParams(tarotViews[view]));
     else if (view === 'line-friend') data = await api('/line-friends?' + zxLineParams());
     else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page}));
@@ -630,6 +635,7 @@ async function loadView({ refresh = false } = {}) {
     else if (view === 'report-buttons') renderReportButtons(data);
     else if (view === 'page-diagnostics') renderPageDiagnostics(data);
     else if (view === 'line-friend') renderZxLineFriends(data);
+    else if (view === 'line-friends') renderNatalLineFriends(data);
     else if (tarotViews[view]) renderTarotActivity(data, tarotViews[view]);
     else if (view === 'tarot-activity') renderTarotActivityTotals(data);
     else if (view === 'sources') renderSources(data.items);
@@ -1135,13 +1141,96 @@ function tarotParams(mode) {
   return new URLSearchParams({mode, page: state.page, ...(state.tarotFilters[mode] ?? {})});
 }
 
+function journeySelect(name, title, options, selected) {
+  return '<label>' + title + '<select name="' + name + '">' +
+    (Array.isArray(options) ? options : Object.entries(options)).map(([value, label]) => '<option value="' + esc(value) + '"' +
+      (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select></label>';
+}
+
+function natalLineParams() {
+  const {period = '7', start_date, end_date, ...filters} = state.natalLineFilters;
+  const today = beijingDay().getTime();
+  const day = (offset) => new Date(today - offset * 86400000).toISOString().slice(0, 10);
+  const first = {today: 0, yesterday: 1, '7': 6, '30': 29}[period];
+  const range = period === 'custom' ? {start_date, end_date}
+    : {start_date: day(first), end_date: day(period === 'yesterday' ? 1 : 0)};
+  return new URLSearchParams({...filters, ...range, page: state.page});
+}
+
+function renderNatalLineFriends(data) {
+  const filters = state.natalLineFilters;
+  const range = natalLineParams();
+  const today = beijingDay().toISOString().slice(0, 10);
+  const platforms = {facebook: 'Facebook', instagram: 'Instagram'};
+  const stepLabels = {form: '进入资料填写页', generate: '点击生成报告', preview: '看到报告预览', line: '点击添加好友'};
+  const m = data.summary;
+  const rate = (row) => tarotPercent(tarotRate(row.line_people, row.visitors));
+  const cards = [
+    ['投放访问人数', number(m.visitors)], ['投放访问人次', number(m.visits)],
+    ['报告生成成功人数', number(m.ready_people)], ['看到报告人数', number(m.preview_people)],
+    ['点击添加好友人数', number(m.line_people)], ['点击添加好友次数', number(m.line_clicks)],
+    ['添加好友按钮点击率', rate(m)], ['平均报告等待', tarotDuration(m.wait_ms)],
+  ];
+  const numeric = (values) => values.map(value => '<td class="tarot-number">' + esc(value) + '</td>').join('');
+  const counts = (times, people) => number(times) + ' / ' + number(people);
+  const sourceRows = data.sources.map(row => '<tr><th scope="row">' + esc(platforms[row.source]) + '</th>' +
+    numeric([counts(row.form_views, row.form_people), counts(row.generate_clicks, row.generate_people),
+      number(row.ready_people), counts(row.preview_views, row.preview_people), counts(row.line_clicks, row.line_people),
+      rate(row), tarotDuration(row.wait_ms), tarotDuration(row.p50_ms), tarotDuration(row.p95_ms), tarotDuration(row.reading_ms)]) + '</tr>');
+  const flowRows = data.funnel.map(step => '<tr><th scope="row">' + esc(stepLabels[step.step]) + '</th>' +
+    numeric([number(step.reached), step.lost == null ? '—' : number(step.lost), tarotPercent(step.rate),
+      tarotPercent(step.overall_rate)]) + '</tr>');
+  const visitRows = data.items.map(row => '<tr><td class="tarot-time">' + fullDate(row.visited_at) +
+    '</td><td>' + esc(platforms[row.source]) + '</td><td>' + esc(deviceLabel(row.device)) + '</td><td>' +
+    tarotStatus(row.report_state) + '</td>' + numeric([tarotDuration(row.wait_ms), tarotDuration(row.visible_ms), number(row.line_clicks)]) +
+    '<td>' + (row.line_at ? fullDate(row.line_at) : '—') + '</td><td>' + visitLink(row.visit_id) + '</td></tr>');
+  state.page = data.page;
+
+  $('#content').innerHTML =
+    '<form id="natal-line-filters" class="panel tarot-filters" aria-label="LINE 好友添加筛选">' +
+    journeySelect('period', '日期', [['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']], filters.period || '7') +
+    '<div id="tarot-custom-range" ' + (filters.period === 'custom' ? '' : 'hidden') +
+    '><label>开始日期<input type="date" name="start_date" required max="' + today + '" value="' + esc(range.get('start_date')) +
+    '"></label><label>结束日期<input type="date" name="end_date" required max="' + today + '" value="' + esc(range.get('end_date')) + '"></label></div>' +
+    journeySelect('device', '设备', {all: '全部设备', mobile: '手机', desktop: '电脑', unknown: '未知设备'}, filters.device || 'all') +
+    journeySelect('source', '投放来源', {all: '全部投放', ...platforms}, filters.source || 'all') +
+    journeySelect('conversion', '转化状态', {all: '全部', clicked: '已点击', not_clicked: '未点击'}, filters.conversion || 'all') +
+    journeySelect('sort', '排序', {recent: '最新访问', oldest: '最早访问', wait: '报告等待', stay: '页面停留'}, filters.sort || 'recent') +
+    '<button class="primary" type="submit">应用筛选</button></form>' +
+    '<section class="panel tarot-panel"><div class="panel-header"><div><h3>核心数据</h3>' +
+    '<p class="muted">按访问日期归属（北京时间）。LINE 转化统计网站按钮点击。</p></div></div><dl class="tarot-stat-grid">' +
+    cards.map(([label, value]) => '<div class="tarot-stat"><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') +
+    '</dl></section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><div><h3>行为转化漏斗</h3>' +
+    '<p class="muted">按同一次访问的先后顺序匹配，按浏览器去重。30 分钟无新记录且未到下一步才计入流失。</p></div></div>' +
+    (data.total ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'], flowRows, true) : empty('当前筛选没有访问数据')) + '</section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>投放来源对比</h3></div>' +
+    (sourceRows.length ? table(['平台','资料页次数 / 人数','生成点击次数 / 人数','生成成功人数','预览次数 / 人数','LINE 次数 / 人数',
+      'LINE 点击率','平均等待','P50 等待','P95 等待','平均报告阅读'], sourceRows, true) : empty('当前筛选没有投放数据')) + '</section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>访问明细</h3></div>' +
+    (visitRows.length ? table(['访问时间','投放来源','访问设备','报告状态','报告等待','页面停留','LINE 点击次数','最后点击 LINE','操作'], visitRows, true)
+      : empty('当前筛选没有访问记录')) +
+    '<div class="pagination"><button class="button" id="natal-line-previous" type="button" ' + (data.page <= 1 ? 'disabled' : '') +
+    '>上一页</button><span>第 ' + number(data.page) + ' / ' + number(data.last_page) + ' 页 · 共 ' + number(data.total) +
+    ' 条</span><button class="button" id="natal-line-next" type="button" ' + (data.page >= data.last_page ? 'disabled' : '') +
+    '>下一页</button></div></section>';
+
+  const form = $('#natal-line-filters');
+  form.elements.period.onchange = () => { $('#tarot-custom-range').hidden = form.elements.period.value !== 'custom'; };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    state.natalLineFilters = Object.fromEntries(new FormData(form));
+    state.page = 1;
+    void loadView();
+  };
+  $('#natal-line-previous').onclick = () => { state.page--; void loadView(); };
+  $('#natal-line-next').onclick = () => { state.page++; void loadView(); };
+}
+
 function renderTarotActivity(data, mode) {
   const h5 = mode === 'h5_payment';
   const filters = state.tarotFilters[mode] ?? {};
-  const control = (name, text, options, selected) =>
-    '<label>' + text + '<select name="' + name + '">' +
-    (Array.isArray(options) ? options : Object.entries(options)).map(([key,value]) => '<option value="' + key + '"' + (key === selected ? ' selected' : '') + '>' + value + '</option>').join('') +
-    '</select></label>';
+  const control = journeySelect;
   const conversion = h5 ? {all:'全部',none:'未下单',prepared:'预建单（未点击）',pending:'待支付',paid:'支付成功',failed:'支付失败',cancelled:'已取消'}
     : {all:'全部',clicked:'已点击',not_clicked:'未点击'};
   const selectedSource = filters.source || 'all';
@@ -1336,6 +1425,32 @@ async function openTarotJourney(visit, measurement, mode) {
     if (state.detailRequest === request) $('#detail-content').innerHTML = '<div class="error-banner">' + esc(error.message) + '</div>';
   }
 }
+const visibilityMarkers = {
+  prerendered: { label: '确认预渲染', tone: 'success', detail: '浏览器明确报告曾在后台预渲染这个页面。' },
+  initial_hidden: { label: '首屏隐藏 · 原因未知', tone: '', detail: '首次页面打开时已隐藏，缺少该页面的预渲染确认信号。' },
+  quick_exit: { label: '首屏快速离开', tone: 'warning', detail: '首次页面打开后 2 秒内，浏览器报告该页面已离开。' },
+  backgrounded: { label: '转入后台', tone: 'info', detail: '页面从可见转为隐藏，之后恢复可见，或在 2 秒内没有离开记录。切换应用和锁屏都可能产生此状态。' },
+};
+const visibilityBadge = ({label, tone, detail}) =>
+  `<span class="badge ${tone}" title="${esc(detail)}">${esc(label)}</span>`;
+const visitStateLabel = (value) => state.project === 'zx' && value === 'hidden' ? '上报时页面隐藏' : visitStates[value];
+
+function visitVisibility(visit, details = false) {
+  if (state.project !== 'zx' || !visit.visibility_markers?.length) return '';
+  const markers = Object.entries(visibilityMarkers).filter(([key]) => visit.visibility_markers.includes(key));
+  if (!details) return markers.map(([, marker]) => visibilityBadge(marker)).join(' ');
+  return `<section class="detail-section"><h3>访问标识</h3>${markers.map(([, marker]) =>
+    `<p>${visibilityBadge(marker)} ${esc(marker.detail)}</p>`).join('')}</section>`;
+}
+function visibilitySummary(metrics) {
+  if (state.project !== 'zx' || !metrics.visibility_markers) return '';
+  return `<section class="panel table-panel" aria-label="投放访问标识">
+    <div class="panel-header"><h3>投放访问标识</h3></div>
+    ${table(['标识', '访问人次', '判断依据'], Object.entries(visibilityMarkers).map(([key, marker]) =>
+      `<tr><th scope="row">${visibilityBadge(marker)}</th><td>${number(metrics.visibility_markers[key])}</td><td>${esc(marker.detail)}</td></tr>`), true)}
+    <p class="data-note">含尚未上报首屏可见的投放访问，每次访问可有多个标识。<a href="${viewHref('visits')}">查看访问明细 ↗</a></p>
+  </section>`;
+}
 const zxLineChannels = {facebook:'Facebook 广告', instagram:'Instagram 广告', other_ad:'其他投放', unattributed:'未归因'};
 const zxLinePaths = {complete:'出生资料完整', partial:'已跳过时刻或地点', unsubmitted:'未关联提交'};
 const zxLineSteps = {entry:'首屏或资料页可见', start:'开始占星问卷', submit:'完成问卷并提交', ready:'免费报告生成成功',
@@ -1448,7 +1563,7 @@ function renderVisitFunnel(metrics) {
         return `<tr><th scope="row">${label}</th><td>${number(people)}</td><td>${number(visits)}</td><td>${number(events)}</td></tr>`;
       }), true)}
     </section>
-    <p class="data-note">按实际打开资料填写页统计。缺少设备信息的访问计入「未识别」。</p>`;
+    <p class="data-note">按实际打开资料填写页统计。缺少设备信息的访问计入「未识别」。</p>${visibilitySummary(metrics)}`;
 }
 function renderReportButtons(data) {
   $('#content').innerHTML = `
@@ -1476,7 +1591,7 @@ function renderAdFunnel(metrics) {
       steps.map(([name, people, detail]) =>
         `<tr><td><strong>${name}</strong></td><td>${number(people)} 人</td><td>${detail}</td></tr>`),
       true,
-    )}</section>`;
+    )}</section>${visibilitySummary(metrics)}`;
 }
 function renderOverview(reports) {
   const { metrics: m, channels, trend } = state.overview;
@@ -1605,7 +1720,8 @@ function renderRecords(data) {
         <td class="visit-last-record">
           <strong>${esc(visitPages[row.last_page] || '未采集')}</strong>
           ${visitActions[row.last_action] ? `<small>操作 ${esc(visitActions[row.last_action])}</small>` : ''}
-          ${visitStates[row.last_state] ? `<small>${esc(visitStates[row.last_state])}</small>` : ''}
+          ${visitStateLabel(row.last_state) ? `<small>${esc(visitStateLabel(row.last_state))}</small>` : ''}
+          ${visitVisibility(row)}
           ${row.last_activity_at ? `<small>接收于 ${fullDate(row.last_activity_at)}</small>` : ''}
         </td>
         <td>${row.reports ? `${number(row.reports)} 份` : '未关联'}${reports}</td>
@@ -1767,10 +1883,11 @@ async function openVisit(id, page = 1) {
         <section class="detail-section"><h3>最后记录</h3>${hasLastRecord ? `<div class="detail-fields">
           ${field('最后页面', visitPages[v.last_page] || '未采集', '')}
           ${field('最后操作', visitActions[v.last_action] || '未采集', '')}
-          ${field('当时页面状态', visitStates[v.last_state] || '未采集', '')}
+          ${field('当时页面状态', visitStateLabel(v.last_state) || '未采集', '')}
           ${field('服务器接收时间', v.last_activity_at ? fullDate(v.last_activity_at) : '未采集', '')}
         </div>` : '<p class="visit-detail-note muted">这条访问没有采到最后的页面和操作。</p>'}</section>
       </div>
+      ${visitVisibility(v, true)}
       ${v.dropped_events ? `<p class="error-banner">该访问有 ${number(v.dropped_events)} 条事件因浏览器待发队列溢出而未保留，轨迹不完整。</p>` : ''}
       <section class="detail-section visit-data-section">
         <header class="visit-section-heading"><h3>页面停留时间</h3><p>只累计页面在前台可见的时间。同一页面多次进入会合计。</p></header>
@@ -1784,7 +1901,7 @@ async function openVisit(id, page = 1) {
       </section>
       <section class="detail-section visit-data-section">
         <header class="visit-section-heading"><h3>操作轨迹 · ${number(data.total)} 条记录</h3><p>操作时间来自浏览器，接收时间是服务器收到上报的时间。</p></header>
-        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}<small>${esc(visitActions[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small>${row.button_id ? `<code>${esc(row.button_id)}</code>` : ''}</td><td>${esc(visitStates[row.state] || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
+        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}<small>${esc(visitActions[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small>${row.button_id ? `<code>${esc(row.button_id)}</code>` : ''}</td><td>${esc(visitStateLabel(row.state) || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
         ${pages > 1 || page > 1 ? `<div class="pagination visit-detail-pagination"><button class="button" data-visit="${esc(id)}" data-visit-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button><span>${page} / ${pages}</span><button class="button" data-visit="${esc(id)}" data-visit-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button></div>` : ''}
       </section>
       <section class="detail-section"><h3>关联失败 · 最近 ${data.failures.length} 条</h3>${data.failures.length ? table(['出错环节', '原因', '记录时间'], data.failures.map(row => `<tr><td>${esc(issueLocation(row))}<small>${row.category === 'runtime' ? '前端程序错误' : row.http_status === 0 ? '客户端异常' : 'HTTP ' + row.http_status}</small></td><td>${esc(errorReason(row))}<small class="mono">${esc(row.code)}</small></td><td>${fullDate(row.created)}</td></tr>`), true) : '<p class="visit-detail-note muted">暂无已记录的关联失败，不代表从未发生错误。</p>'}</section>`;

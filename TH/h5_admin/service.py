@@ -27,6 +27,7 @@ from backend.app.storage import Storage
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGES
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 from backend.app.tarot_readings import TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED
+from h5_admin.natal_line_stats import NatalLineFilters, query_natal_line
 from h5_admin.tarot_stats import TarotJourneyFilters, journey_excel, query_journeys
 
 COOKIE = "fate_admin"
@@ -426,7 +427,7 @@ class H5Admin:
             "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
         }
 
-    def visit_funnel(self, days, *, ad_summary=False, visit_range=None):
+    def visit_funnel(self, days, *, ad_summary=False, visit_range=None, paid_only=False):
         start, end = visit_range if visit_range else (self.cutoff(days), None)
         if not ad_summary:
             start = max(start, VISIT_FUNNEL_START.timestamp())
@@ -459,6 +460,8 @@ class H5Admin:
                 FROM active_visits v JOIN landing_visit_activity a ON a.visit_id=v.id
                 WHERE v.visited_at>=%s AND (%s::double precision IS NULL OR v.visited_at<%s)
                   AND v.source<>'' AND v.campaign<>''
+                  AND (NOT %s OR (lower(v.source) IN ('fb','ig','facebook','instagram')
+                                  AND v.campaign ~ '^[1-9][0-9]*$'))
                   AND a.kind IN ('action','state')
                   AND (a.action IN ('view','click_welcome_start','click_generate_report','report_ready','click_line')
                        OR (a.page IN ('birth_form','generating_preview') AND a.kind='state'
@@ -502,7 +505,7 @@ class H5Admin:
                 (SELECT COALESCE(jsonb_object_agg(device, to_jsonb(device_counts) - 'device'), '{}'::jsonb)
                  FROM device_counts) AS devices
             FROM funnel_visits
-        """, (start, end, end, ad_summary))[0]
+        """, (start, end, end, paid_only, ad_summary))[0]
         if ad_summary:
             del metrics["birth_form_views"], metrics["generate_clicks"], metrics["line_clicks"]
             del metrics["birth_form_visits"], metrics["generate_click_visits"], metrics["line_click_visits"]
@@ -1169,11 +1172,21 @@ def admin_data_router(service, auth, *, natal_host=None):
     @router.get("/visit-funnel")
     def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
                      end_date: date | None = None, current=Depends(only_admin)):
-        return service.visit_funnel(days, visit_range=calendar_range(start_date, end_date))
+        return service.visit_funnel(days, visit_range=calendar_range(start_date, end_date), paid_only=is_natal)
 
     def report_buttons(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
                        end_date: date | None = None, current=Depends(only_admin)):
         return service.report_buttons(days, click_range=calendar_range(start_date, end_date))
+
+    def natal_line_friends(filters: Annotated[NatalLineFilters, Query()], current=Depends(only_admin)):
+        start, end = filters.start_date, filters.end_date
+        if start is None and end is None:
+            end = datetime.now(BEIJING).date()
+            start = end - timedelta(days=6)
+        date_range = calendar_range(start, end)
+        if (end - start).days > 365:
+            raise HTTPException(422, "admin_visit_range_invalid")
+        return query_natal_line(service.store, filters, date_range)
 
     @router.get("/page-diagnostics")
     def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
@@ -1198,7 +1211,7 @@ def admin_data_router(service, auth, *, natal_host=None):
 
     @router.get("/ad-funnel")
     def ad_funnel(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
-        return service.visit_funnel(days, ad_summary=True)
+        return service.visit_funnel(days, ad_summary=True, paid_only=is_natal)
 
     @router.get("/sources")
     def sources(current=Depends(only_admin)):
@@ -1271,7 +1284,9 @@ def admin_data_router(service, auth, *, natal_host=None):
     def update_tarot_receipt(body: TarotReceiptAction, current=Depends(auth.write_session)):
         return service.update_tarot_receipt(body, current["username"])
 
-    if not is_natal:
+    if is_natal:
+        router.add_api_route("/line-friends", natal_line_friends, methods=["GET"])
+    else:
         router.add_api_route("/report-buttons", report_buttons, methods=["GET"])
         router.add_api_route("/tarot-activity", tarot_activity, methods=["GET"])
         router.add_api_route("/tarot-journeys", tarot_journeys, methods=["GET"])
