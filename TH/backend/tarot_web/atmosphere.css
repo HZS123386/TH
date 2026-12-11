@@ -1,4 +1,3 @@
-/* V20 · Quiet movement, with the portrait itself acting as the pause control. */
 body[data-view="home"] button.studio-portrait {
   appearance: none;
   display: block;
@@ -14,11 +13,16 @@ body[data-view="home"] button.studio-portrait {
 body[data-view="home"] .studio-portrait img {
   position: relative;
   z-index: 1;
+}
+body[data-view="home"] button.studio-portrait img {
   transform-origin: 50% 80%;
   animation: oracle-float 6.5s ease-in-out infinite;
 }
 body[data-view="home"] .studio-portrait::before {
   pointer-events: none;
+  opacity: .8;
+}
+body[data-view="home"] button.studio-portrait::before {
   animation: oracle-aura 7.5s ease-in-out infinite;
 }
 body[data-view="home"] .studio-portrait::after {
@@ -27,11 +31,14 @@ body[data-view="home"] .studio-portrait::after {
   inset: 8% 0 10%;
   z-index: 2;
   pointer-events: none;
+  opacity: .55;
   background:
     radial-gradient(circle at 8% 42%, #f1d9b6 0 1px, transparent 2px),
     radial-gradient(circle at 90% 20%, #e6c9ff 0 1px, transparent 2px),
     radial-gradient(circle at 93% 75%, #d0abf1 0 .8px, transparent 1.8px),
     radial-gradient(circle at 20% 8%, #e2c4f5 0 .8px, transparent 1.8px);
+}
+body[data-view="home"] button.studio-portrait::after {
   animation: oracle-stars 5.5s ease-in-out infinite;
 }
 body[data-view="home"] .portrait-motion-icon {
@@ -80,7 +87,7 @@ body[data-view="home"] .studio-portrait[aria-pressed="false"]::after {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body[data-view="home"] .studio-portrait img,
-  body[data-view="home"] .studio-portrait::before,
-  body[data-view="home"] .studio-portrait::after { animation: none; }
+  body[data-view="home"] button.studio-portrait img,
+  body[data-view="home"] button.studio-portrait::before,
+  body[data-view="home"] button.studio-portrait::after { animation: none; }
 }

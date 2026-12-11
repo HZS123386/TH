@@ -813,13 +813,15 @@ class LifeCardPayments:
         return order
 
     def _reserve_sunlands_wallet(self, reference, method, closed_bank_orders, *, meta_purchase=None,
-                                 archive_wallet=False, order_number=None):
+                                 archive_wallet=False, order_number=None, reading_language=None):
         # Commit the attempt before contacting the wallet so a timeout or restart cannot launch it again.
         wallet = {"method": method}
         if closed_bank_orders:
             wallet["previousBankOrders"] = closed_bank_orders
         if meta_purchase is not None:
             wallet["metaPurchase"] = meta_purchase
+        if reading_language is not None:
+            wallet["readingLanguage"] = reading_language
         with self.store.connect() as db:
             return db.execute("""
                 UPDATE life_card_payments SET sunlands_order=(jsonb_set(
@@ -939,7 +941,8 @@ class LifeCardPayments:
 
     async def start_sunlands_payment(self, report_id, method, language, *, origin=None, tarot_receipt_hash=None,
                                      device_type=None, gateway=None, checkout=None, order_row=None, meta_purchase=None,
-                                     resume_only=False, profile=None, request_started=None, expected_amount=None):
+                                     resume_only=False, profile=None, request_started=None, expected_amount=None,
+                                     reading_language=None):
         if not self.order_only:
             raise HTTPException(409, "life_payment_unavailable")
         if method not in SUNLANDS_METHODS:
@@ -1086,7 +1089,8 @@ class LifeCardPayments:
             reserving = time.monotonic()
             reserved = await payment_db_call(self._reserve_sunlands_wallet, order["reference"], method, closed_bank_orders,
                                              meta_purchase=meta_purchase, archive_wallet=switching_tarot,
-                                             order_number=order["order_number"] if report_id is not None else None)
+                                             order_number=order["order_number"] if report_id is not None else None,
+                                             reading_language=wallet.get("readingLanguage") if wallet else reading_language)
             if profile is not None:
                 profile["marker_ms"] = elapsed_ms(reserving)
             if not reserved:

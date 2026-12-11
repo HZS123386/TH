@@ -24,10 +24,14 @@
   const retryPrefix = 'fate-tarot-pending:';
   const retryLifetime = 24 * 60 * 60 * 1000;
   const retryLimit = 240;
+  const lineLite = ['fatespread.top', 'www.fatespread.top'].includes(location.hostname) ||
+    /^\/tarot-free(?:\/|$)/.test(location.pathname);
+  const lineJourneyEvents = new Set(['draw_complete', 'report_requested', 'preview_received',
+    'report_client_error', 'button:line_open']);
   const conversionClicks = new Set(['button:payment_open', 'button:payment_submit', 'button:line_open', 'button:line_register']);
   const protectedEvents = new Set(['visit', 'measurement_start', 'question_submitted', 'question_skipped',
     'draw_start', 'draw_complete', 'report_requested', 'report_client_error', 'button:report_preview_retry',
-    'preview_visible', 'full_visible', 'wallet_link_ready', 'wallet_navigation', 'wallet_returned', ...conversionClicks]);
+    'preview_visible', 'full_visible', 'preview_received', 'wallet_link_ready', 'wallet_navigation', 'wallet_returned', ...conversionClicks]);
   let session;
   let measurementId, reportId;
   let viewedReport, depthSeen = 0;
@@ -214,6 +218,19 @@
     } catch {}
   }
 
+  let restoreScheduled = false;
+  function scheduleRestore() {
+    if (restoreScheduled) return;
+    restoreScheduled = true;
+    const restore = () => {
+      restoreScheduled = false;
+      restorePending();
+      schedule();
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(restore, {timeout: 1000});
+    else setTimeout(restore, 0);
+  }
+
   let pendingWrites = 0;
   function queue(entry) {
     const context = eventContext.get(entry) || {timestamp_ms: Date.now(), measurement_id: measurementId,
@@ -223,7 +240,7 @@
     if (protectedEvents.has(entry.event) || entry.active === false) {
       try {
         localStorage.setItem(retryPrefix + entry.id, JSON.stringify(item));
-        if (++pendingWrites % 40 === 0) setTimeout(restorePending, 0);
+        if (++pendingWrites % 40 === 0) scheduleRestore();
       } catch {}
     }
     if (pending.size >= 400 && !pending.has(entry.id)) {
@@ -250,7 +267,7 @@
     if (!scoped.length) return;
     const visit = scoped.find(item => item.entry.event === 'visit');
     // Prefer conversion clicks when leaving and retain the original session during replay.
-    let batches = [visit ? [visit] : scoped.slice(0, 40)];
+    let batches = [visit && !lineLite ? [visit] : scoped.slice(0, 40)];
     if (leaving) {
       scoped.sort((a, b) => Number(b === visit) - Number(a === visit) || priority(a.entry.event) - priority(b.entry.event));
       batches = Array.from({length: Math.ceil(scoped.length / 40)}, (_, i) => scoped.slice(i * 40, i * 40 + 40));
@@ -327,6 +344,7 @@
   }
 
   function syncView() {
+    if (lineLite) return;
     const next = overlay || page;
     const visible = !suspended && document.visibilityState === 'visible';
     if (next !== current || !visible) checkpoint(true);
@@ -357,11 +375,11 @@
     for (let next = depthSeen + 25; next <= depth; next += 25) queue({id: id(), event: 'report_depth', depth: next});
     depthSeen = Math.max(depthSeen, depth);
   }
-  window.addEventListener('scroll', measureReadingDepth, {passive: true});
+  if (!lineLite) window.addEventListener('scroll', measureReadingDepth, {passive: true});
 
   // Observe real activation before React or the fallback handler replaces the UI.
   // Only fixed IDs are sent; labels, form values, report keys and URLs stay out.
-  document.addEventListener('click', event => {
+  if (!lineLite) document.addEventListener('click', event => {
     if (!event.isTrusted || suspended || document.visibilityState !== 'visible') return;
     const button = event.target instanceof Element ? event.target.closest('[data-tarot-button]') : null;
     if (!button || button.matches(':disabled') || button.closest('[inert], [aria-disabled="true"]')) return;
@@ -397,8 +415,7 @@
     retryReveal();
   });
 
-  restorePending();
-  schedule();
+  scheduleRestore();
 
   window.TarotAnalytics = {
     recordVisit,
@@ -420,14 +437,16 @@
       return measurementId;
     },
     journey(event, values = {}, report) {
-      const entry = {id: id(), event, ...values};
-      if (report?.analyticsId) eventContext.set(entry, {timestamp_ms: Date.now(),
+      if (lineLite && !lineJourneyEvents.has(event)) return;
+      const entry = {id: id(), event, ...(lineLite ? {} : values)};
+      if (report?.analyticsId || (lineLite && report)) eventContext.set(entry, {timestamp_ms: Date.now(),
         measurement_id: report.analyticsId, report_id: report.id, page: 'report'});
       queue(entry);
     },
     question(text, topic) {
       const question = String(text || '').trim().slice(0, 180);
       if (!question) { queue({id: id(), event: 'question_skipped'}); return; }
+      if (lineLite) { queue({id: id(), event: 'question_submitted'}); return; }
       const category = /事业|工作|职业|升职|งาน|อาชีพ/i.test(question) || topic === 'work' ? 'career'
         : /财运|收入|เงิน|โชคลาภ/i.test(question) ? 'wealth'
         : /感情|爱情|伴侣|恋爱|喜欢|复合|ความรัก|แฟน/i.test(question) || ['connection','single'].includes(topic) ? 'love' : 'other';
@@ -449,13 +468,17 @@
       syncView();
     },
     action(event) {
-      if (!suspended && document.visibilityState === 'visible') queue({ id: id(), event });
+      if (suspended || document.visibilityState !== 'visible') return;
+      if (lineLite && event !== 'line_open_clicked') return;
+      queue({id: id(), event: lineLite ? 'button:line_open' : event});
     },
     reportVisible(event, reportId, durationMs) {
       if (!suspended && document.visibilityState === 'visible' && /^MIRA-[A-Z0-9-]{1,43}$/.test(reportId)) {
         queue({ id: id(), event, report_id: reportId, duration_ms: Math.min(600000, Math.round(durationMs)) });
-        viewedReport = reportId;
-        measureReadingDepth();
+        if (!lineLite) {
+          viewedReport = reportId;
+          measureReadingDepth();
+        }
       }
     },
   };

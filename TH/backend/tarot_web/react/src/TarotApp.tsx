@@ -1,5 +1,6 @@
 import {type CSSProperties, type ReactNode, type RefObject, FormEvent, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
+import miraPortraitUrl from '../../assets/mira-home-cutout.webp';
 
 type Language = 'zh' | 'th';
 type Localized = {zh:string; th:string};
@@ -13,9 +14,9 @@ type QuestionContext = {topic?:string|null; scope:{
 }};
 type PositionPlan = {sequence:number; name:Localized; question:Localized};
 type QuestionPlan = {core_question:string|null; intent:Intent|null; question_context?:QuestionContext;
-  analysis:Localized; positions:PositionPlan[]; source?:'fallback'|'model_context'};
+  analysis:Localized; positions:PositionPlan[]; source?:'fallback'|'model_context'|'library'; library?:{scene:string}};
 type DrawReference = {request_key:string; revision:number; report_id:string};
-type DrawPlanning = {reference:DrawReference; language:Language};
+type DrawPlanning = {reference:DrawReference; language:Language; presetId?:string};
 type TarotStreamEvent = {type:string; spread_id?:string};
 type EntryMode = 'question-first'|'cards-first';
 type Clarification = {prompt:Localized;options:{label:Localized;question:Localized}[]};
@@ -41,7 +42,8 @@ type Reading = {spreadName:string; overallIntro:string; synthesis:string[]; card
 type Overview = {language:Language; summary:string; previews:string[]};
 type StreamedCard = {text:string; partial:boolean};
 type PaidReading = {headline:string; summary:string; next_step:string; synthesis?:string[]; language?:Language;
-  cards:{id:number; reversed:boolean; keyword:string; meaning?:string; interpretation:string}[]};
+  cards:{id:number; reversed:boolean; keyword:string; meaning?:string; interpretation:string}[];
+  translation?:PaidReading};
 type PaymentMethod = 'FM_ANTOM_TRUEMONEY' | 'FM_ANTOM_LINEPAY';
 type PaymentOptions = {enabled:boolean; amount:number; methods?:PaymentMethod[]; reason?:string; prepare_enabled?:boolean;
   test_mode?:boolean; local_live_mode?:boolean};
@@ -260,12 +262,25 @@ function startPixel() {
 }
 
 function loadDomain() {
-  if (window.TarotCore && window.TarotReading && window.TAROT_CONTENT) return Promise.resolve();
+  const ready = () => Boolean(window.TarotCore && window.TarotReading && window.TAROT_CONTENT);
+  if (ready()) return Promise.resolve();
   return new Promise<void>((resolve,reject) => {
     const script = document.createElement('script');
+    const finish = (loaded:boolean) => {
+      window.clearTimeout(timeout);
+      script.onload = script.onerror = null;
+      if (loaded) {
+        resolve();
+      } else {
+        script.remove();
+        reject(new Error('domain'));
+      }
+    };
+    const timeout = window.setTimeout(() => finish(false),15000);
     script.src = `${import.meta.env.BASE_URL}tarot-domain.js`;
     script.async = true;
-    script.onload = () => resolve(); script.onerror = () => reject(Error('domain'));
+    script.onload = () => finish(ready());
+    script.onerror = () => finish(false);
     document.head.append(script);
   });
 }
@@ -310,12 +325,28 @@ function FlowNav({language,step,first,backTo}:{language:Language;step:number;fir
   </div>;
 }
 
+function cardImage(card:CardPick) {
+  return window.TAROT_CARD_IMAGES[card.id]||`assets/cards/${card.id}.webp`;
+}
+
+const pendingCardImages=new Map<string,HTMLImageElement>();
+function preloadCardImage(card:CardPick) {
+  if((navigator as Navigator & {connection?:{saveData?:boolean}}).connection?.saveData)return;
+  const source=cardImage(card);
+  if(pendingCardImages.has(source))return;
+  const image=new Image();
+  image.fetchPriority='low';
+  image.onerror=()=>pendingCardImages.delete(source);
+  pendingCardImages.set(source,image);
+  image.src=source;
+}
+
 function CardFace({card,language,eager=false}:{card:CardPick;language:Language;eager?:boolean}) {
   const name=localText(window.TAROT_CONTENT.cards.find(item=>item.id===card.id)!.name,language);
   const orientation=language==='th'?(card.reversed?'กลับหัว':'ตั้งตรง'):(card.reversed?'逆位':'正位');
   return <div className="card-face classic-card-face">
     <img className={`classic-card-image${card.reversed?' is-reversed':''}`}
-      src={window.TAROT_CARD_IMAGES[card.id]||`assets/cards/${card.id}.webp`} alt={`${name} · ${orientation}`}
+      src={cardImage(card)} alt={`${name} · ${orientation}`}
       width="500" height="850" loading={eager?'eager':'lazy'} decoding="async"/>
     <div className="card-title"><strong>{name}</strong></div>
   </div>;
@@ -387,7 +418,7 @@ function Header({language,consulting,setLanguage,onArchive}:{language:Language;c
   return <header className="site-header" id="site-header">
     {consulting?<div className="spread-session">
       <a data-tarot-button="nav_back" className="icon-button spread-session-back" href="#draw" aria-label={t('返回','กลับ')}><Icon name="back"/></a>
-      <span className="spread-session-portrait"><img src="assets/mira-home-cutout.webp" width="32" height="32" alt=""/></span>
+      <span className="spread-session-portrait"><img src={miraPortraitUrl} width="32" height="32" alt=""/></span>
       <span className="spread-session-name"><strong>{t('月光米拉','มิรา')}</strong><small>{t('塔罗咨询中','กำลังปรึกษาไพ่')}</small></span>
     </div>:<a data-tarot-button="nav_home" className="brand" href="#home" aria-label={t('FATE 首页','หน้าแรก FATE')}><span>✦ FATE</span><small>TAROT STUDIO</small></a>}
     <div className="header-actions">
@@ -405,31 +436,80 @@ function DrawPresence({language,visitTotal}:{language:Language;visitTotal:number
 }
 
 function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:Language;visitTotal:number;
-  initialQuestion:string;onStart:(question:string,topic:string)=>void;onPrivacy:()=>void}) {
+  initialQuestion:string;onStart:(question:string,topic:string,presetId?:string)=>void;onPrivacy:()=>void}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const prompts=window.TAROT_CONTENT.studioPrompts;
   const [question,setQuestion]=useState(initialQuestion);
+  const [presetId,setPresetId]=useState<string>();
   const [batch,setBatch]=useState(0);
-  const [motionEnabled,setMotionEnabled]=useState(()=>!window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const input=useRef<HTMLTextAreaElement>(null);
+  const revealComposer=useRef<()=>void>();
   useEffect(()=>{
-    document.body.classList.toggle('motion-paused',!motionEnabled);
-    return()=>document.body.classList.remove('motion-paused');
-  },[motionEnabled]);
+    const field=input.current;
+    const composer=field?.parentElement;
+    const page=field?.closest<HTMLElement>('#root');
+    if(!field||!composer||!page)return;
+
+    const viewport=window.visualViewport;
+    let frame=0;
+    let followingPreset=false;
+    let revealRequested=false;
+    let scrollSpace=0;
+    const alignComposer=()=>{
+      frame=0;
+      const shouldReveal=revealRequested||(followingPreset&&document.activeElement===field);
+      revealRequested=false;
+      if(!shouldReveal&&!scrollSpace)return;
+
+      const layoutHeight=document.documentElement.clientHeight;
+      const visibleHeight=viewport?.height??layoutHeight;
+      const visibleTop=viewport?.offsetTop??0;
+      const visibleBottom=visibleTop+visibleHeight;
+      // Give the page room to scroll when the keyboard shrinks only the visible viewport.
+      const nextSpace=viewport?.scale===1?Math.max(0,Math.ceil(layoutHeight-visibleHeight)):0;
+      if(nextSpace!==scrollSpace){
+        scrollSpace=nextSpace;
+        page.style.paddingBlockEnd=scrollSpace?`${scrollSpace}px`:'';
+      }
+      if(!shouldReveal)return;
+
+      const {top,bottom}=composer.getBoundingClientRect();
+      const gap=8;
+      const delta=bottom>visibleBottom-gap?Math.ceil(bottom-visibleBottom+gap):Math.floor(Math.min(0,top-visibleTop-gap));
+      if(delta)window.scrollBy({top:delta,behavior:'instant'});
+    };
+    const scheduleAlignment=()=>{if(!frame)frame=requestAnimationFrame(alignComposer)};
+    revealComposer.current=()=>{
+      followingPreset=true;
+      revealRequested=true;
+      scheduleAlignment();
+    };
+    const stopFollowing=()=>{followingPreset=false};
+    field.addEventListener('blur',stopFollowing);
+    window.addEventListener('resize',scheduleAlignment);
+    viewport?.addEventListener('resize',scheduleAlignment);
+    viewport?.addEventListener('scroll',scheduleAlignment);
+    return()=>{
+      cancelAnimationFrame(frame);
+      field.removeEventListener('blur',stopFollowing);
+      window.removeEventListener('resize',scheduleAlignment);
+      viewport?.removeEventListener('resize',scheduleAlignment);
+      viewport?.removeEventListener('scroll',scheduleAlignment);
+      page.style.paddingBlockEnd='';
+      revealComposer.current=undefined;
+    };
+  },[]);
   const submit=(event:FormEvent)=>{
     event.preventDefault();
     const value=question.trim();
-    if(value)onStart(value,'general');
+    if(value)onStart(value,'general',presetId);
   };
   return <main id="app" tabIndex={-1} className="studio-shell">
     <div className="studio-welcome">
       <section className="studio-hero">
-        <button data-tarot-button="home_avatar_motion" type="button" className="studio-portrait" aria-pressed={motionEnabled}
-          aria-label={motionEnabled?t('暂停形象动态','หยุดภาพเคลื่อนไหวของมิรา'):t('开启形象动态','เปิดภาพเคลื่อนไหวของมิรา')}
-          onClick={()=>setMotionEnabled(value=>!value)}>
-          <img src="assets/mira-home-cutout.webp" alt={t('神秘塔罗引导者米拉','มิรา ผู้นำทางไพ่ทาโรต์')} fetchPriority="high"/>
-          <span className="portrait-motion-icon" aria-hidden="true">{motionEnabled?'Ⅱ':'▷'}</span>
-        </button>
+        <div className="studio-portrait">
+          <img src={miraPortraitUrl} alt={t('神秘塔罗引导者米拉','มิรา ผู้นำทางไพ่ทาโรต์')} fetchPriority="high"/>
+        </div>
         <div className="studio-intro"><h1>{t('HI～我是咨询师月光米拉','เรื่องรักในใจ')}<br/><em>{t('你的疑惑，在这里会有答案','ค่อย ๆ เล่าให้ฟัง')}</em></h1></div>
       </section>
       <div className="studio-utility"><DrawPresence language={language} visitTotal={visitTotal}/></div>
@@ -442,7 +522,10 @@ function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:
       <h2 className="sr-only" id="topics-title">{t('不知道怎么问？','ยังไม่รู้จะถามอะไร?')}</h2>
       <div className="suggestion-list" id="studio-suggestion-list" aria-live="polite">
         {prompts[batch].map((item,index)=><button data-tarot-button={`home_suggestion_${batch+1}_${index+1}`} type="button" key={item.zh} className="suggestion-row" onClick={()=>{
-          setQuestion(localText(item,language));input.current?.focus();
+          setPresetId(`home_suggestion_${batch+1}_${index+1}`);
+          setQuestion(localText(item,language));
+          input.current?.focus({preventScroll:true});
+          revealComposer.current?.();
         }}><span>{localText(item,language)}</span><Icon name="arrow"/></button>)}
       </div>
       <button data-tarot-button="home_suggestions_refresh" type="button" className="suggestion-swap" aria-controls="studio-suggestion-list" onClick={()=>setBatch(value=>(value+1)%prompts.length)}><Icon name="refresh"/>{t('换一换','เปลี่ยน')}</button>
@@ -457,11 +540,11 @@ function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:
           <label className="sr-only" htmlFor="question-text">{t('和米拉说说，你在意的事','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง')}</label>
           <div className="composer-box">
             <textarea ref={input} id="question-text" required maxLength={180} rows={2} value={question}
-              onChange={event=>setQuestion(event.target.value)} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
+              onChange={event=>{setPresetId(undefined);setQuestion(event.target.value)}} placeholder={t('跟月光米拉说说你在意的事...','เล่าเรื่องที่คุณใส่ใจให้มิราฟัง...')}/>
             <button data-tarot-button="home_question_submit" className="composer-submit" type="submit" hidden={!question.trim()} aria-label={t('提问抽牌','ถามแล้วเลือก')}><Icon name="send"/></button>
           </div>
           <div className="field-meta"><span id="character-count">{question.length}/180</span></div>
-          <p className="studio-ai-note">{t('以上内容均由AI生成，仅供参考和借鉴','เนื้อหาข้างต้นสร้างโดย AI ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p>
+          <p className="studio-ai-note">{t('塔罗解读仅供参考','คำอ่านไพ่ใช้เพื่อเป็นข้อมูลอ้างอิงเท่านั้น')}</p>
         </form>
       </section>
     </div>
@@ -617,7 +700,7 @@ function createDrawReport(draft:DrawDraft,cards:CardPick[]) {
 
 function Draw({language,draft,reflecting,planningError,planningRecovering,onRetry,onSelection,onReveal,onReflect}:{language:Language;draft:DrawDraft;reflecting:boolean;
   planningError:boolean;planningRecovering:boolean;onRetry:()=>void;
-  onSelection:(deck:CardPick[],selected:number[])=>void;onReveal:(deck:CardPick[],selected:number[])=>void;
+  onSelection:(deck:CardPick[],selected:number[])=>void;onReveal:(deck:CardPick[],selected:number[])=>Promise<void>;
   onReflect:(question:string,cards:CardPick[],original?:string)=>Promise<void>}) {
   const t=(zh:string,th:string)=>language==='th'?th:zh;
   const {question}=draft;
@@ -640,11 +723,12 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
   const revealedCards=draft.deck?draft.selected?.map(index=>draft.deck![index])||[]:[];
   const labels=spread.positions.map((position,index)=>localText(draft.plan?.positions[index]?.name||position,language));
   const remaining=selectionLimit-selected.length;
+  const picksLocked=draft.plan?.source==='library'||Boolean(draft.planning&&!draft.spreadLocked);
   const back=<span className="tarot-back" aria-hidden="true"><span className="back-corner">✧</span><span className="back-moon">☾</span><span className="back-star">✦</span><span className="back-line"/><small>FATE</small></span>;
   useEffect(()=>()=>shuffleMotion.current?.cancel(),[]);
 
   function shuffleCards() {
-    if(draft.revealRequested)return;
+    if(draft.revealRequested||(picksLocked&&selected.length))return;
     onSelection(window.TarotCore.shuffle(),[]);
     shuffleMotion.current?.cancel();
     if(motionEnabled&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
@@ -659,8 +743,10 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
 
   function selectCard(index:number) {
     if(draft.revealRequested)return;
+    if(picksLocked&&selected.includes(index))return;
     const next=selected.includes(index)?selected.filter(value=>value!==index)
       :selected.length<selectionLimit?[...selected,index]:selected;
+    if(next.length>selected.length)preloadCardImage(deck[index]);
     onSelection(deck,next);
   }
   async function finishReflection(prompt:string,original=prompt) {
@@ -672,8 +758,14 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
     catch{setFailed(true)}
     finally{pending.current=false;setBusy(false)}
   }
-  const reveal=()=>{
-    if (spreadReady&&!draft.revealRequested&&remaining===0)onReveal(deck,selected);
+  const reveal=async()=>{
+    if(!spreadReady||draft.revealRequested||remaining!==0||pending.current)return;
+    pending.current=true;
+    setBusy(true);
+    setFailed(false);
+    try{await onReveal(deck,selected)}
+    catch{setFailed(true)}
+    finally{pending.current=false;setBusy(false)}
   };
   if(reflecting)return <main id="app" tabIndex={-1}>
     <div className="flow-shell reflection-shell">
@@ -740,9 +832,9 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
           aria-label={t('牌位','ตำแหน่งไพ่')} aria-live="polite">
           {labels.map((label,index)=><div className="draw-slot" key={index}>
             <div className={`card-slot${selectedCards[index]?' filled':''}`} title={label}>
-              {selectedCards[index]?<button data-tarot-button={`draw_remove_${index+1}`} type="button" className="slot-remove"
+              {selectedCards[index]?(picksLocked?<span className="slot-remove">{back}</span>:<button data-tarot-button={`draw_remove_${index+1}`} type="button" className="slot-remove"
                 aria-label={t(`重新选择第${index+1}张牌 · ${label}`,`เลือกใหม่ใบที่ ${index+1} · ${label}`)}
-                disabled={draft.revealRequested} onClick={()=>selectCard(selected[index])}>{back}</button>:<span className="slot-empty" aria-hidden="true">◇</span>}
+                disabled={draft.revealRequested} onClick={()=>selectCard(selected[index])}>{back}</button>):<span className="slot-empty" aria-hidden="true">◇</span>}
             </div>
             <span className="slot-label">{label}</span>
           </div>)}
@@ -754,7 +846,7 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
               if(motionEnabled)shuffleMotion.current?.cancel();
               setMotionEnabled(!motionEnabled);
             }}>{motionEnabled?t('暂停动效','หยุดภาพ'):t('开启动效','เปิดภาพ')}</button>
-            <button data-tarot-button="draw_shuffle" type="button" className="text-button" disabled={draft.revealRequested} onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
+            <button data-tarot-button="draw_shuffle" type="button" className="text-button" disabled={draft.revealRequested||(picksLocked&&selected.length>0)} onClick={shuffleCards}><span aria-hidden="true">⤨</span>{t('洗牌','สับไพ่')}</button>
           </div>
         </div>
         {spreadReady&&!draft.revealRequested&&<p className="draw-motion-status">{remaining?t('牌已展开，选此刻吸引你的牌。','ไพ่พร้อมแล้ว เลือกใบที่ดึงดูดคุณตอนนี้')
@@ -766,7 +858,7 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
               return <button data-tarot-button={`draw_card_${index+1}`} type="button" className={`deck-card${picked>=0?' selected':''}`} key={index}
                 style={{'--fan-angle':`${angle}deg`,'--fan-drop':`${drop}px`} as CSSProperties}
                 aria-label={t(`选择第${index+1}张牌`,`เลือกไพ่ใบที่ ${index+1}`)} aria-pressed={picked>=0}
-                disabled={draft.revealRequested||(picked<0&&remaining===0)} onClick={()=>selectCard(index)}>
+                disabled={draft.revealRequested||(picked<0&&remaining===0)||(picksLocked&&picked>=0)} onClick={()=>selectCard(index)}>
                 {back}{picked>=0&&<span className="deck-picked">{picked+1}</span>}
               </button>;
             })}
@@ -775,8 +867,9 @@ function Draw({language,draft,reflecting,planningError,planningRecovering,onRetr
       </div>
       <div className="draw-footer">
         <p className="payment-note">{t('提问、抽牌和基础解读免费','ถาม เลือกไพ่ และอ่านเบื้องต้นฟรี')}</p>
-        <button data-tarot-button="draw_reveal" type="button" className="primary full" disabled={!spreadReady||draft.revealRequested||remaining!==0} onClick={reveal}>
-          {draft.revealRequested?t('牌已选好','เลือกไพ่แล้ว'):
+        {failed&&<p role="status">{t('报告暂未保存，已保留选中的牌，请再试一次。','ยังบันทึกคำอ่านไม่ได้ ระบบเก็บไพ่ที่เลือกไว้แล้ว กรุณาลองอีกครั้ง')}</p>}
+        <button data-tarot-button="draw_reveal" type="button" className="primary full" disabled={!spreadReady||draft.revealRequested||remaining!==0||busy} onClick={reveal}>
+          {busy?t('正在保存解读…','กำลังบันทึกคำอ่าน…'):draft.revealRequested?t('牌已选好','เลือกไพ่แล้ว'):
             !spreadReady?t('牌阵确认后可翻牌','เปิดไพ่ได้เมื่อได้ผังไพ่แล้ว'):
             remaining?t(`再选${remaining}张牌`,`เลือกอีก ${remaining} ใบ`):question?t('翻开牌面，查看解读','เปิดไพ่และดูคำอ่าน'):t('翻开三张牌','เปิดไพ่ทั้งสามใบ')}
         </button>
@@ -844,7 +937,8 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const receipt=storedReceipt??report.checkoutReceipt;
   const key=receipt?.key;
   const paid=payment?.state==='paid'?payment.reading:undefined;
-  const full=fullReportTest?(testReading?.language===language?testReading:undefined):paid;
+  const full=fullReportTest?(testReading?.language===language?testReading:undefined):
+    paid?.translation?.language===language?paid.translation:paid;
   const pendingReport=payment?.state==='paid_generating'||payment?.state==='paid_report_failed';
   const sourceError=savedReportError(previewError,language);
   const paidSourceError=savedReportError(payment?.report_error,language);
@@ -1296,7 +1390,9 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         paymentSubmitted.current=true;
         preparedQuote.current=null;
         failureStage='launch';
-        const result=await line.requestPayment('',{...payload,method:pickedMethod,expected_amount:amount||null},switching?45000:130000);
+        const readingLanguage=report.questionPlan?.library?.scene==='roxy_general'?language:undefined;
+        const result=await line.requestPayment('',{...payload,method:pickedMethod,expected_amount:amount||null,
+          reading_language:readingLanguage},switching?45000:130000);
         const linkReceived=performance.now();
         if(!mounted.current||actionId!==paymentAction.current)return;
         if(result.order_reference)onSave(checkoutReport);
@@ -1480,7 +1576,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         <h1>{title}</h1>
         <p className="reading-meta">{reading.spreadName} · {new Date(report.created).toLocaleDateString(language==='th'?'th-TH-u-ca-gregory':'zh-CN')}</p>
         <div className="report-mira-note">
-          <span className="report-mira-portrait"><img src="assets/mira-home-cutout.webp" alt={t('米拉','มิรา')}/></span>
+          <span className="report-mira-portrait"><img src={miraPortraitUrl} alt={t('米拉','มิรา')}/></span>
           <div>
             <strong>{report.question?t('关于这件心事，米拉想对你说','เรื่องที่ค้างใจนี้ มิราอยากบอกคุณว่า'):t('米拉的三牌提示','ข้อคิดจากไพ่สามใบของมิรา')}</strong>
             {pendingAnalysis?<>
@@ -1706,7 +1802,7 @@ function Chat({language,report,onSave}:{language:Language;report:Report;onSave:(
   return <main id="app" tabIndex={-1}>
     <div className="chat-shell">
       <a data-tarot-button="chat_back" className="back-button" href={`#report/${encodeURIComponent(report.id)}`}><Icon name="back"/>{t('返回','กลับ')}</a>
-      <div className="chat-heading"><img src="assets/mira-mystic-v20.webp" alt={t('米拉','มิรา')}/><div>
+      <div className="chat-heading"><img src={miraPortraitUrl} alt={t('米拉','มิรา')}/><div>
         <span className="eyebrow">MIRA / {t('塔罗陪伴','เพื่อนคุยผ่านไพ่ทาโรต์')}</span>
         <h1>{t('想说的话，慢慢说。','ค่อย ๆ เล่าได้เลย')}</h1>
         <small>{t('APP 承接体验 · 本地示例对话','ทดลองคุยต่อในแอป · บทสนทนาตัวอย่างในเครื่อง')}</small>
@@ -1854,6 +1950,7 @@ function ReadyApp() {
     return stop;
   },[]);
   const drawSave=useRef<{signature:string;reference:DrawReference;plan:QuestionPlan}|null>(null);
+  const librarySave=useRef<{signature:string;requestKey:string;pending:Promise<unknown>}|null>(null);
   const archive=useRef<HTMLDialogElement>(null);
   const privacy=useRef<HTMLDialogElement>(null);
   const {route,navigate}=useHashRoute();
@@ -1897,7 +1994,7 @@ function ReadyApp() {
     currentDraft.current=next;
     setDraft(next);
   };
-  const start=(question:string,topic:string)=>{
+  const start=(question:string,topic:string,presetId?:string)=>{
     const previous=currentDraft.current;
     if(previous&&question&&(previous.originalQuestion||previous.question)===question&&previous.topic===topic){
       if(location.hash!=='#draw'&&previous.planning)setPlanningAttempt(value=>value+1);
@@ -1906,12 +2003,13 @@ function ReadyApp() {
       return;
     }
     drawSave.current=null;
+    librarySave.current=null;
     const analytics=fullReportTest?undefined:window.TarotAnalytics;
     const analyticsId=analytics?.begin?.(question?'question_first':'draw_first');
     if(question)analytics?.question?.(question,topic);
     const next:DrawDraft={question,topic,spreadId:'universal',background:'',originalQuestion:question,
       entryMode:question?'question-first':'cards-first',analyticsId,
-      ...(question?{planning:{reference:newDrawReference(),language}}:{})};
+      ...(question?{planning:{reference:newDrawReference(),language,presetId}}:{})};
     newPlanningKey.current=next.planning?.reference.request_key;
     setCurrentDraft(next);
     persist(reports,language,next);
@@ -1945,7 +2043,9 @@ function ReadyApp() {
     let recoveryDeadline=performance.now()+35000;
     const {spreads,questionSpreads}=window.TarotCore;
     const original=starting.originalQuestion||starting.question;
-    const spreadOptions=Object.fromEntries(questionSpreads.map(spread=>[spread.id,spread.positions]));
+    const spreadOptions=Object.fromEntries(questionSpreads
+      .filter(spread=>starting.entryMode!=='cards-first'||spread.id===starting.spreadId)
+      .map(spread=>[spread.id,spread.positions]));
     const pendingReportHash=`#report/${encodeURIComponent(planning.reference.report_id)}`;
     const activeDraft=()=>{
       const latest=currentDraft.current;
@@ -1979,6 +2079,7 @@ function ReadyApp() {
       const body={
         question:original,clarified_question:original===starting.question?undefined:starting.question,
         background:starting.background,language:planning.language,spread_options:spreadOptions,draw_reference:planning.reference,
+        preset_id:planning.presetId,topic:starting.topic==='general'?undefined:starting.topic,
       };
       type Result={spread_id?:string;plan?:QuestionPlan};
       try {
@@ -2016,6 +2117,10 @@ function ReadyApp() {
         setRecoveringPlanningKey(null);
         const next={...latest,spreadId:spread_id,plan,reference:planning.reference,planning:undefined};
         if(next.revealRequested&&next.deck&&next.selected?.length===spreads[spread_id].count){
+          if(plan.source==='library'){
+            await saveLibraryPicks(next,next.deck,next.selected);
+            if(controller!==attemptController||activeDraft()!==latest)return;
+          }
           complete(next,next.selected.map(index=>next.deck![index]));
         }else{
           setCurrentDraft(next);
@@ -2066,6 +2171,25 @@ function ReadyApp() {
     };
   },[planning,planningAttempt]);
 
+  function saveLibraryPicks(current:DrawDraft, deck:CardPick[], selected:number[]) {
+    const reference=current.reference;
+    if(current.plan?.source!=='library'||!reference||!selected.length)return;
+    const picked_cards=selected.map(index=>({id:deck[index].id,reversed:deck[index].reversed}));
+    const signature=JSON.stringify([reference,picked_cards]);
+    const previous=librarySave.current;
+    if(previous?.signature===signature)return previous.pending;
+    // Ordered snapshots let a refreshed tab retry selections that were already committed.
+    const queued=previous?.requestKey===reference.request_key?previous.pending.catch(()=>undefined):Promise.resolve();
+    const pending=queued.then(()=>postTarot('draw-drafts',{...reference,picked_cards}));
+    librarySave.current={signature,requestKey:reference.request_key,pending};
+    void pending.catch(()=>{if(librarySave.current?.pending===pending)librarySave.current=null});
+    return pending;
+  }
+
+  useEffect(()=>{
+    if(route.view==='draw'&&draft?.deck&&draft.selected)saveLibraryPicks(draft,draft.deck,draft.selected);
+  },[route.view,draft]);
+
   async function savePlan(next:DrawDraft, plan:QuestionPlan, cards?:CardPick[]) {
     const {question,background,spreadId}=next;
     const original=next.originalQuestion||question;
@@ -2111,13 +2235,19 @@ function ReadyApp() {
   function select(deck:CardPick[],selected:number[]) {
     const latest=currentDraft.current;
     if(!latest||latest.revealRequested||selected.length>drawSelectionLimit(latest))return;
-    setCurrentDraft({...latest,deck,selected});
+    const next={...latest,deck,selected,reference:latest.question?latest.reference:undefined};
+    setCurrentDraft(next);
     persist();
+    saveLibraryPicks(next,deck,selected);
   }
 
-  function reveal(deck:CardPick[],selected:number[]) {
+  async function reveal(deck:CardPick[],selected:number[]) {
     const latest=currentDraft.current;
     if(!latest||latest.revealRequested||!hasConfirmedSpread(latest)||selected.length!==drawSelectionLimit(latest))return;
+    if(latest.plan?.source==='library'){
+      await saveLibraryPicks(latest,deck,selected);
+      if(currentDraft.current!==latest||location.hash!=='#draw')return;
+    }
     if(latest.analyticsId)window.TarotAnalytics?.journey?.('draw_complete',{
       cards:selected.map(index=>({id:deck[index].id,reversed:deck[index].reversed})),
     });
@@ -2138,22 +2268,33 @@ function ReadyApp() {
     if(!draft)return;
     if(draft.analyticsId)window.TarotAnalytics?.question?.(originalQuestion,draft.topic);
     const spread=window.TarotCore.spreads.universal;
-    let plan:QuestionPlan|undefined;
     if(question){
-      const result=await postTarot<{plan?:QuestionPlan}>('question-analysis',
-        {question:originalQuestion,clarified_question:originalQuestion===question?undefined:question,
-          language,spread_id:spread.id,position_names:spread.positions});
-      plan=result.plan;
-    }else{
-      const result=await postTarot<{positions:Localized[]}>('spread-focus',{question:'',language,cards});
-      plan={core_question:null,intent:null,
-        analysis:{zh:'看看这三张牌各自带来的提示。',th:'ลองดูข้อคิดจากไพ่ทั้งสามใบ'},
-        positions:result.positions.map((angle,index)=>({sequence:index+1,name:angle,question:angle}))};
+      const reference=newDrawReference();
+      const next:DrawDraft={...draft,question,originalQuestion,spreadId:spread.id,spreadLocked:true,
+        reference:undefined,plan:undefined,planning:{reference,language},revealRequested:true};
+      newPlanningKey.current=reference.request_key;
+      setCurrentDraft(next);
+      persist(storedValues.current.reports,storedValues.current.language,next);
+      navigate(`#report/${encodeURIComponent(reference.report_id)}`);
+      return;
     }
-    if(!plan||plan.positions.length!==cards.length)throw new Error('Invalid three-card plan');
-    const next=await savePlan({...draft,question,originalQuestion,spreadId:spread.id},plan,cards);
-    if(currentDraft.current!==draft)return;
-    complete(next,cards);
+    const reference=draft.reference??newDrawReference();
+    const current=draft.reference?draft:{...draft,reference};
+    if(current!==draft){
+      setCurrentDraft(current);
+      persist(storedValues.current.reports,storedValues.current.language,current);
+    }
+    const result=await postTarot<{positions:Localized[];plan?:QuestionPlan}>('spread-focus',
+      {question:'',language,cards,draw_reference:reference});
+    if(currentDraft.current!==current||location.hash!=='#reflection')return;
+    const plan:QuestionPlan=result.plan??{core_question:null,intent:null,
+      analysis:{zh:'看看这三张牌各自带来的提示。',th:'ลองดูข้อคิดจากไพ่ทั้งสามใบ'},
+      positions:result.positions.map((angle,index)=>({sequence:index+1,name:angle,question:angle}))};
+    if(plan.positions.length!==cards.length)throw new Error('Invalid three-card plan');
+    const next={...current,question,originalQuestion,spreadId:spread.id,plan};
+    const saved=plan.source==='library'?next:await savePlan(next,plan,cards);
+    if(currentDraft.current!==current||location.hash!=='#reflection')return;
+    complete(saved,cards);
   }
   const reportRoute=route.view==='report'||route.view==='chat';
   const report=reportRoute?(reports.find(item=>item.id===route.id)??pendingDrawReport):undefined;
@@ -2202,5 +2343,10 @@ export function TarotApp() {
   const started=useRef(false); const [state,setState]=useState<'loading'|'ready'|'failed'>('loading');
   useEffect(()=>{if(started.current)return;started.current=true;if(!fullReportTest)startPixel();void loadDomain().then(()=>{document.documentElement.dataset.reactTarot='ready';performance.mark?.('fate-tarot-ready');setState('ready')}).catch(()=>setState('failed'))},[]);
   if(state==='ready')return <ReadyApp/>;
-  return <main className="react-startup" role={state==='failed'?'alert':'status'}><span>✦ FATE</span><h1>{state==='failed'?'页面加载失败 / โหลดหน้าไม่สำเร็จ':'正在准备塔罗 / กำลังเตรียมไพ่'}</h1>{state==='failed'&&<button data-tarot-button="startup_reload" type="button" onClick={()=>location.reload()}>重新加载 / โหลดใหม่</button>}</main>;
+  if(state==='loading')return null;
+  return <main className="react-startup" role="alert">
+    <span>✦ FATE</span>
+    <h1>页面加载失败 / โหลดหน้าไม่สำเร็จ</h1>
+    <button data-tarot-button="startup_reload" type="button" onClick={()=>location.reload()}>重新加载 / โหลดใหม่</button>
+  </main>;
 }

@@ -714,6 +714,55 @@ for(const [language,hasPlan] of [['zh',true],['th',true],['th',false]])test(`tar
   }
 });
 
+test('tarot: a question added after drawing uses the saved library plan without drawing again',async()=>{
+  const {context,page,errors}=await freshPage();
+  const question='我的学业';
+  const analysisRequests=[], savedPicks=[], readingRequests=[];
+  const plan={
+    source:'library', core_question:question, intent:'current_state',
+    analysis:{zh:'示例静态分析',th:'ตัวอย่าง'},
+    positions:[1,2,3].map(sequence=>({
+      sequence,name:{zh:`牌位${sequence}`,th:`ตำแหน่ง ${sequence}`},
+      question:{zh:`问题${sequence}`,th:`คำถาม ${sequence}`},
+    })),
+  };
+  try{
+    await context.route('**/api/tarot/question-analysis',route=>{
+      analysisRequests.push(route.request().postDataJSON());
+      return route.fulfill({json:{spread_id:'universal',plan}});
+    });
+    await context.route('**/api/tarot/draw-drafts',route=>{
+      savedPicks.push(route.request().postDataJSON());
+      return route.continue();
+    });
+    await context.route('**/api/tarot/readings',route=>{
+      assert.equal(savedPicks.length,1);
+      readingRequests.push(route.request().postDataJSON());
+      return route.continue();
+    });
+    await page.goto(`${origin}/tarot/?lang=zh`);
+    await button(page,'home_draw_first').click();
+    for(const index of [2,1,3])await button(page,`draw_card_${index}`).click();
+    await button(page,'draw_reveal').click();
+    const drawn=await page.evaluate(()=>{
+      const {draft}=JSON.parse(localStorage.getItem('fate-mira-react-v2'));
+      return draft.selected.map(index=>draft.deck[index]);
+    });
+    await page.locator('#question-text').fill(question);
+    await button(page,'reflection_submit').click();
+    await page.getByText('Synthetic summary').waitFor();
+    assert.equal(analysisRequests.length,1);
+    const [analysis]=analysisRequests;
+    assert.equal(analysis.question,question);
+    assert.deepEqual(Object.keys(analysis.spread_options),['universal']);
+    assert.deepEqual(savedPicks,[{...analysis.draw_reference,picked_cards:drawn}]);
+    assert.equal(readingRequests.length,1);
+    assert.deepEqual(readingRequests[0].draw_reference,analysis.draw_reference);
+    assert.deepEqual(readingRequests[0].cards,drawn);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
 test('tarot: an unavailable report stays on its address and explains recovery',async()=>{
   const {context,page}=await freshPage();
   try {
@@ -725,6 +774,43 @@ test('tarot: an unavailable report stays on its address and explains recovery',a
   } finally {
     await context.close();
   }
+});
+
+test('tarot: a recommended question keeps the input and send button above the keyboard',async()=>{
+  const {context,page}=await freshPage();
+  try {
+    await page.setViewportSize({width:360,height:720});
+    await page.goto(`${origin}/tarot/?lang=zh`);
+    const suggestion=button(page,'home_suggestion_1_1');
+    const question=await suggestion.locator('span').textContent();
+    const field=page.locator('#question-text');
+    const send=button(page,'home_question_submit');
+    const controlsAreInView=()=>page.evaluate(()=>{
+      const {height,offsetTop}=window.visualViewport;
+      return ['#question-text','[data-tarot-button="home_question_submit"]'].every(selector=>{
+        const {top,bottom}=document.querySelector(selector).getBoundingClientRect();
+        return top>=offsetTop&&bottom<=offsetTop+height;
+      });
+    });
+
+    await suggestion.click();
+    await expect(field).toHaveValue(question);
+    await expect(field).toBeFocused();
+    await expect.poll(controlsAreInView).toBe(true);
+
+    // Simulate a keyboard that shrinks and offsets the visible area without resizing the page.
+    await page.evaluate(()=>{
+      const viewport=window.visualViewport;
+      Object.defineProperties(viewport,{
+        height:{value:innerHeight-300,configurable:true},
+        offsetTop:{value:40,configurable:true},
+      });
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    await expect.poll(controlsAreInView).toBe(true);
+    await send.click();
+    await expect(page).toHaveURL(/#draw$/);
+  } finally {await context.close();}
 });
 
 for (const variant of ['tarot','fallback']) {

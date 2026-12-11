@@ -90,6 +90,7 @@ class Settings:
     tarot_full_report_test: bool = False
     tarot_staged_test: bool = False
     tarot_report_provider: str = ""
+    tarot_static_library_enabled: bool = False
     tarot_internal_visitor_hashes: tuple[str, ...] = ()
     tarot_sunlands_return_url: str = ""
     tarot_sunlands_dev_return_url: str = ""
@@ -101,6 +102,7 @@ class Settings:
     admin_username: str = ""
     admin_password_hash: str = field(default="", repr=False)
     admin_natal_database_url: str = field(default="", repr=False)
+    admin_tarot_line_database_url: str = field(default="", repr=False)
     admin_natal_host: str = ""
     report_support_username: str = ""
     report_support_password_hash: str = field(default="", repr=False)
@@ -129,6 +131,7 @@ class Settings:
                     or os.environ.get("PGHOSTADDR") not in (None, "", "127.0.0.1", "::1")
                     or not self.tarot_checkout_enabled or not self.sunlands_order_only
                     or self.sunlands_payment_required or self.h5_checkout_enabled or self.admin_natal_database_url
+                    or self.admin_tarot_line_database_url
                     or self.tarot_meta_capi_access_token or self.tarot_unlock_meta_capi_access_token
                     or self.payso_test_api_key or self.payso_test_secret_key or self.payso_test_merchant_id
                     or self.sunlands_merchant_notify_uri or self.sunlands_h5_return_url or self.tarot_sunlands_dev_return_url
@@ -228,6 +231,7 @@ class Settings:
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
             tarot_staged_test=os.getenv("TAROT_STAGED_TEST", "false").lower() == "true",
             tarot_report_provider=os.getenv("TAROT_REPORT_PROVIDER", "").strip().lower(),
+            tarot_static_library_enabled=os.getenv("TAROT_STATIC_LIBRARY_ENABLED", "false").lower() == "true",
             tarot_internal_visitor_hashes=tuple(token.strip().lower() for token in
                                                os.getenv("TAROT_INTERNAL_VISITOR_HASHES", "").split(",") if token.strip()),
             tarot_sunlands_return_url=os.getenv("TAROT_SUNLANDS_RETURN_URL", ""),
@@ -240,6 +244,7 @@ class Settings:
             admin_username=os.getenv("ADMIN_USERNAME", ""),
             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),
             admin_natal_database_url=os.getenv("ADMIN_NATAL_DATABASE_URL", ""),
+            admin_tarot_line_database_url=os.getenv("ADMIN_TAROT_LINE_DATABASE_URL", ""),
             admin_natal_host=os.getenv("ADMIN_NATAL_HOST", "").strip().lower(),
             report_support_username=os.getenv("REPORT_SUPPORT_USERNAME", ""),
             report_support_password_hash=os.getenv("REPORT_SUPPORT_PASSWORD_HASH", ""),

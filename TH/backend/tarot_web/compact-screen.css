@@ -125,13 +125,15 @@ body[data-view="draw"] .compact-draw .deck-grid {
 body[data-view="draw"] .deck-fan-row {
   display: flex;
   justify-content: center;
+  min-width: 0;
+  padding-inline: 12px;
 }
 body[data-view="draw"] .compact-draw .deck-card {
   display: flex;
   flex: 0 0 min(64px, calc(100% / 6));
   align-items: center;
   justify-content: center;
-  min-width: 44px;
+  min-width: min(44px, calc(100% / 6));
   min-height: 44px;
   height: 100%;
   aspect-ratio: auto;
@@ -141,7 +143,7 @@ body[data-view="draw"] .compact-draw .deck-card > .tarot-back {
   /* The artwork overlaps while each button keeps its own tap area. */
   flex: none;
   width: auto;
-  max-width: calc(100% + 12px);
+  max-width: 100%;
   height: calc(100% + 3px);
   aspect-ratio: .78;
   pointer-events: none;

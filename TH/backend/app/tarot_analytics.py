@@ -121,7 +121,7 @@ class TarotObservedCard(Input):
 class JourneyObservation(Input):
     id: UUID
     event: Literal["measurement_start", "question_submitted", "question_skipped", "draw_start", "draw_complete",
-                   "report_requested", "report_retry", "report_client_error", "report_depth",
+                   "report_requested", "report_retry", "report_client_error", "report_depth", "preview_received",
                    "wallet_link_ready", "wallet_navigation", "wallet_returned", "wallet_error"]
     path: Literal["draw_first", "question_first"] | None = None
     question: str | None = Field(default=None, max_length=180)

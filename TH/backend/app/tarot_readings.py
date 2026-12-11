@@ -28,6 +28,7 @@ from .bazi_reports import (BaziReports, InvalidBaziReport, language_matches, rep
                            report_usage_context, wait_report_task)
 from .schemas import Input
 from .tarot_analytics import log_tarot_timing, tarot_origin
+from . import tarot_library
 
 CHECKOUT_JOB_PREFIX = "tarot-checkout:"
 TAROT_REPLACEMENT_CONSENT = "tarot_report_replacement_consent"
@@ -151,6 +152,7 @@ ReportId = Annotated[str, Field(max_length=48, pattern=r"^MIRA-[A-Z0-9-]+$")]
 AnalysisText = Annotated[str, Field(min_length=12, max_length=400, pattern=r"^[^\x00\r\n<>]+$")]
 RestatedQuestion = Annotated[str, Field(min_length=2, max_length=180, pattern=r"^[^\x00\r\n<>]+$")]
 Intent = Literal["current_state", "cause", "other_attitude", "trend", "period_outlook", "reunion", "action", "choice"]
+TarotTopic = Literal["connection", "communication", "decision", "single", "work", "general"]
 ContextFragment = Annotated[str, Field(min_length=1, max_length=180, pattern=r"^[^\x00\r\n<>]+$")]
 ZH_DURATION = r"[\d零〇一二两兩三四五六七八九十百半]+\s*(?:个|個)?\s*(?:工作日|星期|季度|个月|個月|分钟|小时|天|日|周|週|月|年)半?"
 TH_DURATION = r"(?:\d+|(?:หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ|ยี่|ครึ่ง)+)\s*(?:สัปดาห์|อาทิตย์|เดือน|วัน|ปี)"
@@ -531,13 +533,20 @@ class TarotQuestionContext(Input):
     scope: TarotQuestionScope
 
 
+class TarotLibraryPlan(Input):
+    scene: str = Field(min_length=1, max_length=48)
+    version: str = Field(min_length=1, max_length=16)
+    topic: TarotTopic
+
+
 class TarotQuestionPlan(Input):
     core_question: Annotated[Question, Field(min_length=1)] | None
     intent: Intent | None
     question_context: TarotQuestionContext | None = None
     analysis: LocalizedAnalysis
     positions: list[PlannedPosition] = Field(min_length=3, max_length=4)
-    source: Literal["fallback", "model_context"] | None = None
+    source: Literal["fallback", "model_context", "library"] | None = None
+    library: TarotLibraryPlan | None = None
 
     @model_serializer(mode="wrap")
     def serialize(self, handler):
@@ -546,10 +555,14 @@ class TarotQuestionPlan(Input):
             plan.pop("question_context", None)
         if self.source is None:
             plan.pop("source", None)
+        if self.library is None:
+            plan.pop("library", None)
         return plan
 
     @model_validator(mode="after")
     def ordered_positions(self):
+        if (self.source == "library") != (self.library is not None):
+            raise ValueError("invalid_library_plan")
         if (self.core_question is None) != (self.intent is None):
             raise ValueError("incomplete_core_question")
         if [p.sequence for p in self.positions] != list(range(1, len(self.positions) + 1)):
@@ -569,7 +582,7 @@ class TarotRequest(Input):
     question: Question
     spread_id: str = Field(min_length=1, max_length=32)
     language: Literal["zh", "th"]
-    topic: Literal["connection", "communication", "decision", "single", "work", "general"]
+    topic: TarotTopic
     cards: list[DrawnCard] = Field(min_length=1, max_length=5)
 
     @model_validator(mode="after")
@@ -629,9 +642,20 @@ class TarotDrawDraft(Input):
         return self
 
 
+class TarotLibraryPicks(TarotDrawReference):
+    picked_cards: list[SelectedCard] = Field(min_length=1, max_length=4)
+
+    @model_validator(mode="after")
+    def unique_cards(self):
+        if len({card.id for card in self.picked_cards}) != len(self.picked_cards):
+            raise ValueError("invalid_drawn_cards")
+        return self
+
+
 CARD_INTERPRETATION_MIN = 8
 CARD_INTERPRETATION_MAX = 420
 STAGED_PUBLIC_CARD_MAX = CARD_INTERPRETATION_MAX // 2
+HEADLINE_MAX_LENGTH = 160
 
 
 class CardInterpretation(SelectedCard):
@@ -662,7 +686,7 @@ class CardReading(CardInterpretation):
 
 
 class TarotStory(Input):
-    headline: str = Field(min_length=3, max_length=160)
+    headline: str = Field(min_length=3, max_length=HEADLINE_MAX_LENGTH)
     cards: list[CardReading] = Field(min_length=1, max_length=5)
     summary: str = Field(min_length=10, max_length=560)
     synthesis: list[Annotated[str, Field(min_length=8, max_length=300)]] = Field(min_length=1, max_length=3)
@@ -674,7 +698,7 @@ class TarotStagedCard(CardInterpretation):
 
 
 class TarotStagedPreview(Input):
-    headline: str = Field(min_length=3, max_length=160)
+    headline: str = Field(min_length=3, max_length=HEADLINE_MAX_LENGTH)
     cards: list[TarotStagedCard] = Field(min_length=1, max_length=5)
 
 
@@ -715,6 +739,7 @@ class TarotFocusRequest(Input):
     question: Question
     cards: list[DrawnCard] | None = Field(default=None, min_length=3, max_length=3)
     language: Literal["zh", "th"] = "th"
+    draw_reference: TarotDrawReference | None = None
 
     @model_validator(mode="after")
     def require_question_or_cards(self):
@@ -722,6 +747,8 @@ class TarotFocusRequest(Input):
             raise ValueError("question_or_cards_required")
         if self.cards and len({card.id for card in self.cards}) != 3:
             raise ValueError("invalid_drawn_cards")
+        if self.draw_reference and (self.question or not self.cards or any(card.focus for card in self.cards)):
+            raise ValueError("invalid_general_draw")
         return self
 
 
@@ -747,6 +774,8 @@ class TarotQuestionAnalysisRequest(Input):
     intent: Intent | None = None
     question_context: TarotQuestionContext | None = None
     draw_reference: TarotDrawReference | None = None
+    preset_id: str | None = Field(default=None, pattern=r"^home_suggestion_[1-5]_[1-3]$")
+    topic: TarotTopic | None = None
 
     @model_validator(mode="after")
     def requires_question(self):
@@ -1032,6 +1061,23 @@ def fallback_question_plan(body, spread_id, *, analyzed=None):
     else:
         plan = TarotQuestionPlan.model_validate({**analyzed["plan"], "positions": positions, "source": "model_context"})
     return {"spread_id": spread_id, "analysis": getattr(plan.analysis, body.language), "plan": plan.model_dump()}
+
+
+def library_question_plan(body, scene_id, scene):
+    spread = scene["spread"]
+    th, zh = scene["analysis"]
+    plan = TarotQuestionPlan(
+        source="library", core_question=body.question, intent=scene["intent"],
+        library=TarotLibraryPlan(scene=scene_id, version=tarot_library.CURRENT_VERSION, topic=body.topic or "general"),
+        analysis=LocalizedAnalysis(th=th, zh=zh),
+        positions=[
+            PlannedPosition(sequence=index, name=name, question=PositionQuestion(th=th, zh=zh))
+            for index, (name, (th, zh)) in enumerate(
+                zip(body.spread_options[spread], scene["positions"], strict=True), 1
+            )
+        ],
+    )
+    return {"spread_id": spread, "analysis": getattr(plan.analysis, body.language), "plan": plan.model_dump()}
 
 
 def retains_timeframe(text, timeframe):
@@ -2078,6 +2124,9 @@ class TarotReadings:
     def __init__(self, store, settings, model_slots):
         self.store, self.settings, self.model_slots = store, settings, model_slots
         self.staged_enabled = settings.tarot_staged_test
+        self.library_enabled = settings.tarot_static_library_enabled and not self.staged_enabled
+        if self.library_enabled:
+            tarot_library.preload()
         self.writer = TarotWriter(store, settings, model_slots)
         full_writer = TarotFastWriter(store, settings, model_slots)
         self.full_writer = self.writer if full_writer.config == self.writer.config else full_writer
@@ -2202,6 +2251,8 @@ class TarotReadings:
                 log_tarot_timing("checkout_worker_started", report_id=report_id, trace_id=trace_id, timestamp=time())
                 preview = row.pop("staged_preview", None)
                 resolution = row.pop("resolution", None)
+                if formal and formal.get("reading_language"):
+                    row["language"] = formal["reading_language"]
                 body = TarotRequest.model_validate(row)
                 plan = await asyncio.to_thread(self.bind_draw_plan, body, report_id)
                 if staged and plan and preview is None:
@@ -2562,8 +2613,8 @@ class TarotReadings:
                    (CHECKOUT_JOB_PREFIX + request_hash, time()))
         return True
 
-    def complete_formal(self, key, reading, *, retain_legacy=None, owner=None):
-        with self.database_transaction("complete") as db:
+    def complete_formal(self, key, reading, *, retain_legacy=None, owner=None, db=None):
+        with self.database_transaction("complete") if db is None else nullcontext(db) as db:
             if owner is not None:
                 self.require_formal_owner(db, owner)
             row = db.execute("""
@@ -2607,24 +2658,162 @@ class TarotReadings:
             """, (Jsonb(public), Jsonb(reading), Jsonb(frozen), *key))
             return {"payload": public, "reading": reading}
 
+    def save_library_picks(self, body):
+        started = monotonic()
+        draws = ordered_draws(body.picked_cards)
+        draft_hash = self.store.hash(body.request_key)
+        scene_id = None
+        failure = None
+        assembly_errors = (InvalidBaziReport, ValidationError, KeyError, IndexError, TypeError, ValueError, psycopg.Error)
+        try:
+            with self.database_transaction("library_pick", report_id=body.report_id) as db:
+                saved = db.execute("""
+                    SELECT report_id, revision, question_plan, original_question, reading_question, spread_id, drawn_cards
+                    FROM tarot_draw_drafts WHERE draft_hash=%s FOR UPDATE
+                """, (draft_hash,)).fetchone()
+                if (not saved or saved["report_id"] != body.report_id or saved["revision"] != body.revision
+                        or not saved["question_plan"] or saved["question_plan"].get("source") != "library"):
+                    raise HTTPException(409, "tarot_draw_plan_conflict")
+                previous = saved["drawn_cards"] or []
+                common = min(len(previous), len(draws))
+                if previous[:common] != draws[:common]:
+                    raise HTTPException(409, "tarot_draw_plan_conflict")
+                library = saved["question_plan"]["library"]
+                scene_id = library["scene"]
+                count = len(POSITIONS[saved["spread_id"]])
+                if len(draws) > count:
+                    raise HTTPException(409, "tarot_draw_plan_conflict")
+                final = len(draws) == count
+                if len(draws) < len(previous) or (len(draws) == len(previous) and final and db.execute("""
+                    SELECT 1 FROM tarot_report_previews WHERE report_id=%s AND payload->>'source'='library' LIMIT 1
+                """, (body.report_id,)).fetchone()):
+                    return
+                if len(draws) > len(previous):
+                    db.execute("UPDATE tarot_draw_drafts SET drawn_cards=%s, updated_at=now() WHERE draft_hash=%s",
+                               (Jsonb(draws), draft_hash))
+                if final:
+                    try:
+                        # Keep the chosen cards locked if either language fails to save.
+                        with db.transaction():
+                            self.save_library_report(db, body, saved, library)
+                    except assembly_errors as error:
+                        failure = error
+        except HTTPException:
+            raise
+        except assembly_errors as error:
+            failure = error
+        if failure is not None:
+            code = str(failure) if isinstance(failure, InvalidBaziReport) else type(failure).__name__
+            log_tarot_timing("library_failed", report_id=body.report_id, scene_id=scene_id,
+                             code=code, picks=len(draws),
+                             duration_ms=round((monotonic() - started) * 1000, 2))
+            raise HTTPException(503, "tarot_library_assembly_failed") from None
+        log_tarot_timing("library_saved" if final else "library_pick_saved",
+                         report_id=body.report_id, scene_id=scene_id, version=library["version"], picks=len(draws),
+                         duration_ms=round((monotonic() - started) * 1000, 2), model_calls=0)
+
+    def save_library_report(self, db, body, saved, library):
+        version, scene_id = library["version"], library["scene"]
+        roxy = scene_id == tarot_library.ROXY_SCENE
+        if not roxy:
+            if tarot_library.scene_for(version, scene_id)["spread"] != saved["spread_id"]:
+                raise InvalidBaziReport("tarot_library_spread_conflict")
+            materials = tarot_library.materials_for(version, scene_id, body.picked_cards)
+            decision = tarot_library.decision_for(materials["th"])
+        bilingual = {}
+        keys = {}
+        for language in ("zh", "th"):
+            request = TarotOverviewRequest(
+                question=saved["reading_question"], spread_id=saved["spread_id"],
+                language=language, topic=library["topic"], cards=[card.model_dump() for card in body.picked_cards],
+                draw_reference=body.model_dump(exclude={"picked_cards"}),
+            )
+            facts = [card_facts(card, position, language)
+                     for card, position in zip(request.cards, POSITIONS[request.spread_id], strict=True)]
+            keys[language] = (body.report_id, self.preview_input_hash(request))
+            self.formal_report(keys[language], body=request, db=db)
+            if roxy:
+                self.save_roxy_preview(db, keys[language], request, facts, saved["original_question"])
+                continue
+            story = TarotStory.model_validate(tarot_library.assemble(
+                version, scene_id, request.cards, materials[language], language, decision=decision,
+            ))
+            if ordered_draws(story.cards) != ordered_draws(request.cards):
+                raise InvalidBaziReport("tarot_library_cards")
+            timeframe = next(iter(future_timeframes(request.question, language)), None)
+            TarotWriter.validate_full(story, {"language": language, "question": request.question,
+                                              "topic": request.topic, "cards": facts, "required_timeframe": timeframe})
+            report = {"source": "library", "language": language, **story.model_dump()}
+            for card, fact in zip(report["cards"], facts, strict=True):
+                card["meaning"] = fact["meaning"]
+            bilingual[language] = report
+        if roxy:
+            return
+        # The existing verified receipt returns both saved languages with one entitlement.
+        for language, alternate in (("zh", "th"), ("th", "zh")):
+            reading = {**bilingual[language], "library": library,
+                       "translation": bilingual[alternate]}
+            self.complete_formal(keys[language], reading, db=db)
+
+    @staticmethod
+    def save_roxy_preview(db, key, request, facts, question):
+        language = request.language
+        timeframes = future_timeframes(question, language) or future_timeframes(request.question, language)
+        timeframe = timeframes[0] if len(timeframes) == 1 else None
+        opening = tarot_library.roxy_opening(request.cards, language, timeframe=timeframe)
+        if len(opening["headline"]) > HEADLINE_MAX_LENGTH:
+            raise InvalidBaziReport("tarot_structure")
+        public = {"source": "library", "language": request.language,
+                  "base_meanings": [fact["meaning"] for fact in facts], **tarot_public_text(opening, excerpts=True)}
+        frozen = {str(index): freeze_card(card, text) for index, (card, text) in enumerate(
+            zip(opening["cards"], public["card_previews"], strict=True)
+        )}
+        frozen["headline"] = opening["headline"]
+        # The paid continuation uses exactly the same saved opening and card excerpts.
+        row = db.execute("""
+            UPDATE tarot_report_previews SET payload=%s, frozen_cards=%s
+            WHERE report_id=%s AND input_hash=%s AND payload IS NULL AND reading IS NULL AND failure_code IS NULL
+            RETURNING input_hash
+        """, (Jsonb(public), Jsonb(frozen), *key)).fetchone()
+        if row is None:
+            raise InvalidBaziReport("tarot_frozen_conflict")
+
     def formal_for_receipt(self, request_hash, *, db=None):
         with self.store.connect() if db is None else nullcontext(db) as db:
             # Only existing reports and persisted jobs are eligible for original recovery.
             receipt = db.execute("""
-                SELECT report_id,preview_input_hash,question,spread_id,language,topic,cards
-                FROM tarot_receipts WHERE request_hash=%s AND checkout_requested
+                SELECT t.report_id,t.preview_input_hash,t.question,t.spread_id,t.language,t.topic,t.cards,
+                       p.sunlands_order::jsonb#>>'{tarotWallet,readingLanguage}' AS reading_language
+                FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                    AND p.provider_order=p.sunlands_gateway || '/' || p.sunlands_order_number
+                    AND p.sunlands_order::jsonb->>'paymentStatus'='PAID'
+                WHERE t.request_hash=%s AND t.checkout_requested
             """, (request_hash,)).fetchone()
             if receipt is None:
                 return None
             report_id = receipt.pop("report_id")
             input_hash = receipt.pop("preview_input_hash")
-            if input_hash:
+            reading_language = receipt.pop("reading_language")
+            row = None
+            if reading_language in ("zh", "th") and reading_language != receipt["language"]:
+                # Bind the paid continuation to a matching frozen Roxy preview off the wallet launch path.
+                candidates = db.execute("""
+                    SELECT v.input_hash,v.payload,v.reading,v.frozen_cards,v.failure_code,
+                           TRUE AS context_saved,v.report_context->>'language' AS reading_language
+                    FROM tarot_report_previews v JOIN tarot_draw_drafts d ON d.report_id=v.report_id
+                    WHERE v.report_id=%s AND v.report_context=%s AND v.payload->>'source'='library'
+                      AND d.question_plan#>>'{library,scene}'=%s
+                    LIMIT 2
+                """, (report_id, Jsonb({**receipt, "language": reading_language}), tarot_library.ROXY_SCENE)).fetchall()
+                if len(candidates) == 1:
+                    row, = candidates
+            if row is None and input_hash:
                 row = db.execute("""
                     SELECT input_hash,payload,reading,frozen_cards,failure_code,report_context IS NOT NULL AS context_saved
                     FROM tarot_report_previews
                     WHERE report_id=%s AND input_hash=%s
                 """, (report_id, input_hash)).fetchone()
-            else:
+            elif row is None:
                 # Historical receipts can only bind to a single compatible saved preview.
                 candidates = db.execute("""
                     SELECT v.input_hash,v.payload,v.reading,v.frozen_cards,v.failure_code,v.report_context IS NOT NULL AS context_saved
@@ -2701,6 +2890,9 @@ class TarotReadings:
             log_tarot_timing("context_loaded", report_id=report_id, trace_id=trace_id,
                              duration_ms=round((monotonic() - started) * 1000, 2))
             if row["reading"] is not None:
+                return row
+            if preview_only and plan and (plan["question_plan"].get("library") or {}).get("scene") == tarot_library.ROXY_SCENE:
+                self.replay_frozen(row, on_card)
                 return row
             if row["failure_code"] == "tarot_report_source_missing" or row["payload"] is not None:
                 stored = await asyncio.to_thread(self.previous_paid_reading, report_id, body)
@@ -2827,7 +3019,7 @@ class TarotReadings:
                 publish_preview(historical)
                 texts = historical["card_previews"]
                 if (len(texts) != len(body.cards) or historical["language"] != body.language
-                        or not 3 <= len(historical["summary"]) <= 160
+                        or not 3 <= len(historical["summary"]) <= HEADLINE_MAX_LENGTH
                         or any(not text or continuation_capacity(text, body.language) < CARD_INTERPRETATION_MIN
                                for text in texts)):
                     raise InvalidBaziReport("tarot_frozen_conflict")
@@ -2897,7 +3089,9 @@ class TarotReadings:
             return None
         if body.draw_reference is None or body.draw_reference.report_id != body.report_id:
             raise HTTPException(409, "tarot_draw_plan_conflict")
-        self.bind_draw_plan(body, body.report_id, body.draw_reference, require_plan=False)
+        bound = self.bind_draw_plan(body, body.report_id, body.draw_reference, require_plan=False)
+        if (bound["question_plan"] or {}).get("source") == "library":
+            return None
         return draft["draft_hash"]
 
     def staged_payment_result(self, request_hash, *, retry=False):
@@ -3101,12 +3295,13 @@ class TarotReadings:
                           AND a.action IN (%s,'tarot_frozen_resumed'))))
                   AND p.sunlands_order::jsonb->>'state'='CREATED'
                   AND (p.provider_order IS NOT NULL OR (%s AND t.created_at>%s
+                       AND d.question_plan#>>'{library,scene}' IS DISTINCT FROM %s
                        AND p.sunlands_order::jsonb->>'tarotPreparationOnly' IS DISTINCT FROM 'true'))
                   AND COALESCE(j.pending_until,0)<=%s AND COALESCE(j.retry_after,0)=0
                   AND t.request_hash<>ALL(%s)
                 ORDER BY (p.provider_order IS NOT NULL) DESC,t.created_at LIMIT %s
             """, (CHECKOUT_JOB_PREFIX, FORMAL_REPORT_JOB_PREFIX, now, TAROT_REPLACEMENT_CONSENT, self.settings.tarot_checkout_enabled,
-                  now - 86400, now, active, available)).fetchall()
+                  now - 86400, tarot_library.ROXY_SCENE, now, active, available)).fetchall()
 
     def due_staged_jobs(self, active, available):
         with self.store.connect() as db:
@@ -3162,7 +3357,15 @@ class TarotReadings:
     def prepare_formal(self, body, report_id, network, *, trace_id=None):
         with self.database_transaction("prepare", report_id=report_id, trace_id=trace_id) as db:
             plan = self.bind_draw_plan(body, report_id, body.draw_reference, db=db) if body.draw_reference else None
-            row = self.formal_report((report_id, self.preview_input_hash(body)), body=body, recovery_network=network, db=db)
+            key = (report_id, self.preview_input_hash(body))
+            if plan and plan["question_plan"].get("source") == "library":
+                roxy = plan["question_plan"]["library"]["scene"] == tarot_library.ROXY_SCENE
+                row = self.formal_report(key, db=db)
+                if not row or row["payload" if roxy else "reading"] is None:
+                    log_tarot_timing("library_report_missing", report_id=report_id, trace_id=trace_id)
+                    raise HTTPException(503, "tarot_library_assembly_failed")
+            else:
+                row = self.formal_report(key, body=body, recovery_network=network, db=db)
         return plan, row
 
     def bind_draw_plan(self, body, report_id, reference=None, *, require_plan=True, db=None):
@@ -3185,6 +3388,15 @@ class TarotReadings:
                     raise HTTPException(409, "tarot_draw_plan_conflict")
                 if require_plan and row["question_plan"] is None:
                     raise HTTPException(409, "tarot_draw_plan_pending")
+                if (library := (row["question_plan"] or {}).get("library")) is not None:
+                    if (body.topic != library["topic"] or row["drawn_cards"] != draws
+                            or any(card.focus for card in body.cards)):
+                        raise HTTPException(409, "tarot_draw_plan_conflict")
+                    if not require_plan and not db.execute("""
+                        SELECT 1 FROM tarot_report_previews WHERE report_id=%s
+                          AND payload->>'source'='library' AND payload->>'language'=%s
+                    """, (report_id, body.language)).fetchone():
+                        raise HTTPException(409, "tarot_preview_pending")
 
             check(row)
             if row["question_plan"] is None:
@@ -3208,6 +3420,9 @@ class TarotReadings:
 
     async def read(self, body, network, plan=None, *, on_card=None, report_id=None, trace_id=None, phase="preview", staged=None,
                    observed_report=None, formal_key=None, preview_only=False):
+        library = (plan["question_plan"] or {}).get("library") if plan else None
+        if library and library["scene"] != tarot_library.ROXY_SCENE:
+            raise HTTPException(503, "tarot_library_assembly_failed")
         if not self.enabled:
             raise HTTPException(503, "provider_unconfigured")
         # An already verified draw can reuse the reading across preview and checkout, even after a network change.
@@ -3452,7 +3667,7 @@ class TarotReadings:
                             validation_started = monotonic()
                             accepted = False
                             try:
-                                if not 3 <= len(headline) <= 160:
+                                if not 3 <= len(headline) <= HEADLINE_MAX_LENGTH:
                                     raise InvalidBaziReport("tarot_structure")
                                 TarotWriter.validate_full_sections(
                                     [("headline", ("headline",), headline)], (), bundle, headline=headline,
@@ -3628,7 +3843,7 @@ class TarotReadings:
         return result
 
 
-def tarot_router(readings):
+def tarot_router(readings, *, mode_for_origin):
     planning_tasks = {}
 
     @asynccontextmanager
@@ -3686,15 +3901,46 @@ def tarot_router(readings):
                 if saved != plan:
                     raise HTTPException(409, "tarot_draw_draft_conflict")
 
+    def persist_library_draw(draft, request):
+        network = "tarot:library:" + readings.store.hash(request.client.host if request.client else "unknown")
+        if not readings.store.reserve_roxy([network], readings.settings.life_requests_per_minute,
+                                           readings.settings.fortune_network_per_day):
+            raise HTTPException(429, "too_many_requests")
+        persist_draw_draft(draft, frozen=True)
+
+    def save_library_draw(draft, request):
+        picks = TarotLibraryPicks(request_key=draft.request_key, report_id=draft.report_id, revision=draft.revision,
+                                  picked_cards=[card.model_dump() for card in draft.drawn_cards])
+        persist_library_draw(draft, request)
+        readings.save_library_picks(picks)
+
     @router.post("/draw-drafts", status_code=204, response_class=Response)
-    def save_draw_draft(body: TarotDrawDraft, request: Request):
-        tarot_origin(request, require_https=readings.settings.app_env == "production")
-        persist_draw_draft(body)
+    def save_draw_draft(body: TarotDrawDraft | TarotLibraryPicks, request: Request):
+        origin = tarot_origin(request, require_https=readings.settings.app_env == "production")
+        if isinstance(body, TarotLibraryPicks):
+            readings.save_library_picks(body)
+        else:
+            if body.question_plan and body.question_plan.source == "library":
+                raise HTTPException(409, "tarot_draw_plan_conflict")
+            if (readings.library_enabled and mode_for_origin(origin) == "line_friend" and body.spread_id == "universal"
+                    and body.question_plan and body.drawn_cards and not any(card.focus for card in body.drawn_cards)):
+                # The LINE page submits a complete three-card draw after the player skips or adds a question.
+                library = TarotLibraryPlan(scene=tarot_library.ROXY_SCENE, version=tarot_library.CURRENT_VERSION,
+                                           topic="general")
+                plan = body.question_plan.model_copy(update={"source": "library", "library": library})
+                try:
+                    save_library_draw(body.model_copy(update={"question_plan": plan}), request)
+                    return
+                except HTTPException as error:
+                    if error.detail != "tarot_draw_draft_conflict":
+                        raise
+                    # An identical retry of a draw saved before the library was enabled still succeeds.
+            persist_draw_draft(body)
 
     @router.get("/status")
     async def status(response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return {"enabled": readings.enabled}
+        return {"enabled": readings.enabled or readings.library_enabled}
 
     async def write_before_draw(writer, scope, bundle, request, *, planning=False):
         if not writer.enabled:
@@ -3721,8 +3967,28 @@ def tarot_router(readings):
 
     @router.post("/spread-focus")
     async def spread_focus(body: TarotFocusRequest, request: Request, response: Response):
-        tarot_origin(request, require_https=readings.settings.app_env == "production")
+        origin = tarot_origin(request, require_https=readings.settings.app_env == "production")
         response.headers["Cache-Control"] = "no-store"
+        if (readings.library_enabled and mode_for_origin(origin) == "line_friend" and not body.draw_reference
+                and not body.question and body.cards and not any(card.focus for card in body.cards)):
+            # The LINE page uses each label as both a heading and a position question.
+            return {"positions": [{**label, "zh": f"留意{label['zh']}"} for label in tarot_library.roxy_positions()]}
+        if readings.library_enabled and body.draw_reference:
+            positions = tarot_library.roxy_positions()
+            plan = TarotQuestionPlan(
+                core_question=None, intent=None, source="library",
+                library=TarotLibraryPlan(scene=tarot_library.ROXY_SCENE, version=tarot_library.CURRENT_VERSION, topic="general"),
+                analysis=LocalizedAnalysis(zh="看看这三张牌各自带来的提示。", th="ลองดูข้อคิดจากไพ่ทั้งสามใบ"),
+                positions=[PlannedPosition(
+                    sequence=index, name=label,
+                    question=PositionQuestion(zh=f"{label['zh']}有哪些提示？", th=f"{label['th']}ควรสังเกตอะไร?"),
+                ) for index, label in enumerate(positions, 1)],
+            )
+            reference = body.draw_reference.model_dump()
+            draft = TarotDrawDraft(**reference, original_question="", reading_question="", background="",
+                                   spread_id="universal", question_plan=plan, drawn_cards=body.cards)
+            await report_database_call(save_library_draw, draft, request)
+            return {"positions": positions, "plan": plan.model_dump()}
         bundle = {"reading": "tarot", "stage": "spread_focus", "question": body.question}
         if body.cards:
             bundle["cards"] = [
@@ -3804,7 +4070,8 @@ def tarot_router(readings):
             await asyncio.to_thread(db.close)
 
     def plan_attempt(body, key, *, remember=False):
-        fingerprint = readings.store.hash(json.dumps(body.model_dump(mode="json"), sort_keys=True))
+        optional = {name for name in ("preset_id", "topic") if getattr(body, name) is None}
+        fingerprint = readings.store.hash(json.dumps(body.model_dump(mode="json", exclude=optional), sort_keys=True))
         with readings.store.connect() as db:
             previous = db.execute("SELECT payload FROM bazi_reports WHERE cache_key=%s", (key,)).fetchone()
             if previous is not None and previous["payload"] != fingerprint:
@@ -3849,11 +4116,14 @@ def tarot_router(readings):
 
     @router.post("/question-analysis", response_model=TarotQuestionAnalysisResult, response_model_exclude_none=True)
     async def question_analysis(body: TarotQuestionAnalysisRequest, request: Request, response: Response, retry: bool = False):
-        tarot_origin(request, require_https=readings.settings.app_env == "production")
+        origin = tarot_origin(request, require_https=readings.settings.app_env == "production")
         response.headers["Cache-Control"] = "no-store"
+        if (readings.library_enabled and mode_for_origin(origin) == "line_friend"
+                and body.spread_id == "universal" and body.draw_reference is None):
+            return fallback_question_plan(body, body.spread_id)
         planning = body.spread_id is not None or body.spread_options is not None
         bundle = {"reading": "tarot", "stage": "question_analysis",
-                  **body.model_dump(exclude_none=True, exclude={"draw_reference"})}
+                  **body.model_dump(exclude_none=True, exclude={"draw_reference", "preset_id", "topic"})}
         if body.spread_options:
             bundle["spread_roles"] = {key: PRODUCT_SPREADS[key] for key in body.spread_options}
         elif planning:
@@ -3889,7 +4159,43 @@ def tarot_router(readings):
                     if retry and not known:
                         raise HTTPException(409, "tarot_plan_retry_unavailable")
                     await asyncio.to_thread(plan_attempt, body, key, remember=True)
+                    if readings.library_enabled:
+                        matching = monotonic()
+                        scene_id, reason = tarot_library.match(
+                            body.question, preset_id=body.preset_id, background=body.background,
+                            clarified_question=body.clarified_question,
+                        )
+                        if scene_id:
+                            scene = tarot_library.scene_for(tarot_library.CURRENT_VERSION, scene_id)
+                            if (scene["spread"] in body.spread_options
+                                    and (existing is None or existing["spread_id"] == scene["spread"])):
+                                log_tarot_timing("library_match", scene_id=scene_id, reason=reason, engine="library",
+                                                 duration_ms=round((monotonic() - matching) * 1000, 2))
+                                return await prepare_library(library_question_plan(body, scene_id, scene))
+                            reason = "spread_not_available"
+                        question = body.clarified_question or body.question
+                        quick = quick_tarot_spread(question)
+                        spread = (existing["spread_id"] if existing else
+                                  quick if quick in body.spread_options else default_spread(body))
+                        result = fallback_question_plan(body, spread)
+                        result["plan"].update(source="library", library=TarotLibraryPlan(
+                            scene=tarot_library.ROXY_SCENE, version=tarot_library.CURRENT_VERSION,
+                            topic=body.topic or "general",
+                        ).model_dump())
+                        log_tarot_timing("library_match", scene_id=tarot_library.ROXY_SCENE, reason=reason, engine="library",
+                                         duration_ms=round((monotonic() - matching) * 1000, 2))
+                        return await prepare_library(result)
                     return await prepare_draw()
+
+            async def prepare_library(result):
+                started = monotonic()
+                draft = TarotDrawDraft(
+                    **body.draw_reference.model_dump(), original_question=body.question, background=body.background,
+                    spread_id=result["spread_id"], reading_question=result["plan"]["core_question"], question_plan=result["plan"],
+                )
+                await report_database_call(persist_library_draw, draft, request)
+                locked_spread.set_result(None)
+                return result, f"save_library_plan;dur={(monotonic() - started) * 1000:.1f}"
 
             async def prepare_draw():
                 started = monotonic()
@@ -4040,6 +4346,14 @@ def tarot_router(readings):
             try:
                 formal_id = body.draw_reference.report_id if full_report_test else preview_id
                 using_staged = readings.staged_enabled and body.draw_reference and not full_report_test
+                if using_staged:
+                    def is_library_draw():
+                        with readings.store.connect() as db:
+                            return db.execute("""
+                                SELECT 1 FROM tarot_draw_drafts WHERE report_id=%s AND question_plan->>'source'='library'
+                            """, (formal_id,)).fetchone() is not None
+
+                    using_staged = not await asyncio.to_thread(is_library_draw)
                 if formal_id and not using_staged:
                     network = "tarot:network:" + readings.store.hash(request.client.host if request.client else "unknown")
                     row = await readings.read_formal(body, formal_id, network, on_card=on_card,

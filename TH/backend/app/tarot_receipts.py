@@ -47,6 +47,7 @@ class TarotReceiptInput(TarotOverviewRequest, TarotReportKey):
 class TarotPaymentInput(TarotReceiptInput):
     method: Literal["FM_ANTOM_LINEPAY", "FM_ANTOM_TRUEMONEY"] | None = None
     expected_amount: int | None = Field(gt=0, strict=True)
+    reading_language: Literal["zh", "th"] | None = None
 
 
 class TarotReceiptLookup(Input):
@@ -267,7 +268,7 @@ def tarot_receipt_router(readings, payments):
                            preview_input_hash=input_hash)
 
     async def checkout(body: TarotReceiptInput, request: Request, *, start=False, method=None, expected_amount=None,
-                       started=None, profile=None):
+                       reading_language=None, started=None, profile=None):
         started = started if started is not None else monotonic()
         origin = same_origin(request)
         if not settings.tarot_checkout_enabled or payments.tarot_conversion_mode(origin) == "line_friend":
@@ -398,6 +399,7 @@ def tarot_receipt_router(readings, payments):
                 launch = await payments.start_sunlands_payment(
                     None, method, language, tarot_receipt_hash=request_hash, device_type=device_type,
                     meta_purchase=meta_purchase, resume_only=resume_only, expected_amount=expected_amount,
+                    reading_language=reading_language if body.draw_reference and reading_language != body.language else None,
                     profile=profile, request_started=started,
                 )
             except HTTPException as error:
@@ -440,9 +442,9 @@ def tarot_receipt_router(readings, payments):
         profile = {"fast_path": False}
         token = PAYMENT_REPORT.set(body.report_id)
         try:
-            receipt = TarotReceiptInput.model_validate(body.model_dump(exclude={"method", "expected_amount"}))
+            receipt = TarotReceiptInput.model_validate(body.model_dump(exclude={"method", "expected_amount", "reading_language"}))
             return await checkout(receipt, request, start=True, method=body.method, expected_amount=body.expected_amount,
-                                  started=started, profile=profile)
+                                  reading_language=body.reading_language, started=started, profile=profile)
         finally:
             log_tarot_timing("wallet_start_profile", report_id=body.report_id, duration_ms=elapsed_ms(started), **profile)
             PAYMENT_REPORT.reset(token)
@@ -481,7 +483,11 @@ def tarot_receipt_router(readings, payments):
             result = paid_result(receipt, order, receipt["request_hash"], retry=retry_report)
             if result["state"] == "paid":
                 result["report"] = {name: receipt[name] for name in ("question", "topic", "spread_id", "language", "cards")}
-                result["report"]["created_at"] = json.loads(order["sunlands_order"])["createdAt"]
+                details = json.loads(order["sunlands_order"])
+                reading_language = (details.get("tarotWallet") or {}).get("readingLanguage")
+                if reading_language and result["reading"].get("language") == reading_language:
+                    result["report"]["language"] = reading_language
+                result["report"]["created_at"] = details["createdAt"]
             return observed(result)
         request_hash = store.hash(body.request_key)
         with store.connect() as db:

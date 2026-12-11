@@ -17,6 +17,7 @@ from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_BUTT
 TarotMode = Literal["h5_payment", "line_friend"]
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 PAGE_SIZE = 20
+LINE_AD_PLATFORMS = ("facebook", "instagram")
 USER_ACTIONS = (
     "measurement_start", "question_submitted", "question_skipped", "draw_start", "draw_complete",
     "preview_visible", "full_visible", "button:payment_open", "button:payment_submit", "button:line_open", "button:line_register",
@@ -24,16 +25,19 @@ USER_ACTIONS = (
     "button:draw_card_5", "button:draw_card_6", "button:report_preview_retry",
 )
 
-COHORT = """
+ACTIVITY_COHORT = """
 WITH visits AS MATERIALIZED (
-    SELECT v.id, v.visitor_hash, v.device_type, v.context,
+    SELECT v.id, v.visitor_hash, v.device_type, v.context, ad.platform AS ad_platform,
         EXTRACT(EPOCH FROM COALESCE(v.occurred_at,v.recorded_at))::double precision AS created
     FROM tarot_activity v
+    LEFT JOIN (VALUES ('fb','facebook'),('facebook','facebook'),('ig','instagram'),('instagram','instagram')) ad(tag,platform)
+      ON %(mode)s='line_friend' AND v.context->'attribution'->>'entry'='ad'
+      AND ad.tag=LOWER(BTRIM(v.context->'attribution'->>'source'))
     WHERE v.event='session_opened' AND v.conversion_mode=%(mode)s
       AND COALESCE(v.occurred_at,v.recorded_at) >= to_timestamp(%(start)s)
       AND COALESCE(v.occurred_at,v.recorded_at) < to_timestamp(%(end)s)
       AND (%(device)s='all' OR v.device_type=%(device)s)
-      AND (%(source)s='all' OR CASE WHEN %(source)s='unknown'
+      AND (%(source)s='all' OR ad.platform=%(source)s OR CASE WHEN %(source)s='unknown'
            THEN COALESCE(v.context->'attribution'->>'entry','unknown') IN ('unknown','other')
            ELSE v.context->'attribution'->>'entry'=%(source)s END)
       AND (NOT %(exclude_test)s OR v.context->>'test'='false')
@@ -67,10 +71,11 @@ WITH visits AS MATERIALIZED (
            (ARRAY_AGG(context->'cards' ORDER BY happened DESC, id DESC)
                 FILTER(WHERE event='draw_complete'))[1] AS cards,
            (ARRAY_AGG(report_id ORDER BY happened DESC, id DESC)
-                FILTER(WHERE report_id IS NOT NULL AND event IN ('report_requested','preview_visible',
-                    'full_visible','wallet_link_ready')))[1] AS report_id,
+                FILTER(WHERE report_id IS NOT NULL AND (event IN ('report_requested','preview_visible',
+                    'full_visible','wallet_link_ready') OR (%(mode)s='line_friend' AND event='preview_received'))))[1] AS report_id,
            MIN(happened) FILTER(WHERE event='report_requested') AS requested,
            MAX(happened) FILTER(WHERE event='report_requested') AS latest_request,
+           MAX(happened) FILTER(WHERE event='preview_received') AS preview_received,
            MIN(happened) FILTER(WHERE event='preview_visible') AS preview_at,
            MIN(happened) FILTER(WHERE event='full_visible') AS full_at,
            (ARRAY_AGG((context->>'duration_ms')::int ORDER BY happened, id)
@@ -92,6 +97,11 @@ WITH visits AS MATERIALIZED (
            MIN(happened) FILTER(WHERE event IN ('button:line_open','button:line_register')) AS first_line,
            MAX(happened) FILTER(WHERE event IN ('button:line_open','button:line_register')) AS last_line
     FROM activity WHERE measurement_id IS NOT NULL GROUP BY session_id,visitor_hash,measurement_id
+), preview_displays AS (
+    SELECT session_id,visitor_hash,measurement_id,report_id,MAX(happened) AS latest_preview_display
+    FROM activity
+    WHERE event='preview_visible' AND measurement_id IS NOT NULL AND report_id IS NOT NULL
+    GROUP BY session_id,visitor_hash,measurement_id,report_id
 ), report_ids AS (
     SELECT DISTINCT report_id FROM trials WHERE report_id IS NOT NULL
 ), generation AS (
@@ -114,7 +124,11 @@ WITH visits AS MATERIALIZED (
         FROM report_ids r JOIN tarot_activity a USING (report_id)
         WHERE a.visitor_hash='server'
         GROUP BY a.report_id
-), checkout_owners AS (
+)
+"""
+
+PAYMENT_SETTLEMENT = """
+, checkout_owners AS (
         SELECT DISTINCT ON (a.report_id) a.report_id, a.session_id, a.visitor_hash, a.measurement_id
         FROM report_ids r JOIN tarot_activity a USING (report_id)
         JOIN tarot_activity v ON v.id=a.session_id AND v.visitor_hash=a.visitor_hash
@@ -126,7 +140,9 @@ WITH visits AS MATERIALIZED (
                CASE WHEN verified THEN 'paid'
                     WHEN details->>'state' IN ('ACCESS_DENIED','NOT_SENT') OR details->>'paymentStatus'='CHECK_FAILED' THEN 'failed'
                     WHEN details->'tarotWallet'->'closedBankOrders' IS NOT NULL THEN 'cancelled'
+                    WHEN details->>'tarotPreparationOnly'='true' AND NOT interaction.clicked THEN 'prepared'
                     ELSE 'pending' END AS payment_state,
+               interaction.clicked AS payment_clicked,
                CASE WHEN jsonb_typeof(details->'createdAt')='number' THEN (details->>'createdAt')::double precision END AS order_created,
                CASE WHEN verified AND jsonb_typeof(details->'paidAt')='number' THEN (details->>'paidAt')::double precision END AS paid_at,
                CASE WHEN NOT verified THEN COALESCE(details->'paymentChecks'->-1->>'errorCode',details->>'errorCode') END AS payment_error,
@@ -135,23 +151,61 @@ WITH visits AS MATERIALIZED (
         JOIN tarot_receipts receipt ON receipt.report_id=owner.report_id AND receipt.checkout_requested
         JOIN life_card_payments p ON p.tarot_receipt_hash=receipt.request_hash
         LEFT JOIN tarot_draw_drafts draft ON draft.draft_hash=receipt.staged_draft_hash
+        LEFT JOIN trials trial ON trial.session_id=owner.session_id AND trial.visitor_hash=owner.visitor_hash
+            AND trial.measurement_id=owner.measurement_id
         CROSS JOIN LATERAL (SELECT p.sunlands_order::jsonb AS details) data
-        CROSS JOIN LATERAL (SELECT p.provider_order IS NOT NULL AND details->>'paymentStatus'='PAID' AS verified) result
-), report_facts AS (
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(p.provider_order=p.sunlands_gateway || '/' || p.sunlands_order_number
+                            AND details->>'paymentStatus'='PAID',false) AS verified
+        ) result
+        CROSS JOIN LATERAL (
+            -- A returning visit can start payment for the original report.
+            SELECT COALESCE(trial.payment_clicks,0)>0 OR EXISTS (
+                SELECT 1 FROM tarot_activity click
+                JOIN tarot_activity visit ON visit.id=click.session_id AND visit.visitor_hash=click.visitor_hash
+                WHERE click.report_id=owner.report_id AND click.visitor_hash=owner.visitor_hash
+                  AND click.event='button:payment_open' AND visit.event='session_opened'
+                  AND visit.conversion_mode='h5_payment'
+            ) AS clicked
+        ) interaction
+)
+"""
+
+# LINE reporting can use a login with access to the activity table alone.
+LINE_SETTLEMENT = """
+, settlement AS (
+    SELECT NULL::text AS report_id, NULL::uuid AS session_id, NULL::text AS visitor_hash,
+           NULL::uuid AS measurement_id, NULL::text AS reference, NULL::bigint AS amount,
+           NULL::bigint AS paid_amount, NULL::text AS payment_state, FALSE AS payment_clicked,
+           NULL::double precision AS order_created,
+           NULL::double precision AS paid_at, NULL::text AS payment_error, NULL::boolean AS full_stored
+    WHERE FALSE
+)
+"""
+
+REPORT_COHORT = """
+, report_facts AS (
     SELECT t.*, d.visible_ms, COALESCE(d.last_active,to_timestamp(v.created)) AS last_active,
            (SELECT MIN(click_at) FROM unnest(t.payment_times) AS clicks(click_at)
               WHERE click_at >= LEAST(t.preview_at,t.full_at)) AS payment_after_view,
            COALESCE(d.last_action,'session_opened') AS last_action,
            COALESCE(d.last_action_at,to_timestamp(v.created)) AS last_action_at,
            d.last_page,d.page_active,d.last_checkpoint,
-           v.created,v.id AS visit_id,v.device_type,v.context AS visit_info,v.visitor_hash AS visitor,
-           generation.preview_started,generation.preview_ok,generation.preview_failed,generation.generation_ms,
+           v.created,v.id AS visit_id,v.device_type,v.context AS visit_info,v.visitor_hash AS visitor,v.ad_platform,
+           generation.preview_started,
+           CASE WHEN %(mode)s='line_friend' THEN GREATEST(generation.preview_ok,t.preview_received)
+                ELSE generation.preview_ok END AS preview_ok,
+           display.latest_preview_display,
+           generation.preview_failed,generation.generation_ms,
            generation.full_started,generation.full_ok,generation.full_failed,generation.full_ms,
            settlement.reference,settlement.amount,settlement.paid_amount,settlement.payment_state,
+           COALESCE(t.payment_clicks,0)>0 OR COALESCE(settlement.payment_clicked,false) AS payment_clicked,
            settlement.order_created,settlement.paid_at,settlement.payment_error,settlement.full_stored
     FROM visits v
     LEFT JOIN trials t ON t.session_id=v.id AND t.visitor_hash=v.visitor_hash
     LEFT JOIN dwell d ON d.session_id=v.id AND d.visitor_hash=v.visitor_hash
+    LEFT JOIN preview_displays display ON display.session_id=t.session_id AND display.visitor_hash=t.visitor_hash
+        AND display.measurement_id=t.measurement_id AND display.report_id=t.report_id
     LEFT JOIN generation ON generation.report_id=t.report_id
     LEFT JOIN settlement ON settlement.report_id=t.report_id AND settlement.session_id=t.session_id
         AND settlement.visitor_hash=t.visitor_hash AND settlement.measurement_id=t.measurement_id
@@ -162,7 +216,10 @@ WITH visits AS MATERIALIZED (
                 WHEN last_page='report' AND page_active='true'
                      AND last_checkpoint >= CURRENT_TIMESTAMP - INTERVAL '60 seconds' THEN 'reading'
                 WHEN page_active='false' THEN 'away' ELSE 'unconverted' END AS visit_state,
-           CASE WHEN GREATEST(latest_request,preview_started) > GREATEST(preview_ok,preview_failed,client_failed_at) THEN 'generating'
+           -- A matching browser display can confirm completion despite browser and server clock differences.
+           CASE WHEN latest_preview_display >= GREATEST(latest_request,client_failed_at)
+                    AND preview_ok >= GREATEST(preview_ok,preview_started,preview_failed) THEN 'ready'
+             WHEN GREATEST(latest_request,preview_started) > GREATEST(preview_ok,preview_failed,client_failed_at) THEN 'generating'
              WHEN preview_ok IS NOT NULL AND preview_ok>=GREATEST(preview_ok,preview_failed,client_failed_at) THEN 'ready'
              WHEN preview_failed IS NOT NULL OR client_failed_at IS NOT NULL THEN 'failed'
              WHEN requested IS NOT NULL OR preview_started IS NOT NULL THEN 'generating' ELSE 'none' END AS report_state,
@@ -186,7 +243,8 @@ METRICS = """
       COUNT(DISTINCT visitor) FILTER(WHERE drawn IS NOT NULL) AS drawn,
       COUNT(DISTINCT visitor) FILTER(WHERE report_state='ready') AS generated,
       COUNT(DISTINCT visitor) FILTER(WHERE preview_at IS NOT NULL OR full_at IS NOT NULL) AS viewed,
-      COUNT(DISTINCT visitor) FILTER(WHERE payment_clicks>0) AS pay_clicked,
+      COUNT(DISTINCT visitor) FILTER(WHERE payment_clicked) AS pay_clicked,
+      COUNT(DISTINCT visitor) FILTER(WHERE payment_clicked AND payment_state='paid') AS pay_clicked_paid,
       COUNT(DISTINCT visitor) FILTER(WHERE payment_state='paid') AS paid,
       COALESCE(SUM(paid_amount),0) AS paid_amount,
       COUNT(DISTINCT visitor) FILTER(WHERE line_clicks>0) AS line_clicked,
@@ -210,7 +268,7 @@ DISPLAY_COLUMNS = """
     EXTRACT(EPOCH FROM preview_at)::double precision AS preview_at,
     EXTRACT(EPOCH FROM last_active)::double precision AS last_active,
     EXTRACT(EPOCH FROM last_action_at)::double precision AS last_action_at,
-    payment_clicks, EXTRACT(EPOCH FROM first_payment)::double precision AS first_payment,
+    payment_clicked, payment_clicks, EXTRACT(EPOCH FROM first_payment)::double precision AS first_payment,
     reference,amount,paid_amount,payment_state,order_created,paid_at,payment_error,wallet_link_ms,wallet_channel,
     wallet_navigation,wallet_returned,full_state,full_ms,full_visible,line_clicks,
     EXTRACT(EPOCH FROM first_line)::double precision AS first_line,
@@ -225,13 +283,15 @@ class TarotJourneyFilters(Input):
     end_date: date | None = None
     path: Literal["all", "draw_first", "question_first"] = "all"
     device: Literal["all", "mobile", "desktop", "tablet", "unknown"] = "all"
-    source: Literal["all", "ad", "organic", "direct", "unknown", "other"] = "all"
-    conversion: Literal["all", "none", "pending", "paid", "failed", "cancelled", "clicked", "not_clicked"] = "all"
+    source: Literal["all", "ad", "organic", "direct", "unknown", "other", "facebook", "instagram"] = "all"
+    conversion: Literal["all", "none", "prepared", "pending", "paid", "failed", "cancelled", "clicked", "not_clicked"] = "all"
     exclude_test: bool = True
     sort: Literal["recent", "oldest", "report_time", "stay", "amount"] = "recent"
     page: int = Field(default=1, ge=1, le=100000)
 
     def params(self, visit=None):
+        if self.mode != "line_friend" and self.source in LINE_AD_PLATFORMS:
+            raise HTTPException(422, "admin_tarot_source_invalid")
         today = datetime.now(SHANGHAI).date()
         if self.period == "custom":
             start, end = self.start_date, self.end_date
@@ -327,13 +387,30 @@ SELECT pagination.*,
       WHERE (event='session_opened' AND conversion_mode IS NULL OR event='visit' AND session_id IS NULL)
         AND COALESCE(occurred_at,recorded_at)>=to_timestamp(%(start)s)
         AND COALESCE(occurred_at,recorded_at)<to_timestamp(%(end)s)) AS unknown_visits
+    {ad_platforms}
 FROM pagination
 """
 
+LINE_AD_SUMMARY = """
+    , COALESCE((SELECT jsonb_agg(ad ORDER BY platform) FROM (
+        SELECT ad_platform AS platform,
+               COUNT(DISTINCT visit_id) AS visits, COUNT(DISTINCT visitor) AS visitors,
+               COUNT(*) FILTER(WHERE drawn IS NOT NULL) AS draws,
+               COUNT(DISTINCT visitor) FILTER(WHERE drawn IS NOT NULL) AS drawn_visitors,
+               COUNT(DISTINCT report_id) FILTER(WHERE report_state='ready') AS reports,
+               COUNT(DISTINCT visitor) FILTER(WHERE report_id IS NOT NULL AND report_state='ready') AS report_visitors,
+               COALESCE(SUM(line_clicks),0) AS line_clicks,
+               COUNT(DISTINCT visitor) FILTER(WHERE line_clicks>0) AS line_visitors
+        FROM filtered WHERE ad_platform IS NOT NULL GROUP BY ad_platform
+    ) ad), '[]'::jsonb) AS ad_platforms
+"""
 
-def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=False):
+
+def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=False, include_line_history=False):
     params = filters.params(visit)
     order = ORDERS[filters.sort] + ",visit_id,measurement_id"
+    settlement = PAYMENT_SETTLEMENT if filters.mode == "h5_payment" else LINE_SETTLEMENT
+    cohort = ACTIVITY_COHORT + settlement + REPORT_COHORT
     with store.connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         db.execute("SET LOCAL statement_timeout = '12s'")
@@ -347,7 +424,7 @@ def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=Fa
                 lost = " ".join(f"WHEN NOT COALESCE({test},false) THEN '{previous}'"
                                 for (previous, _), (_, test) in zip(steps, steps[1:]))
                 extra = f", CASE WHEN visit_state='lost' THEN CASE {lost} END END AS lost_after"
-            query = sql.SQL(COHORT + " SELECT " + DISPLAY_COLUMNS + extra + " FROM filtered ORDER BY {} LIMIT %(limit)s")
+            query = sql.SQL(cohort + " SELECT " + DISPLAY_COLUMNS + extra + " FROM filtered ORDER BY {} LIMIT %(limit)s")
             rows = db.execute(query.format(sql.SQL(order)), {**params, "limit": 10001 if export else 200}).fetchall()
             if export:
                 if len(rows) > 10000:
@@ -396,10 +473,20 @@ def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=Fa
                 timeline.sort(key=lambda e: e["at"])
             return {"visits": rows, "timeline": timeline}
         sequence, query = funnel_sql(filters)
-        dashboard = db.execute(sql.SQL(COHORT + DASHBOARD).format(order=sql.SQL(order), columns=sql.SQL(DISPLAY_COLUMNS),
-                               metrics=sql.SQL(METRICS), funnel=sql.SQL(query)),
+        dashboard = db.execute(sql.SQL(cohort + DASHBOARD).format(order=sql.SQL(order), columns=sql.SQL(DISPLAY_COLUMNS),
+                               metrics=sql.SQL(METRICS), funnel=sql.SQL(query),
+                               ad_platforms=sql.SQL(LINE_AD_SUMMARY if filters.mode == "line_friend" else "")),
                                {**params, "limit": PAGE_SIZE,
                                 "events": [*TAROT_PAGES, *TAROT_ACTIONS, *sorted(TAROT_BUTTON_EVENTS)]}).fetchone()
+        if include_line_history and filters.source not in LINE_AD_PLATFORMS:
+            # Older events have no visit ID, so only the date range applies to these totals.
+            dashboard["line_history"] = db.execute("""
+                SELECT event, COUNT(*) AS times, COUNT(DISTINCT visitor_hash) AS people
+                FROM tarot_activity
+                WHERE session_id IS NULL AND event IN ('visit','reveal','line_open_clicked')
+                  AND recorded_at >= to_timestamp(%(start)s) AND recorded_at < to_timestamp(%(end)s)
+                GROUP BY event
+            """, params).fetchall()
     summary, funnel = dashboard["summary"], dashboard["funnel"]
     flow = []
     for i, step in enumerate(sequence):

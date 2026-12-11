@@ -23,6 +23,7 @@ from backend.app.i18n import MESSAGES
 from backend.app.landing_features import ALL_ASTRO_BUTTONS, VISIT_RETENTION_SECONDS, owner_for
 from backend.app.life_reports import LifeInput
 from backend.app.schemas import H5AppLoginInput, Input
+from backend.app.storage import Storage
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGES
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 from backend.app.tarot_readings import TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED
@@ -224,6 +225,19 @@ class H5Admin:
     def __init__(self, store, settings, reports, *, tarot_readings=None):
         self.tarot_readings = tarot_readings
         self.store, self.settings, self.reports = store, settings, reports
+        line_database_url = settings.admin_tarot_line_database_url
+        self.tarot_line_store = Storage(line_database_url) if line_database_url else None
+
+    def tarot_journeys(self, filters, *, visit=None, export=False):
+        line_store = self.tarot_line_store if filters.mode == "line_friend" else None
+        try:
+            return query_journeys(line_store or self.store, filters, visit=visit, export=export,
+                                  include_line_history=line_store is not None)
+        except psycopg.Error:
+            if line_store is None:
+                raise
+            logger.warning("LINE Tarot analytics database query failed")
+            raise HTTPException(503, "admin_tarot_line_data_unavailable") from None
 
     def record_failure(self, request, status, duration_ms):
         route = request.scope.get("route")
@@ -1170,17 +1184,17 @@ def admin_data_router(service, auth, *, natal_host=None):
         return service.tarot_activity(days, page)
 
     def tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
-        return query_journeys(service.store, filters)
+        return service.tarot_journeys(filters)
 
     def export_tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
-        rows = query_journeys(service.store, filters, export=True)
+        rows = service.tarot_journeys(filters, export=True)
         return Response(journey_excel(rows, filters.mode),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="tarot-{filters.mode}.xlsx"',
                                  "Cache-Control": "no-store"})
 
     def tarot_journey(visit: UUID, filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
-        return query_journeys(service.store, filters, visit=visit)
+        return service.tarot_journeys(filters, visit=visit)
 
     @router.get("/ad-funnel")
     def ad_funnel(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):

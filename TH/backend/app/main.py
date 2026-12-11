@@ -138,7 +138,8 @@ def create_app(settings: Settings | None = None):
     app.include_router(life_report_router(life_reports))
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
     tarot_readings = TarotReadings(store, settings, model_slots)
-    app.include_router(tarot_router(tarot_readings))
+    tarot_mode = life_reports.card_payments.tarot_conversion_mode
+    app.include_router(tarot_router(tarot_readings, mode_for_origin=tarot_mode))
     app.include_router(tarot_receipt_router(tarot_readings, life_reports.card_payments))
     if settings.tarot_payment_test_mode:
         from .local_payment_test import local_wallet_router
@@ -146,7 +147,7 @@ def create_app(settings: Settings | None = None):
     app.include_router(tarot_activity_router(
         store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
-        mode_for_origin=life_reports.card_payments.tarot_conversion_mode,
+        mode_for_origin=tarot_mode,
         internal_visitors=frozenset(settings.tarot_internal_visitor_hashes),
     ))
     app.state.h5_admin = H5Admin(store, settings, life_reports, tarot_readings=tarot_readings)
@@ -291,6 +292,9 @@ def create_app(settings: Settings | None = None):
                 bucket.popleft()
             # Report creation/listing has its own allowance; payment and other routes keep their limit.
             limit = 120 if telemetry else settings.life_requests_per_minute if request.url.path == "/api/life-reports" else 30
+            if request.method == "POST" and request.url.path == "/api/tarot/draw-drafts":
+                # A report now confirms each of its three picks on the same endpoint.
+                limit *= 3
             # Each ZX admin request verifies its existing central session over the private network.
             if settings.admin_zx_host and request.method == "GET" and request.url.path == "/api/admin/session":
                 limit = 240
