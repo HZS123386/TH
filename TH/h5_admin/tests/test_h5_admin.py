@@ -109,6 +109,77 @@ def test_admin_data_requires_separate_login_and_static_page_has_no_business_data
     assert http.get("/api/admin/report-buttons").status_code == 403
 
 
+def test_natal_line_friends_counts_paid_clicks_and_ordered_visits_in_its_own_database(admin):
+    from fastapi import FastAPI
+
+    from backend.app.storage import Storage
+    from backend.tests.postgres_fixture import isolated_database
+
+    _, app = admin
+    auth = app.state.h5_admin
+    day = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=1)
+    base = datetime.combine(day, datetime.min.time(), ZoneInfo("Asia/Shanghai")).timestamp() + 3600
+    form = ("birth_form", "view")
+    click = ("birth_form", "click_generate_report")
+    submit = ("birth_form", "generate")
+    preview = ("preview_report", "report_ready")
+    line = ("preview_report", "click_line")
+
+    def visit(store, identifier, owner, source, campaign, device, events):
+        page_ids = {page: str(uuid4()) for page, _ in events}
+        with store.connect() as db:
+            db.execute("""
+                INSERT INTO landing_visits(id,owner,source,campaign,visited_at,device_type,last_activity_at)
+                VALUES(%s,%s,%s,%s,%s,%s,%s)
+            """, (identifier, owner, source, campaign, base, device, base + len(events)))
+            db.cursor().executemany("""
+                INSERT INTO landing_visit_activity(visit_id,sequence,page_view_id,page,action,state,kind,
+                    occurred_at,received_at,visible_ms) VALUES(%s,%s,%s,%s,%s,'visible','action',%s,%s,%s)
+            """, [(identifier, n, page_ids[page], page, action, base+n, base+n+0.1, n*1000)
+                  for n, (page, action) in enumerate(events, 1)])
+
+    visit(auth.store, "other-product", "other-owner", "fb", "120002", "mobile", [form, click, preview, line])
+    with isolated_database() as natal_url:
+        natal_store = Storage(natal_url)
+        visit(natal_store, "natal-fb", "one", "fb", "120001", "mobile", [form, click, submit, preview, line, line])
+        visit(natal_store, "natal-fb-return", "one", "FB", "120001", "mobile", [form])
+        visit(natal_store, "natal-ig-out-of-order", "two", "ig", "120001", "desktop", [form, preview, click, line])
+        visit(natal_store, "natal-ig-drop", "three", "instagram", "120001", "mobile", [form])
+        visit(natal_store, "not-paid", "organic-owner", "fb", "internal-test", "mobile", [form, line])
+        visit(natal_store, "other-platform", "other-platform-owner", "tiktok", "120001", "mobile", [form, line])
+        with natal_store.connect() as db:
+            db.execute("""
+                INSERT INTO life_reports(id,owner,fingerprint,input,chart,created,preview,preview_state)
+                VALUES('natal-ready','one','natal','{}','{}',%s,'{}','ready')
+            """, (base+4,))
+            db.execute("INSERT INTO landing_visit_reports(visit_id,report_id) VALUES('natal-fb','natal-ready')")
+
+        shared = FastAPI()
+        natal = admin_service.H5Admin(natal_store, auth.settings, auth.reports)
+        shared.include_router(admin_service.admin_router(auth, natal, natal_host="testserver"))
+        with TestClient(shared, base_url="https://testserver") as http:
+            path = "/api/admin/natal/line-friends"
+            dates = {"start_date": str(day), "end_date": str(day)}
+            assert http.get(path, params=dates).status_code == 401
+            login(http, "support-test")
+            assert http.get(path, params=dates).status_code == 403
+            login(http)
+            response = http.get(path, params=dates)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["total"] == 4 and data["summary"]["visitors"] == 3
+            assert data["summary"]["line_clicks"] == 3 and data["summary"]["line_people"] == 2
+            assert data["summary"]["ready_people"] == 1 and data["summary"]["wait_ms"] == 1000
+            assert [step["reached"] for step in data["funnel"]] == [3, 2, 1, 1]
+            assert [step["lost"] for step in data["funnel"]] == [1, 1, 0, None]
+            assert [(row["source"], row["line_clicks"]) for row in data["sources"]] == [("facebook", 2), ("instagram", 1)]
+            clicked = http.get(path, params={**dates, "source": "facebook", "device": "mobile", "conversion": "clicked"}).json()
+            assert [row["visit_id"] for row in clicked["items"]] == ["natal-fb"]
+            assert http.get(path, params={**dates, "source": "organic"}).status_code == 422
+            assert http.get("/api/admin/line-friends", params=dates).status_code == 404
+            assert http.get("https://other.test" + path, params=dates).status_code == 404
+
+
 def test_report_buttons_count_clicks_and_dedupe_each_browser_across_visits(admin):
     http, app = admin
     yesterday = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=1)

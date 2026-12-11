@@ -1,8 +1,11 @@
-import {FormEvent, PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState} from 'react';
+import {FormEvent, useEffect, useMemo, useRef, useState} from 'react';
 import type {LifeReport, NatalFocus} from '../lib/lifeReport';
+import cityStarters from './birth-city-starters.json';
 
 type Language='zh'|'th'|'en'|'vi'|'my'|'km'|'lo'|'ms'|'id';
 type Place={id:string;countryCode:string;timeZone:string;nameEnglish:string;nameChinese?:string;nameThai?:string;provinceNameEnglish?:string;provinceNameChinese?:string;provinceNameThai?:string};
+type CityResult={key:string;items:Place[]|null};
+type CityTouch={pointer:number;y:number;scroll:number;moved:boolean;button:HTMLButtonElement;place:Place};
 type Copy={jy:Record<string,any>;ui:Record<string,string>;marriage:{title:string;form_hint:string};generation:Record<string,string>;themes:string[][]};
 type Picker='date'|'time'|null;
 const countries:Record<Language,string>={th:'TH',en:'SG',zh:'CN',vi:'VN',my:'MM',km:'KH',lo:'LA',ms:'MY',id:'ID'};
@@ -11,6 +14,9 @@ const noticeVersion='h5-data-use-3';
 const focusOptions: NatalFocus[] = ['relationship', 'career', 'wealth', 'general'];
 const submissionKey='fate-birth-submission';
 const submissionBudgetMs = 17000;
+const cityRequestTimeoutMs = 5000;
+const firstCities: Record<string, Place[]> = cityStarters;
+const emptyCityList: Place[] = [];
 
 function savedSubmission() {
   try {
@@ -61,20 +67,99 @@ export default function BirthForm(){
   const requestedFocus = params.get('focus') || params.get('topic');
   const focus = focusOptions.find(item => item === requestedFocus) || (career ? 'career' : 'relationship');
   const [languageOpen,setLanguageOpen]=useState(false);const [date,setDate]=useState('');const [time,setTime]=useState('');const [unknown,setUnknown]=useState(false);const [picker,setPicker]=useState<Picker>(null);
-  const [city,setCity]=useState('');const [place,setPlace]=useState<Place|null>(null);const [options,setOptions]=useState<Place[]>([]);const [optionsOpen,setOptionsOpen]=useState(false);const [searching,setSearching]=useState(false);const [searchError,setSearchError]=useState(false);const [searchNonce,setSearchNonce]=useState(0);const [message,setMessage]=useState('');const [busy,setBusy]=useState(false);const abort=useRef<AbortController|undefined>(undefined);const cityRef=useRef<HTMLInputElement>(null);const blockedClick=useRef({until:0,x:0,y:0});
+  const [city,setCity]=useState('');const [place,setPlace]=useState<Place|null>(null);const [optionsOpen,setOptionsOpen]=useState(false);const [searchNonce,setSearchNonce]=useState(0);const [cityResult,setCityResult]=useState<CityResult|null>(null);const [message,setMessage]=useState('');const [busy,setBusy]=useState(false);const cityRef=useRef<HTMLInputElement>(null);const blockedClick=useRef({until:0,x:0,y:0});
+  const cityTouch=useRef<CityTouch|null>(null);
   useEffect(()=>{const close=(event:KeyboardEvent)=>{if(event.key!=='Escape')return;setLanguageOpen(false);setOptionsOpen(false);setPicker(null)};document.addEventListener('keydown',close);return()=>document.removeEventListener('keydown',close)},[]);
   const country=countries[language];const maxDate=today(place?.timeZone);const words={...copy.jy,...copy.jy.portrait,formTitle:!career&&language!=='zh'?copy.marriage.title:copy.jy.formTitle,formCaption:!career&&language!=='zh'?copy.marriage.form_hint:copy.jy.formCaption};
+  const cityQuery=city.trim();
+  const cityRequestKey=`${country}:${searchNonce}:${cityQuery}`;
+  const currentCityResult=cityResult?.key===cityRequestKey ? cityResult : null;
+  // Show the current country's first options before the directory request completes.
+  const options=currentCityResult?.items ?? (cityQuery ? emptyCityList : firstCities[country] ?? emptyCityList);
+  const searching=!currentCityResult && options.length===0;
+  const searchError=currentCityResult?.items===null;
   const placeName=(item:Place)=>language==='zh'?item.nameChinese||item.nameEnglish:language==='th'?item.nameThai||item.nameEnglish:item.nameEnglish;
   const actionTopic=topic==='career'?'life':topic;const action=copy.jy.topics[actionTopic].action;
   const dateLabel=date?new Intl.DateTimeFormat(language,{year:'numeric',month:'long',day:'numeric',calendar:'gregory',timeZone:'UTC'}).format(new Date(date+'T00:00:00Z')):copy.jy.dateParts.placeholder;
   useEffect(()=>{const host=document.getElementById('fate-birth');if(host)host.hidden=false;document.documentElement.setAttribute('data-birth-visible','');window.fateBoot?.ready?.();return()=>document.documentElement.removeAttribute('data-birth-visible')},[]);
   useEffect(()=>{document.documentElement.lang=language;document.title=copy.jy.title;const url=new URL(location.href);url.searchParams.set('lang',language);history.replaceState(history.state,'',url);setPlace(null);setCity('');setOptionsOpen(false)},[language]);
   useEffect(()=>{if(!optionsOpen)return;const keep=()=>cityRef.current?.scrollIntoView({block:'center',behavior:'auto'});requestAnimationFrame(keep);const viewport=window.visualViewport;viewport?.addEventListener('resize',keep);return()=>viewport?.removeEventListener('resize',keep)},[optionsOpen]);
-  useEffect(()=>{if(optionsOpen){setSearchError(false);setSearching(true)}},[city,country,optionsOpen,searchNonce]);
-  useEffect(()=>{if(!optionsOpen)return;const controller=new AbortController();abort.current?.abort();abort.current=controller;const timer=setTimeout(async()=>{setSearching(true);setSearchError(false);try{const query=new URLSearchParams({country,level:['CN','TH'].includes(country)?'locality':'city',query:city.trim(),offset:'0'});const response=await fetch('/api/thai-locations?'+query,{signal:controller.signal});if(!response.ok)throw Error();const result=await response.json();if(!Array.isArray(result?.items))throw SyntaxError('places');if(!controller.signal.aborted)setOptions(result.items.filter((item:Place)=>item.countryCode===country))}catch(error){if(!controller.signal.aborted){setSearchError(true);setOptions([]);setMessage(copy.ui.network);window.fateH5?.trackFailure?.('/api/thai-locations',error instanceof SyntaxError?'badResult':'network','GET')}}finally{if(!controller.signal.aborted)setSearching(false)}},city?180:0);return()=>{clearTimeout(timer);controller.abort()}},[city,country,optionsOpen,searchNonce]);
+  useEffect(() => {
+    if (!optionsOpen) return;
+    const controller=new AbortController();
+    let active=true;
+    let deadline:number|undefined;
+    const debounce=window.setTimeout(async () => {
+      deadline=window.setTimeout(() => controller.abort(),cityRequestTimeoutMs);
+      try {
+        const params=new URLSearchParams({country,level:['CN','TH'].includes(country)?'locality':'city',query:cityQuery,offset:'0'});
+        const response=await fetch('/api/thai-locations?'+params,{signal:controller.signal});
+        if (!response.ok) throw Error('city_directory');
+        const result=await response.json();
+        if (!Array.isArray(result?.items)) throw SyntaxError('places');
+        if (active) setCityResult({key:cityRequestKey,items:result.items.filter((item:Place)=>item.countryCode===country)});
+      } catch (error) {
+        if (!active) return;
+        setCityResult({key:cityRequestKey,items:null});
+        window.fateH5?.trackFailure?.('/api/thai-locations',error instanceof SyntaxError?'badResult':'network','GET');
+      } finally {
+        window.clearTimeout(deadline);
+      }
+    },cityQuery?180:0);
+    return () => {
+      active=false;
+      window.clearTimeout(debounce);
+      window.clearTimeout(deadline);
+      controller.abort();
+    };
+  },[cityRequestKey,cityQuery,country,optionsOpen]);
   const choose=(item:Place,point?:{x:number;y:number},trusted=false)=>{if(trusted)try{window.fateH5?.trackButtonClick?.('birth_city_choose')}catch{};if(point)blockedClick.current={until:performance.now()+500,...point};setPlace(item);setCity(placeName(item));setOptionsOpen(false);setMessage('');cityRef.current?.blur()};
   useEffect(()=>{const block=(event:MouseEvent)=>{const pending=blockedClick.current;if(performance.now()>=pending.until)return;const nearby=Math.hypot(event.clientX-pending.x,event.clientY-pending.y)<40;if(!nearby)return;blockedClick.current.until=0;event.preventDefault();event.stopImmediatePropagation()};document.addEventListener('click',block,true);return()=>document.removeEventListener('click',block,true)},[]);
-  useEffect(()=>{const menu=document.getElementById('birth-options');if(!menu)return;let gesture:{pointer:number;y:number;scroll:number;moved:boolean;index:number}|undefined;const down=(event:PointerEvent)=>{if(event.pointerType==='mouse')return;const button=(event.target as Element).closest<HTMLButtonElement>('button[role="option"]');if(!button)return;gesture={pointer:event.pointerId,y:event.clientY,scroll:menu.scrollTop,moved:false,index:[...menu.querySelectorAll('button[role="option"]')].indexOf(button)};try{menu.setPointerCapture(event.pointerId)}catch{}};const move=(event:PointerEvent)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const delta=gesture.y-event.clientY;if(Math.abs(delta)>6)gesture.moved=true;if(!gesture.moved)return;menu.scrollTop=gesture.scroll+delta;event.preventDefault();event.stopPropagation()};const finish=(event:PointerEvent,cancelled=false)=>{if(!gesture||gesture.pointer!==event.pointerId)return;const {moved,index}=gesture;gesture=undefined;try{menu.releasePointerCapture(event.pointerId)}catch{}event.preventDefault();event.stopPropagation();if(cancelled||moved)return;if(index>=0&&options[index])choose(options[index],{x:event.clientX,y:event.clientY},event.isTrusted)};const up=(event:PointerEvent)=>finish(event);const cancel=(event:PointerEvent)=>finish(event,true);menu.addEventListener('pointerdown',down);menu.addEventListener('pointermove',move,{passive:false});menu.addEventListener('pointerup',up);menu.addEventListener('pointercancel',cancel);return()=>{menu.removeEventListener('pointerdown',down);menu.removeEventListener('pointermove',move);menu.removeEventListener('pointerup',up);menu.removeEventListener('pointercancel',cancel)}},[options,language]);
+  useEffect(() => {
+    const menu=document.getElementById('birth-options');
+    if (!menu) return;
+    const down=(event:PointerEvent) => {
+      if (event.pointerType==='mouse') return;
+      const button=(event.target as Element).closest<HTMLButtonElement>('button[role="option"]');
+      const place=options.find(item=>item.id===button?.dataset.cityId);
+      if (!button || !place) return;
+      // The full directory can arrive between pressing and releasing an option.
+      cityTouch.current={pointer:event.pointerId,y:event.clientY,scroll:menu.scrollTop,moved:false,button,place};
+      try { menu.setPointerCapture(event.pointerId); } catch {}
+    };
+    const move=(event:PointerEvent) => {
+      const touch=cityTouch.current;
+      if (!touch || touch.pointer!==event.pointerId) return;
+      const delta=touch.y-event.clientY;
+      if (Math.abs(delta)>6) touch.moved=true;
+      if (!touch.moved) return;
+      menu.scrollTop=touch.scroll+delta;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    const finish=(event:PointerEvent,cancelled=false) => {
+      const touch=cityTouch.current;
+      if (!touch || touch.pointer!==event.pointerId) return;
+      cityTouch.current=null;
+      try { menu.releasePointerCapture(event.pointerId); } catch {}
+      event.preventDefault();
+      event.stopPropagation();
+      if (cancelled || touch.moved || menu.hidden || !menu.contains(touch.button)) return;
+      choose(touch.place,{x:event.clientX,y:event.clientY},event.isTrusted);
+    };
+    const up=(event:PointerEvent)=>finish(event);
+    const cancel=(event:PointerEvent)=>finish(event,true);
+    menu.addEventListener('pointerdown',down);
+    menu.addEventListener('pointermove',move,{passive:false});
+    menu.addEventListener('pointerup',up);
+    menu.addEventListener('pointercancel',cancel);
+    return () => {
+      menu.removeEventListener('pointerdown',down);
+      menu.removeEventListener('pointermove',move);
+      menu.removeEventListener('pointerup',up);
+      menu.removeEventListener('pointercancel',cancel);
+    };
+  },[options,language]);
   const visit=()=>{try{return JSON.parse(window.fateH5?.visitContext?.()||'{}')}catch{return {}}};
   const track=(action:string)=>{try{const context=visit();const owner=context.id&&window.fateH5?.ownerKey?.();if(owner)window.fateH5?.trackActivity?.(JSON.stringify({...context,activity:{page:'birth_form',action}}),owner,'/api/landing/visits')}catch{}};
   const arrivalRecorded = useRef(false);
@@ -234,7 +319,6 @@ export default function BirthForm(){
     })();
     return () => { active = false; };
   },[]);
-  const optionPointer=(_event:ReactPointerEvent<HTMLButtonElement>,_item:Place)=>{};
   return <><header className="birth-header"><div className="birth-brand">✦ FATE</div><div id="birth-language-picker"><button type="button" id="birth-language" data-astro-button="birth_language" aria-haspopup="listbox" aria-expanded={languageOpen} disabled={busy} onClick={()=>setLanguageOpen(value=>!value)}>{languages.find(item=>item.id===language)?.label}</button><div id="birth-languages" role="listbox" hidden={!languageOpen}>{languages.map(item=><button type="button" key={item.id} data-language={item.id} data-astro-button={'birth_language_'+item.id} aria-current={item.id===language} onClick={()=>{setLanguage(item.id);setLanguageOpen(false)}}>{item.label}</button>)}</div></div></header><div id="birth-content"><section className="birth-portrait"><img src="assets/assets/images/astrologer-900.webp" alt="" width="1199" height="1312" decoding="async"/><div className="birth-name"><strong>{words.name}</strong><small>{words.role}</small></div><div className="birth-caption"><h1>{words.headline}</h1><p>{words.note}</p></div></section><form id="birth-form" noValidate onSubmit={submit}><h2>{words.formTitle}</h2><p className="birth-hint">{words.formCaption}</p><label htmlFor="birth-date-trigger"><span id="birth-date-label">{copy.jy.date}</span><small>{copy.jy.calendar}</small></label><input id="birth-date" type="date" min="1901-01-01" max={maxDate} value={date} readOnly required hidden/><button className="birth-picker-trigger" id="birth-date-trigger" data-astro-button="birth_date_open" type="button" aria-haspopup="dialog" aria-controls="birth-picker" aria-labelledby="birth-date-label birth-date-value" disabled={busy} onClick={()=>setPicker('date')}><span id="birth-date-value">{dateLabel}</span><span className="birth-picker-icon birth-picker-calendar" aria-hidden="true"/></button><div className="birth-row"><label id="birth-time-label" htmlFor="birth-time-trigger">{copy.jy.time}</label><label className="birth-check"><input type="checkbox" id="birth-unknown" data-astro-button="birth_unknown_time" checked={unknown} disabled={busy} onChange={event=>setUnknown(event.target.checked)}/><span>{copy.jy.unknown}</span></label></div><input id="birth-time" type="time" value={time} readOnly required hidden disabled={unknown}/><button className="birth-picker-trigger" id="birth-time-trigger" data-astro-button="birth_time_open" type="button" aria-haspopup="dialog" aria-controls="birth-picker" aria-labelledby="birth-time-label birth-time-value" disabled={unknown||busy} onClick={()=>setPicker('time')}><span id="birth-time-value">{time||'--:--'}</span><span className="birth-picker-icon birth-picker-clock" aria-hidden="true"/></button><label htmlFor="birth-city">{copy.jy.city}</label><div className={`birth-location ${optionsOpen?'options-open':''}`}><div id="birth-options-shield" aria-hidden="true" hidden={!optionsOpen}
     onPointerDown={event=>{
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -246,6 +330,12 @@ export default function BirthForm(){
       event.stopPropagation();
       // Focusing the city field can scroll the shield under a press that began on the input.
       if (event.currentTarget.hasPointerCapture(event.pointerId)) setOptionsOpen(false);
-    }}/><input ref={cityRef} id="birth-city" data-astro-button="birth_city_open" type="search" role="combobox" aria-autocomplete="list" aria-controls="birth-options" aria-expanded={optionsOpen} maxLength={80} autoComplete="off" required disabled={busy} placeholder={copy.jy.citySearch} value={city} onFocus={()=>setOptionsOpen(true)} onClick={()=>setOptionsOpen(true)} onChange={event=>{setCity(event.target.value);setPlace(null);setOptionsOpen(true)}}/><div id="birth-options" role="listbox" hidden={!optionsOpen} style={{touchAction:'pan-y',overscrollBehavior:'contain'}} onPointerDown={event=>event.stopPropagation()}>{searching&&<p>{copy.jy.regionPending}</p>}{!searching&&options.map(item=><button type="button" role="option" data-astro-button="birth_city_choose" data-astro-manual key={item.id} onPointerUp={event=>optionPointer(event,item)} onClick={event=>choose(item,undefined,event.isTrusted)}>{placeName(item)}<small>{[language==='zh'?item.provinceNameChinese:language==='th'?item.provinceNameThai:item.provinceNameEnglish,item.nameEnglish].filter((value,index,list)=>value&&value!==placeName(item)&&list.indexOf(value)===index).join(' · ')}</small></button>)}{!searching&&searchError&&<button data-astro-button="birth_city_retry" type="button" data-next onClick={()=>setSearchNonce(value=>value+1)}>{copy.jy.regionRetry}</button>}{!searching&&!searchError&&!options.length&&<p>{copy.ui.noCity}</p>}</div></div>
+    }}/><input ref={cityRef} id="birth-city" data-astro-button="birth_city_open" type="search" role="combobox" aria-autocomplete="list" aria-controls="birth-options" aria-expanded={optionsOpen} maxLength={80} autoComplete="off" required disabled={busy} placeholder={copy.jy.citySearch} value={city} onFocus={()=>setOptionsOpen(true)} onClick={()=>setOptionsOpen(true)} onChange={event=>{setCity(event.target.value);setPlace(null);setOptionsOpen(true)}}/>
+      <div id="birth-options" role="listbox" hidden={!optionsOpen} aria-busy={searching} style={{touchAction:'pan-y',overscrollBehavior:'contain'}} onPointerDown={event=>event.stopPropagation()}>
+        {searching&&<p>{copy.jy.regionPending}</p>}
+        {options.map(item=><button type="button" role="option" data-astro-button="birth_city_choose" data-astro-manual data-city-id={item.id} key={item.id} onClick={event=>choose(item,undefined,event.isTrusted)}>{placeName(item)}<small>{[language==='zh'?item.provinceNameChinese:language==='th'?item.provinceNameThai:item.provinceNameEnglish,item.nameEnglish].filter((value,index,list)=>value&&value!==placeName(item)&&list.indexOf(value)===index).join(' · ')}</small></button>)}
+        {searchError&&<button data-astro-button="birth_city_retry" type="button" data-next onClick={()=>setSearchNonce(value=>value+1)}>{copy.jy.regionRetry}</button>}
+        {!searching&&!searchError&&!options.length&&<p>{copy.ui.noCity}</p>}
+      </div></div>
         <p id="birth-message" role="status" aria-live="polite">{message}</p><p className="birth-consent">{copy.jy.submitConsent}</p><button type="submit" id="birth-submit" data-astro-button="birth_submit" disabled={busy}>{busy?copy.generation.preview:action}</button><button type="button" id="birth-retry" data-astro-button="birth_retry" hidden={!message} onClick={()=>setMessage('')}>{copy.generation.retry}</button><section className="birth-themes"><h3>{copy.jy.topicLabel}</h3><div id="birth-boards">{copy.themes.map((group,index)=><div className="birth-board" key={index}><span className="birth-art" aria-hidden="true"/><ul>{group.map(title=><li key={title}>{title}</li>)}</ul></div>)}</div></section></form><footer><p>{copy.jy.disclaimer}</p></footer></div>{picker&&<DateTimePicker kind={picker} copy={copy} date={date} time={time} maxDate={maxDate} onClose={()=>setPicker(null)} onConfirm={value=>{if(picker==='date')setDate(value);else setTime(value);setPicker(null)}}/>}</>;
 }

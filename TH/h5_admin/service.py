@@ -26,6 +26,7 @@ from backend.app.schemas import H5AppLoginInput, Input
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGES
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 from backend.app.tarot_readings import TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED
+from h5_admin.natal_line_stats import NatalLineFilters, query_natal_line
 from h5_admin.tarot_stats import TarotJourneyFilters, journey_excel, query_journeys
 
 COOKIE = "fate_admin"
@@ -1159,6 +1160,16 @@ def admin_data_router(service, auth, *, natal_host=None):
                        end_date: date | None = None, current=Depends(only_admin)):
         return service.report_buttons(days, click_range=calendar_range(start_date, end_date))
 
+    def natal_line_friends(filters: Annotated[NatalLineFilters, Query()], current=Depends(only_admin)):
+        start, end = filters.start_date, filters.end_date
+        if start is None and end is None:
+            end = datetime.now(BEIJING).date()
+            start = end - timedelta(days=6)
+        date_range = calendar_range(start, end)
+        if (end - start).days > 365:
+            raise HTTPException(422, "admin_visit_range_invalid")
+        return query_natal_line(service.store, filters, date_range)
+
     @router.get("/page-diagnostics")
     def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
         return service.page_diagnostics(days)
@@ -1255,7 +1266,9 @@ def admin_data_router(service, auth, *, natal_host=None):
     def update_tarot_receipt(body: TarotReceiptAction, current=Depends(auth.write_session)):
         return service.update_tarot_receipt(body, current["username"])
 
-    if not is_natal:
+    if is_natal:
+        router.add_api_route("/line-friends", natal_line_friends, methods=["GET"])
+    else:
         router.add_api_route("/report-buttons", report_buttons, methods=["GET"])
         router.add_api_route("/tarot-activity", tarot_activity, methods=["GET"])
         router.add_api_route("/tarot-journeys", tarot_journeys, methods=["GET"])
