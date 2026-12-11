@@ -776,7 +776,7 @@ test('tarot: an unavailable report stays on its address and explains recovery',a
   }
 });
 
-test('tarot: a recommended question keeps the input and send button above the keyboard',async()=>{
+test('tarot: tapping a recommendation or the input keeps the composer above the keyboard',async()=>{
   const {context,page}=await freshPage();
   try {
     await page.setViewportSize({width:360,height:720});
@@ -785,31 +785,84 @@ test('tarot: a recommended question keeps the input and send button above the ke
     const question=await suggestion.locator('span').textContent();
     const field=page.locator('#question-text');
     const send=button(page,'home_question_submit');
-    const controlsAreInView=()=>page.evaluate(()=>{
+    const controlsAreInView=(bottomGap=0)=>page.evaluate(gap=>{
       const {height,offsetTop}=window.visualViewport;
       return ['#question-text','[data-tarot-button="home_question_submit"]'].every(selector=>{
         const {top,bottom}=document.querySelector(selector).getBoundingClientRect();
-        return top>=offsetTop&&bottom<=offsetTop+height;
+        return top>=offsetTop&&bottom<=offsetTop+height-gap;
       });
-    });
+    },bottomGap);
+    const setKeyboardOpen=open=>page.evaluate(visible=>{
+      const viewport=window.visualViewport;
+      if(visible){
+        Object.defineProperties(viewport,{
+          height:{value:innerHeight-300,configurable:true},
+          offsetTop:{value:40,configurable:true},
+        });
+      }else{
+        delete viewport.height;
+        delete viewport.offsetTop;
+      }
+      viewport.dispatchEvent(new Event('resize'));
+    },open);
+    const keyboardGap=mobileWebKit?56:8;
 
     await suggestion.click();
     await expect(field).toHaveValue(question);
     await expect(field).toBeFocused();
-    await expect.poll(controlsAreInView).toBe(true);
+    await expect.poll(()=>controlsAreInView()).toBe(true);
 
-    // Simulate a keyboard that shrinks and offsets the visible area without resizing the page.
-    await page.evaluate(()=>{
-      const viewport=window.visualViewport;
-      Object.defineProperties(viewport,{
-        height:{value:innerHeight-300,configurable:true},
-        offsetTop:{value:40,configurable:true},
-      });
-      viewport.dispatchEvent(new Event('resize'));
-    });
-    await expect.poll(controlsAreInView).toBe(true);
+    // iOS can render the accessory bar over the bottom of the reported viewport.
+    await setKeyboardOpen(true);
+    await expect.poll(()=>controlsAreInView(keyboardGap)).toBe(true);
+    await field.blur();
+    await setKeyboardOpen(false);
+    await expect.poll(()=>page.locator('#root').evaluate(root=>root.style.paddingBlockEnd)).toBe('');
+
+    await field.click();
+    await expect(field).toBeFocused();
+    await setKeyboardOpen(true);
+    await expect.poll(()=>controlsAreInView(keyboardGap)).toBe(true);
     await send.click();
     await expect(page).toHaveURL(/#draw$/);
+  } finally {await context.close();}
+});
+
+test('tarot: Huawei keeps the composer visible when the keyboard overlays the page',async()=>{
+  const {context,page}=await freshPage();
+  try {
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (Phone; OpenHarmony 6.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 ArkWeb/6.0.0.125 Mobile HuaweiBrowser/5.1.12.303'});
+      const keyboard=Object.assign(new EventTarget(),{boundingRect:new DOMRect()});
+      Object.defineProperty(navigator,'virtualKeyboard',{value:keyboard});
+    });
+    await page.goto(`${origin}/tarot/?lang=zh`);
+    const composer=page.locator('.composer-box');
+    const field=page.locator('#question-text');
+    const pagePadding=()=>page.locator('#root').evaluate(root=>root.style.paddingBlockEnd);
+    const setReportedKeyboard=top=>page.evaluate(keyboardTop=>{
+      const keyboard=navigator.virtualKeyboard;
+      keyboard.boundingRect=keyboardTop===null?new DOMRect():new DOMRect(0,keyboardTop,innerWidth,innerHeight-keyboardTop);
+      keyboard.dispatchEvent(new Event('geometrychange'));
+    },top);
+
+    await button(page,'home_suggestion_1_1').click();
+    await expect(field).toBeFocused();
+    await expect.poll(()=>composer.evaluate(box=>box.getBoundingClientRect().bottom<=window.visualViewport.height*0.4)).toBe(true);
+    await field.blur();
+    await expect.poll(pagePadding).toBe('');
+
+    await field.click();
+    await field.fill('How can I move forward?');
+    const keyboardTop=180;
+    await setReportedKeyboard(keyboardTop);
+    await expect.poll(()=>composer.evaluate(box=>box.getBoundingClientRect().bottom)).toBeLessThan(keyboardTop);
+    await setReportedKeyboard(null);
+    await expect(field).toBeFocused();
+    await expect.poll(pagePadding).toBe('');
+    await button(page,'home_question_submit').click();
+    await expect(page).toHaveURL(/#draw$/);
+    await expect.poll(pagePadding).toBe('');
   } finally {await context.close();}
 });
 

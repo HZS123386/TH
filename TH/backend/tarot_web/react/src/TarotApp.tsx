@@ -451,50 +451,74 @@ function Home({language,visitTotal,initialQuestion,onStart,onPrivacy}:{language:
     if(!field||!composer||!page)return;
 
     const viewport=window.visualViewport;
+    const appleTouchDevice=/iPhone|iPad|iPod/.test(navigator.userAgent)
+      ||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+    const huaweiBrowser=/HuaweiBrowser|OpenHarmony|HarmonyOS|ArkWeb/i.test(navigator.userAgent)
+      &&(navigator.maxTouchPoints>0||/\b(?:Mobile|Phone|Tablet)\b/i.test(navigator.userAgent));
+    const keyboard=huaweiBrowser
+      ?(navigator as Navigator & {virtualKeyboard?:EventTarget & {boundingRect:DOMRectReadOnly}}).virtualKeyboard
+      :undefined;
+    let restingHeight=viewport?.height??document.documentElement.clientHeight;
+    let measuredWhileFocused=false;
     let frame=0;
-    let followingPreset=false;
-    let revealRequested=false;
     let scrollSpace=0;
     const alignComposer=()=>{
       frame=0;
-      const shouldReveal=revealRequested||(followingPreset&&document.activeElement===field);
-      revealRequested=false;
-      if(!shouldReveal&&!scrollSpace)return;
-
+      const focused=document.activeElement===field;
       const layoutHeight=document.documentElement.clientHeight;
       const visibleHeight=viewport?.height??layoutHeight;
       const visibleTop=viewport?.offsetTop??0;
+      const zoomed=Boolean(viewport&&viewport.scale!==1);
+      const viewportInset=Math.max(0,Math.ceil(layoutHeight-visibleHeight));
+      const keyboardRect=keyboard?.boundingRect;
+      if(huaweiBrowser&&!zoomed){
+        if(!focused){
+          restingHeight=visibleHeight;
+          measuredWhileFocused=false;
+        }else if(keyboardRect?.height||Math.max(viewportInset,restingHeight-visibleHeight)>=120){
+          measuredWhileFocused=true;
+        }
+      }
+      if(!focused&&!scrollSpace)return;
+
+      const gap=8;
+      // On iOS the floating keyboard toolbar can cover part of the reported viewport.
+      const bottomGap=appleTouchDevice&&viewportInset>=120?64:gap;
       const visibleBottom=visibleTop+visibleHeight;
-      // Give the page room to scroll when the keyboard shrinks only the visible viewport.
-      const nextSpace=viewport?.scale===1?Math.max(0,Math.ceil(layoutHeight-visibleHeight)):0;
+      // Some Huawei web views report no viewport change when the keyboard overlays the page.
+      const unreportedKeyboard=huaweiBrowser&&focused&&!zoomed&&!measuredWhileFocused;
+      const reportedBottom=keyboardRect?.height?keyboardRect.top:visibleBottom;
+      const usableBottom=unreportedKeyboard?visibleTop+visibleHeight*0.4:Math.min(visibleBottom,reportedBottom);
+      const keyboardInset=zoomed?0:viewportInset+Math.ceil(visibleBottom-usableBottom);
+      const nextSpace=keyboardInset?keyboardInset+bottomGap:0;
       if(nextSpace!==scrollSpace){
         scrollSpace=nextSpace;
         page.style.paddingBlockEnd=scrollSpace?`${scrollSpace}px`:'';
       }
-      if(!shouldReveal)return;
+      if(!focused||zoomed)return;
 
       const {top,bottom}=composer.getBoundingClientRect();
-      const gap=8;
-      const delta=bottom>visibleBottom-gap?Math.ceil(bottom-visibleBottom+gap):Math.floor(Math.min(0,top-visibleTop-gap));
+      const minTop=visibleTop+gap;
+      const maxBottom=Math.max(usableBottom-bottomGap,minTop+bottom-top);
+      const delta=bottom>maxBottom?Math.ceil(bottom-maxBottom):Math.floor(Math.min(0,top-minTop));
       if(delta)window.scrollBy({top:delta,behavior:'instant'});
     };
     const scheduleAlignment=()=>{if(!frame)frame=requestAnimationFrame(alignComposer)};
-    revealComposer.current=()=>{
-      followingPreset=true;
-      revealRequested=true;
-      scheduleAlignment();
-    };
-    const stopFollowing=()=>{followingPreset=false};
-    field.addEventListener('blur',stopFollowing);
+    revealComposer.current=scheduleAlignment;
+    field.addEventListener('focus',scheduleAlignment);
+    field.addEventListener('blur',scheduleAlignment);
     window.addEventListener('resize',scheduleAlignment);
     viewport?.addEventListener('resize',scheduleAlignment);
     viewport?.addEventListener('scroll',scheduleAlignment);
+    keyboard?.addEventListener('geometrychange',scheduleAlignment);
     return()=>{
       cancelAnimationFrame(frame);
-      field.removeEventListener('blur',stopFollowing);
+      field.removeEventListener('focus',scheduleAlignment);
+      field.removeEventListener('blur',scheduleAlignment);
       window.removeEventListener('resize',scheduleAlignment);
       viewport?.removeEventListener('resize',scheduleAlignment);
       viewport?.removeEventListener('scroll',scheduleAlignment);
+      keyboard?.removeEventListener('geometrychange',scheduleAlignment);
       page.style.paddingBlockEnd='';
       revealComposer.current=undefined;
     };
