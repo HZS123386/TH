@@ -1099,6 +1099,29 @@ def test_report_creation_counts_each_visitor_at_their_first_report(admin):
     assert second_page["total"] == 2 and [row["id"] for row in second_page["items"]] == ["report-2"]
 
 
+def test_order_filter_distinguishes_prepared_order_from_payment_click(admin):
+    http, app = admin
+    login(http)
+    with app.state.store.connect() as db:
+        db.execute("""
+            UPDATE life_card_payments SET sunlands_order=(sunlands_order::jsonb ||
+                '{"state":"CREATED","tarotPreparationOnly":true,"tarotWallet":null}'::jsonb)::text
+            WHERE report_id='report-2'
+        """)
+    path = "/api/admin/records/orders"
+    assert [row["report_id"] for row in http.get(path, params={"status": "unpaid"}).json()["items"]] == ["report-2"]
+    assert http.get(path, params={"status": "pending"}).json()["total"] == 0
+    with app.state.store.connect() as db:
+        db.execute("""
+            UPDATE life_card_payments SET sunlands_order=jsonb_set(
+                sunlands_order::jsonb, '{checkoutStartedAt}', to_jsonb(%s::double precision)
+            )::text WHERE report_id='report-2'
+        """, (time.time(),))
+    assert http.get(path, params={"status": "unpaid"}).json()["total"] == 0
+    assert [row["report_id"] for row in http.get(path, params={"status": "pending"}).json()["items"]] == ["report-2"]
+    assert "report-1" in [row["report_id"] for row in http.get(path, params={"status": "paid"}).json()["items"]]
+
+
 def test_verified_revenue_and_its_detail_use_the_verification_date(admin):
     http, app = admin
     login(http)

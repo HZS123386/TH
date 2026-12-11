@@ -87,6 +87,8 @@ BASE = f"""WITH active_visits AS (
  WHEN p.sunlands_order::jsonb ->> 'paymentStatus'='CHECK_FAILED' THEN 'check_failed'
  WHEN p.sunlands_order::jsonb ->> 'state'='ACCESS_DENIED' THEN 'create_failed'
  WHEN COALESCE(p.sunlands_order::jsonb ->> 'state','')<>'CREATED' THEN 'needs_review'
+ WHEN p.sunlands_order::jsonb @> '{{"tarotPreparationOnly":true,"tarotWallet":null}}'::jsonb
+ AND NOT (p.sunlands_order::jsonb ? 'checkoutStartedAt') THEN 'unpaid'
  ELSE 'pending' END status,
  COALESCE(p.sunlands_order::jsonb ->> 'failureStage',p.sunlands_order::jsonb ->> 'paymentStatus','') code,
  (p.sunlands_order::jsonb ->> 'paidAt')::double precision paid_at
@@ -995,7 +997,7 @@ class H5Admin:
             raise HTTPException(422, "admin_report_content_invalid") from None
 
     def receipt(self, raw):
-        allowed = {"state", "gateway", "endpoint", "createdAt", "updatedAt", "paidAt", "paymentStatus", "orderNumber", "payNumber",
+        allowed = {"state", "gateway", "endpoint", "createdAt", "updatedAt", "paidAt", "checkoutStartedAt", "paymentStatus", "orderNumber", "payNumber",
                    "itemNo", "productNo", "currency", "httpStatus", "elapsedMs", "failureStage", "errorType", "errorCode",
                    "validationErrors", "responseSummary", "responseHash", "gatewayRequestId", "attemptCount", "attemptStartedAt",
                    "status", "checkedAt", "source", "attempts", "paymentChecks", "associationConflict",

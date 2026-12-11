@@ -1448,7 +1448,7 @@ for(const failure of ['life_checkout_start_busy','life_checkout_unavailable','li
   }finally{await page.close();}
 });
 
-test('the astrology checkout checks an uncertain wallet attempt instead of starting another payment', async () => {
+for(const scenario of ['uncertain wallet attempt','order still being created'])test(`the astrology checkout checks an ${scenario} without starting another payment`, async () => {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const report={...fixture,checkout_enabled:true,line_delivery:'payment_required',
@@ -1456,6 +1456,7 @@ test('the astrology checkout checks an uncertain wallet attempt instead of start
   const base='/api/life-reports/'+report.id;
   const order={reference:'000000000001',amount:3200,currency:'THB',order_only:true,state:'CREATED',order_number:'ORDER_1',
     wallet_state:'check_only',wallet_method:'FM_ANTOM_TRUEMONEY'};
+  const creating=scenario==='order still being created';
   let launched=0,checked=0,release;
   const gate=new Promise(resolve=>{release=resolve;});
   try {
@@ -1467,8 +1468,15 @@ test('the astrology checkout checks an uncertain wallet attempt instead of start
       if(signature==='GET '+base)return route.fulfill({json:report});
       if(signature==='GET '+base+'/payment')return launched?route.fulfill({json:order}):route.fulfill({status:204});
       if(signature==='POST '+base+'/payment')return route.fulfill({json:preparedCheckoutOrder(report)});
-      if(signature==='POST '+base+'/payment/start'){launched++;await gate;return route.fulfill({status:503,json:{code:'life_checkout_start_failed'}});}
-      if(signature==='POST '+base+'/payment/check'){checked++;return route.fulfill({json:{paid:false,order}});}
+      if(signature==='POST '+base+'/payment/start'){
+        launched++;await gate;
+        return creating?route.fulfill({json:{redirect_url:null,wallet_state:'check_only'}})
+          :route.fulfill({status:503,json:{code:'life_checkout_start_failed'}});
+      }
+      if(signature==='POST '+base+'/payment/check'){
+        checked++;
+        return route.fulfill({json:creating&&checked===1?{paid:false,creating:true}:{paid:false,order}});
+      }
       return route.fulfill({json:{ok:true}});
     });
     await page.goto(url+'report.html?id='+report.id+'&lang=zh',{waitUntil:'domcontentloaded'});
@@ -1477,10 +1485,14 @@ test('the astrology checkout checks an uncertain wallet attempt instead of start
     release();
     await expect(page.getByRole('dialog').getByRole('status')).toContainText('正在核对付款');
     await expect(page.getByRole('button',{name:'继续支付',exact:true})).toHaveCount(0);
+    if(creating){
+      await expect.poll(()=>checked).toBe(1);
+      await expect(page.getByRole('button',{name:'前往付款',exact:true})).toHaveCount(0);
+    }
     await page.reload({waitUntil:'domcontentloaded'});
     await expect(page.getByRole('dialog').getByRole('status')).toContainText('正在核对付款');
     await expect(page.getByRole('button',{name:'继续支付',exact:true})).toHaveCount(0);
-    await expect.poll(()=>checked).toBe(1);
+    await expect.poll(()=>checked).toBe(creating?2:1);
     assert.equal(launched,1);
     await expect(page.locator('.report-claim-number')).toHaveCount(0);
   } finally {release();await page.close();}

@@ -241,10 +241,11 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
       if(manual)setError('');
       try{
         const path=base+'/payment/check'+(isSunlands?'?include_order=true':'');
-        const result=await request<{paid:boolean;order?:unknown}>(report,path,'POST',{},signal);
+        const result=await request<{paid:boolean;order?:unknown;creating?:boolean}>(report,path,'POST',{},signal);
         if(signal.aborted)return;
         if(typeof result?.paid!=='boolean')throw Object.assign(new Error('bad'),{code:'badResult'});
         if(result.paid){await completePayment();return;}
+        if(result.creating)return;
         let currentOrder:PaymentOrder|undefined;
         if(isSunlands){
           const saved=result.order===undefined
