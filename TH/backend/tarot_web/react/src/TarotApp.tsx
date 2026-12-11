@@ -129,12 +129,13 @@ function mergePaymentStatus(previous:Payment|null|undefined,result:Payment):Paym
   return result;
 }
 type WalletFailureStage='prepare'|'verify'|'launch'|'report'|'resume'|'navigation';
+const walletDuration=(started:number,finished=performance.now())=>Math.min(600000,Math.round(finished-started));
 function recordWalletError(error:unknown,stage:WalletFailureStage,channel:PaymentMethod|undefined,started:number,report:Report) {
   const message=error instanceof Error?error.message:'';
   const code=/^(?:life|tarot)_[a-z0-9_]{1,44}$/.test(message)?message:'checkout_request_failed';
   try{
     window.TarotAnalytics?.journey?.('wallet_error',{
-      code:`${stage}:${code}`,channel,duration_ms:Math.min(600000,Math.round(performance.now()-started)),
+      code:`${stage}:${code}`,channel,duration_ms:walletDuration(started),
     },report);
   }catch { /* Diagnostics cannot interrupt payment recovery. */ }
 }
@@ -830,7 +831,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   const dialogCycle=useRef(0);
   const purchaseButton=useRef<HTMLButtonElement>(null);
   const navigationTimer=useRef<number|undefined>(undefined);
-  const paymentIntentStarted=useRef<number|undefined>(undefined);
+  const claimedReceipt=useRef<CheckoutReceipt>();
   const preparationRequest=useRef<Promise<{receipt:CheckoutReceipt;result:Payment}|null>|null>(null);
   const preparedQuote=useRef<{receipt:CheckoutReceipt;result:Payment;expires:number}|null>(null);
   const paymentIntentEpoch=useRef(0);
@@ -989,13 +990,15 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
 
   const claimCheckoutReceipt=useCallback(async()=>{
     const saved=readSavedState(STORAGE_KEY).reports;
-    const known=receipt??(Array.isArray(saved)?saved.find(item=>item.id===report.id)?.checkoutReceipt:undefined);
+    const known=receipt??claimedReceipt.current??(Array.isArray(saved)?saved.find(item=>item.id===report.id)?.checkoutReceipt:undefined);
     const candidate={...known,key:known?.key||line.newRequestKey(),
       question:known?.question??report.question,language:known?.language??language};
-    return await line.checkoutReceipt(report.id,candidate).catch(error=>{
+    const claimed=await line.checkoutReceipt(report.id,candidate).catch(error=>{
       if(!known?.key)throw error;
       return candidate;
     });
+    if(claimed)claimedReceipt.current=claimed;
+    return claimed;
   },[receipt,line,report.id,report.question,language]);
 
   const canPrepare=Boolean(!fullReportTest&&!recoveredPayment&&options&&options.enabled&&options.prepare_enabled
@@ -1007,18 +1010,17 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     if(!canPrepare||!mounted.current||!navigator.onLine)return Promise.resolve(null);
     const cached=preparedQuote.current;
     if(cached&&cached.expires>performance.now())return Promise.resolve(cached);
-    const started=performance.now();
     const action=paymentAction.current;
     const request=(async()=>{
       const claimed=await claimCheckoutReceipt();
       if(!claimed||!mounted.current)return null;
       const result=await line.requestPayment('/prepare',line.paymentPayload({...report,checkoutReceipt:claimed}),75000);
+      const ttl=result.quote_expires_in;
+      const expires=performance.now()+(typeof ttl==='number'&&Number.isFinite(ttl)?Math.max(0,ttl*1000-1000):0);
       const saved=result.order_reference&&result.amount?{...claimed,orderAmount:result.amount}:claimed;
       if(result.order_reference&&result.amount)await line.checkoutReceipt(report.id,saved).catch(()=>{});
       const value={receipt:saved,result};
-      const ttl=result.quote_expires_in;
-      preparedQuote.current=result.state==='prepared'&&typeof ttl==='number'&&Number.isFinite(ttl)&&ttl>0
-        ?{...value,expires:started+ttl*1000}:null;
+      preparedQuote.current=result.state==='prepared'?{...value,expires}:null;
       if(mounted.current){
         setStoredReceipt(saved);
         if(action===paymentAction.current&&!operation.current){
@@ -1217,15 +1219,14 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   }
 
   function navigateWallet(redirect:URL,channel:PaymentMethod,started:number) {
-    const elapsed=()=>Math.round(performance.now()-started);
     const fallback=(code:string)=>{
       clearWalletHandoff();
       setWalletFallback(redirect.href);
-      window.TarotAnalytics?.journey?.('wallet_error',{code,channel,duration_ms:elapsed()},report);
+      window.TarotAnalytics?.journey?.('wallet_error',{code,channel,duration_ms:walletDuration(started)},report);
     };
     setNavigating(true);
     rememberWalletHandoff();
-    window.TarotAnalytics?.journey?.('wallet_navigation',{channel,duration_ms:elapsed()},report);
+    window.TarotAnalytics?.journey?.('wallet_navigation',{channel,duration_ms:walletDuration(started)},report);
     // A cross-origin wallet offers no load callback. Only offer the same link if the report stays visible.
     navigationTimer.current=window.setTimeout(()=>{
       if(!document.hidden)fallback('wallet_navigation_still_on_report');
@@ -1240,7 +1241,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
   async function checkout(action:'create'|'retry'|'status', pickedMethod?:PaymentMethod) {
     if(operation.current||(action==='create'&&(!canStartPayment||navigating||walletFallback)))return;
     const launchCycle=dialogCycle.current;
-    const started=(pickedMethod&&paymentIntentStarted.current)||performance.now();
+    const started=performance.now();
     operation.current=true;
     const actionId=++paymentAction.current;
     const intent=++paymentIntentEpoch.current;
@@ -1248,7 +1249,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     const intentActive=()=>mounted.current&&!document.hidden&&intent===paymentIntentEpoch.current;
     const requestedChannel=pickedMethod??(canResumeWallet?payment?.wallet_method:methods[0]);
     const switching=action==='create'&&(canRetryWallet||Boolean(payment?.wallet_method&&payment.wallet_method!==requestedChannel));
-    setPaymentActivity(switching?'switching':'working');
+    setPaymentActivity(action==='create'?'preparing':'working');
     setSwitchBlock(undefined);
     setUnpaidCheck(false);
     setError(false);
@@ -1257,11 +1258,14 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     let failureStage:WalletFailureStage=action==='create'?'prepare':'report';
     try{
       if(action==='create'){
-        setPaymentActivity('preparing');
-        const prepared=await prepareCheckout().catch(error=>{
+        const pendingPreparation=preparationRequest.current;
+        const cached=preparedQuote.current;
+        const reusableQuote=canPrepare&&cached&&cached.expires>performance.now()?cached:null;
+        // The payment endpoint handles cold and expired quotes. Only wait for preparation already underway.
+        const prepared=pendingPreparation?await pendingPreparation.catch(error=>{
           if(intentActive())recordWalletError(error,'prepare',requestedChannel,started,report);
           return null;
-        });
+        }):reusableQuote;
         if(!intentActive())return;
         if(prepared){
           const value=prepared.result;
@@ -1293,6 +1297,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
         preparedQuote.current=null;
         failureStage='launch';
         const result=await line.requestPayment('',{...payload,method:pickedMethod,expected_amount:amount||null},switching?45000:130000);
+        const linkReceived=performance.now();
         if(!mounted.current||actionId!==paymentAction.current)return;
         if(result.order_reference)onSave(checkoutReport);
         setPayment(previous=>mergePaymentStatus(previous,result));
@@ -1305,7 +1310,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
           failureStage='navigation';
           const redirect=parseWalletRedirect(result.redirect_url);
           const channel=result.wallet_method??pickedMethod??line.defaultPaymentMethod;
-          window.TarotAnalytics?.journey?.('wallet_link_ready',{duration_ms:Math.round(performance.now()-started),channel},report);
+          window.TarotAnalytics?.journey?.('wallet_link_ready',{duration_ms:walletDuration(started,linkReceived),channel},report);
           if(intentActive()&&(!pickedMethod||(checkoutDialog.current?.open&&launchCycle===dialogCycle.current)))navigateWallet(redirect,channel,started);
         }
       }else{
@@ -1435,8 +1440,9 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
     </button>}
     {loadingPayment&&<div className="tarot-payment-wait" role="status">
       <span className="tarot-payment-spinner" aria-hidden="true"/>
-      {paymentActivity==='switching'?<span>{t('正在切换支付方式…','กำลังเปลี่ยนช่องทางชำระเงิน…')}</span>
-        :paymentActivity==='preparing'?<span>{t('正在准备付款…','กำลังเตรียมการชำระเงิน…')}</span>
+      {navigating?<span>{t('正在打开钱包…','กำลังเปิดกระเป๋าเงิน…')}</span>
+        :paymentActivity==='switching'?<span>{t('正在切换支付方式…','กำลังเปลี่ยนช่องทางชำระเงิน…')}</span>
+        :paymentActivity?<span>{t('正在准备付款…','กำลังเตรียมการชำระเงิน…')}</span>
         :<span className="sr-only">{t('正在处理，请稍候…','กำลังดำเนินการ โปรดรอสักครู่…')}</span>}
     </div>}
     {switchBlock&&showCheckout&&<p role="status">{switchMessage}{payment?.wallet_state==='resume'
@@ -1578,7 +1584,7 @@ function ReportView({language,report,onSave,recoveredPayment,pendingAnalysis}:{l
           aria-controls={chooseMethod?'tarot-payment-dialog':undefined} disabled={!chooseMethod&&(busy||!canStartPayment)}
           onClick={event=>{
             if(event.isTrusted&&!operation.current&&!localPaymentIsolation)trackCheckoutClick(report.id);
-            if(chooseMethod){paymentIntentStarted.current=performance.now();setCheckoutOpen(true)}
+            if(chooseMethod)setCheckoutOpen(true);
             else void checkout('create');
           }}>{!chooseMethod&&(busy||creating)?<><span className="tarot-payment-spinner" aria-hidden="true"/>
             {navigating?t('正在打开钱包…','กำลังเปิดกระเป๋าเงิน…'):paymentActivity==='switching'
