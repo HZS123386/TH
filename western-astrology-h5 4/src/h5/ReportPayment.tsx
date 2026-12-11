@@ -22,6 +22,8 @@ type WalletPreparation = {
   url?:string;
 };
 
+type CashierPreparation = {promise:Promise<void>;expires:number;pending:boolean};
+
 const pendingKey='fate-pending-checkout-report';
 const trueMoney='FM_ANTOM_TRUEMONEY';
 const terminalOrderErrors=['life_order_needs_review','life_order_rejected','life_order_channel_invalid'];
@@ -167,7 +169,9 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const requestController=useRef(new AbortController());
   const checking=useRef<Promise<void>|null>(null);
   const preparingCheckout=useRef<WalletPreparation|null>(null);
-  const [walletPreparing,setWalletPreparing]=useState(false);
+  const cashierPreparation=useRef<CashierPreparation|null>(null);
+  const paymentEntry=useRef<HTMLDivElement>(null);
+  const backgroundPrepared=useRef(false);
   const navigationEpoch=useRef(0);
   const creating=useRef(false);
   const starting=useRef(false);
@@ -180,11 +184,11 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const track=(action:string)=>{try{const visit=JSON.parse(window.fateH5?.visitContext?.()||'{}');const owner=window.fateH5?.ownerKey?.();if(visit?.id&&owner)window.fateH5?.trackActivity?.(JSON.stringify({...visit,activity:{page:'payment',action}}),owner,'/api/landing/visits')}catch{}};
   const message=(reason:unknown)=>{const code=(reason as PaymentError)?.code||'network';const aliases:Record<string,string>={life_order_configuration_required:'configurationRequired',life_order_access_denied:'accessDenied',life_order_rejected:'orderRejected',life_order_channel_invalid:'channelInvalid',life_order_needs_review:'orderNeedsReview'};return copy[aliases[code]||code]||copy.network;};
 
-  function timing(step:'dialog_open'|'wallet_ready'|'pay_click'|'navigation') {
+  function timing(step:'dialog_open'|'quote_start'|'quote_ready'|'wallet_ready'|'pay_click'|'navigation') {
     try{
       const prefix=`astro-payment:${report.id}:`;
       performance.mark(prefix+step);
-      if(step==='wallet_ready'&&performance.getEntriesByName(prefix+'dialog_open').length)performance.measure(prefix+'prepare',prefix+'dialog_open',prefix+step);
+      if(step==='quote_ready')performance.measure(prefix+'prepare',prefix+'quote_start',prefix+step);
       if(step==='navigation')performance.measure(prefix+'click_to_navigation',prefix+'pay_click',prefix+step);
     }catch{ /* Timing cannot block payment. */ }
   }
@@ -192,7 +196,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   function closeCheckout() {
     navigationEpoch.current++;
     starting.current=false;
-    setPhase(previous=>previous==='opening'?'methods':previous);
+    setPhase(previous=>['opening','preparing'].includes(previous)?'methods':previous);
     setOpen(false);
   }
 
@@ -276,7 +280,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     setError('');
     if(walletState==='resume'||walletState==='check_only'){void restoreWallet();return;}
     setPhase('methods');
-    if(walletState!=='retry')void prepareWallet();
+    if(walletState!=='retry')void prepareCashier();
   }
 
   async function restoreWallet() {
@@ -294,13 +298,46 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     finally{creating.current=false;}
   }
 
+  function prepareCashier():Promise<void> {
+    if(!enabled||!isSunlands||report.payment_prepare_enabled!==true||report.preview_state!=='ready'
+      ||walletState||preparingCheckout.current||returning.current)return Promise.resolve();
+    const cached=cashierPreparation.current;
+    if(cached&&(cached.pending||cached.expires>performance.now()||cached.expires===-1))return cached.promise;
+    const signal=requestController.current.signal;
+    const prepared:CashierPreparation={promise:Promise.resolve(),expires:0,pending:true};
+    cashierPreparation.current=prepared;
+    timing('quote_start');
+    prepared.promise=(async()=>{
+      let confirmedPaid=false;
+      try{
+        const result=await request<unknown>(report,base+'/payment?prepare=true','POST',{},signal);
+        if(signal.aborted)return;
+        const saved=validateOrder(report,result);
+        const ttl=(result as {quote_expires_in?:number})?.quote_expires_in;
+        prepared.expires=performance.now()+((typeof ttl==='number'&&Number.isFinite(ttl)&&ttl>0)?Math.min(ttl,60)*1000:0);
+        timing('quote_ready');
+        if(saved.paid){confirmedPaid=true;preparingCheckout.current={status:'terminal',promise:Promise.resolve(undefined)};await completePayment();return;}
+        if(saved.walletState)acceptOrder(saved);
+      }catch{
+        // A failed speculative request never interrupts reading or loops in the background.
+        // The explicit start endpoint recovers the persisted order authoritatively.
+        prepared.expires=-1;
+        if(confirmedPaid)requireWalletCheck();
+      }finally{prepared.pending=false;}
+    })();
+    return prepared.promise;
+  }
+
+  const prepareCashierRef=useRef(prepareCashier);
+  prepareCashierRef.current=prepareCashier;
+
   function prepareWallet(retry=false):Promise<string|undefined> {
     const cached=preparingCheckout.current;
     if(cached&&!(retry&&cached.status==='retryable'))return cached.promise;
     const signal=requestController.current.signal;
     const prepared:WalletPreparation={status:'pending',promise:Promise.resolve(undefined)};
     preparingCheckout.current=prepared;
-    setWalletPreparing(true);setError('');track('create_order');
+    setError('');track('create_order');
     prepared.promise=(async()=>{
       try{
         const result=await request<{redirect_url:string|null;paid?:boolean;wallet_state?:PaymentOrder['walletState']}>(
@@ -329,7 +366,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         prepared.status=terminal?'terminal':uncertain?'uncertain':'retryable';
         if(terminal)setCanRetry(false);
         setPhase(uncertain?'waiting':'idle');setError(message(reason));track('cashier_failed');
-      }finally{if(!signal.aborted)setWalletPreparing(false);}
+      }
     })();
     return prepared.promise;
   }
@@ -361,7 +398,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   function retryWallet() {
     if(!canRetry)return;
     if(preparingCheckout.current?.status==='uncertain'){void checkPayment(true);return;}
-    setPhase('methods');void prepareWallet(true);
+    setPhase('methods');
   }
 
   async function startCheckout(checkout:'pay'|'resume') {
@@ -371,15 +408,26 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     const epoch=++navigationEpoch.current;
     // Only a deliberate pay/resume click is a checkout conversion, never order preparation or polling.
     try{if(!report.payment_simulation)window.fateH5?.trackCheckoutClick?.(report.price.amount,report.price.currency);}catch{}
-    setPhase('opening');setError('');
+    setPhase('preparing');setError('');
     timing('pay_click');
     writePending(report.id);
     try{
+      if(checkout==='pay'){
+        // Join the existing quote request. Only opening the dialog refreshes an expired quote.
+        await cashierPreparation.current?.promise;
+        if(requestController.current.signal.aborted||epoch!==navigationEpoch.current)return;
+        const prepared=preparingCheckout.current;
+        if(prepared?.status==='terminal')return;
+        if(prepared?.status==='uncertain'){await checkPayment(true);return;}
+        // A recovered retry order may have cleared the old pending marker.
+        setPhase('preparing');writePending(report.id);
+      }
       const target=checkout==='resume'?order?.resumeUrl:await prepareWallet(true);
       if(requestController.current.signal.aborted||epoch!==navigationEpoch.current)return;
       if(target){
         track('open_cashier');
         awaitingWalletReturn.current=true;
+        setPhase('opening');
         timing('navigation');
         location.assign(walletUrl(target));
         return;
@@ -420,6 +468,25 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     return()=>{navigationEpoch.current++;controller.abort();};
   },[]);
   useEffect(()=>{
+    const element=paymentEntry.current;
+    if(!enabled||!isSunlands||report.payment_prepare_enabled!==true||report.preview_state!=='ready'
+      ||!element||backgroundPrepared.current||!('IntersectionObserver' in window))return;
+    let visible=false;
+    const prepareVisible=()=>{
+      if(!visible||document.visibilityState!=='visible'||backgroundPrepared.current)return;
+      backgroundPrepared.current=true;
+      void prepareCashierRef.current();
+      observer.disconnect();
+    };
+    const observer=new IntersectionObserver(entries=>{
+      visible=entries.some(entry=>entry.isIntersecting);
+      prepareVisible();
+    });
+    observer.observe(element);
+    document.addEventListener('visibilitychange',prepareVisible);
+    return()=>{observer.disconnect();document.removeEventListener('visibilitychange',prepareVisible);};
+  },[enabled,isSunlands,report.id,report.preview_state,report.payment_prepare_enabled]);
+  useEffect(()=>{
     if(!open)return;
     dialog.current?.focus({preventScroll:true});
     const opener=trigger.current;
@@ -443,7 +510,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     function cancelNavigation() {
       navigationEpoch.current++;
       starting.current=false;
-      setPhase(previous=>previous==='opening'?'methods':previous);
+      setPhase(previous=>['opening','preparing'].includes(previous)?'methods':previous);
     }
     function onVisibilityChange() {
       if(document.visibilityState==='hidden')cancelNavigation();
@@ -468,7 +535,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   if(!enabled)return children(payForLine?<p className="report-payment-error" role="status">{copy.life_payment_unavailable}</p>:null);
   const unlockButton = <button data-astro-button="payment_open" type="button" className="report-payment-button" aria-haspopup="dialog"
     onClick={event=>{trigger.current=event.currentTarget;void openCheckout();}}>{copy.pay||labels.unlock}</button>;
-  return children(<div className="report-payment-entry">
+  return children(<div ref={paymentEntry} className="report-payment-entry">
     <p>{payForLine?lineCopy.hint:copy.entryHint||labels.once}</p>
     <strong>{report.price.display}</strong>
     {unlockButton}
@@ -477,9 +544,8 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         <h2 id="report-payment-title">{phase==='paid'?copy.success:copy.title}</h2>
         <div className="report-payment-total"><span>{copy.reportProduct}</span><strong>{report.price.display}</strong></div>
         {order?.gatewayOrder&&<p>{copy.gatewayOrder||'Order'} · <b>{order.gatewayOrder}</b></p>}
-        {phase==='preparing'&&<p role="status">{returning.current?copy.loadingOrder:copy.preparing}</p>}
+        {phase==='preparing'&&<p role="status">{returning.current?copy.loadingOrder:isSunlands?lineCopy.preparing:copy.preparing}</p>}
         {phase==='opening'&&<p role="status">{copy.openingMethod}</p>}
-        {walletPreparing&&phase==='methods'&&<p role="status">{lineCopy.preparing}</p>}
         {phase==='waiting'&&<p role="status">{payForLine?lineCopy.waiting:copy.sunlandsWaiting}</p>}
         {phase==='paid'&&<p role="status">{copy.successHint}</p>}
         {phase==='methods'&&isSunlands&&<div className="report-payment-methods">

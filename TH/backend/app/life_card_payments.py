@@ -1,7 +1,8 @@
 """Life-report checkout, Sunlands order creation, and payment verification."""
 import asyncio
 import base64
-from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, nullcontext
+from contextvars import ContextVar
 from decimal import Decimal, InvalidOperation
 from email.utils import formatdate
 import hashlib
@@ -70,6 +71,7 @@ SUNLANDS_SIGNED_CHECKOUT = {
 SUNLANDS_CASHIER_PATHS = {path.lower() for _, path in SUNLANDS_CHECKOUT_REDIRECTS | SUNLANDS_SIGNED_CHECKOUT} | {
     "/epay-h5", "/epay-pc",
 }
+PAYMENT_REPORT = ContextVar("payment_report", default="-")
 PAYMENT_LOG = logging.getLogger("uvicorn.error").getChild("sunlands_payment")
 
 
@@ -305,8 +307,8 @@ class LifeCardPayments:
             outcome = type(error).__name__
             raise
         finally:
-            PAYMENT_LOG.info("Sunlands upstream timing endpoint=%s outcome=%s elapsed_ms=%s",
-                             path.rsplit("/", 1)[-1], outcome, round((time.monotonic() - started) * 1000))
+            PAYMENT_LOG.info("Sunlands upstream timing endpoint=%s outcome=%s elapsed_ms=%s report=%s",
+                             path.rsplit("/", 1)[-1], outcome, round((time.monotonic() - started) * 1000), PAYMENT_REPORT.get())
             if path != SUNLANDS_LOAD_CHECKOUT:
                 self._log_gateway_phases(path, outcome, started, phases)
 
@@ -509,8 +511,9 @@ class LifeCardPayments:
         except (httpx.HTTPError, TimeoutError, ValueError):
             pass
         finally:
-            PAYMENT_LOG.info("Sunlands signature timing order_last4=%s source=%s requests=%s elapsed_ms=%s",
-                             order["order_number"][-4:], source, redirects, round((time.monotonic() - started) * 1000))
+            PAYMENT_LOG.info("Sunlands signature timing order_last4=%s source=%s requests=%s elapsed_ms=%s report=%s",
+                             order["order_number"][-4:], source, redirects, round((time.monotonic() - started) * 1000),
+                             PAYMENT_REPORT.get())
         self._log_checkout_issue("signature", order, "signature_unavailable")
         raise HTTPException(503, "life_checkout_unavailable")
 
@@ -634,6 +637,42 @@ class LifeCardPayments:
         return True
 
     @asynccontextmanager
+    async def life_checkout_lock(self, report_id):
+        # Proactor workers need the synchronous driver. Competing reports share the
+        # thread pool only for short try-lock queries, never while waiting to pay.
+        connection = None
+        resources = ExitStack()
+        deadline = time.monotonic() + 75
+
+        def try_acquire():
+            nonlocal connection
+            if connection is None:
+                connection = resources.enter_context(self.store.connect())
+            return connection.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':life-checkout:' || %s, 0)) AS held",
+                (report_id,),
+            ).fetchone()["held"]
+
+        async def release():
+            # A cancelled request can still be opening its connection in a thread.
+            try:
+                await pending
+            finally:
+                await asyncio.to_thread(resources.close)
+
+        try:
+            while True:
+                pending = asyncio.create_task(asyncio.to_thread(try_acquire))
+                if await asyncio.shield(pending):
+                    break
+                if time.monotonic() >= deadline:
+                    raise HTTPException(503, "life_checkout_start_busy")
+                await asyncio.sleep(.1)
+            yield
+        finally:
+            await asyncio.shield(release())
+
+    @asynccontextmanager
     async def tarot_checkout_lock(self, request_hash):
         # An early payment click joins preparation before trying to launch the wallet.
         with self.store.connect() as db:
@@ -695,8 +734,9 @@ class LifeCardPayments:
         return "review"
 
     @staticmethod
-    def _recoverable_tarot_order(order, details):
-        return (order["tarot_receipt_hash"] is not None and details.get("state") == "UNKNOWN"
+    def _recoverable_sunlands_order(order, details, *, source=None):
+        eligible = order["tarot_receipt_hash"] is not None or (order["report_id"] is not None and source == "checkout_recovery")
+        return (eligible and details.get("state") == "UNKNOWN"
                 and not details.get("associationConflict") and bool(order["sunlands_order_number"])
                 and details.get("orderNumber") == order["sunlands_order_number"]
                 and details.get("payNumber") == order["sunlands_pay_number"]
@@ -705,7 +745,7 @@ class LifeCardPayments:
     async def recheck_tarot_order(self, order, *, source="poll"):
         details = json.loads(order["sunlands_order"])
         if ((order["provider_order"] is None or source == "admin") and order["sunlands_order_number"]
-                and (details.get("state") == "CREATED" or self._recoverable_tarot_order(order, details))):
+                and (details.get("state") == "CREATED" or self._recoverable_sunlands_order(order, details))):
             await self.confirm_sunlands(order, source=source)
             return self.order_for(None, tarot_receipt_hash=order["tarot_receipt_hash"])
         return order
@@ -823,6 +863,12 @@ class LifeCardPayments:
             row = self._select_order(db, report_id, tarot_receipt_hash)
             if self.local_test and row and not self.local_test.owns(row["sunlands_order_number"]):
                 raise HTTPException(409, "local_test_order_unknown")
+            recovered = bool(report_id and checkout and row and self._recoverable_sunlands_order(
+                row, json.loads(row["sunlands_order"]), source="checkout_recovery"))
+            if recovered:
+                if await self.confirm_sunlands(row, line_delivery=True, source="checkout_recovery", gateway=gateway):
+                    return {"redirect_url": None, "paid": True}
+                row = self._select_order(db, report_id, tarot_receipt_hash)
             order = self._existing_sunlands_view(row, for_checkout=True)
             if order is None:
                 raise HTTPException(409, "life_payment_required")
@@ -833,10 +879,12 @@ class LifeCardPayments:
             quote_key = self._checkout_quote_key(order, language, device_type)
             cached = self._checkout_quotes.get(quote_key)
             prepared = cached[1] if cached and cached[0] > time.monotonic() else None
+            if report_id:
+                PAYMENT_LOG.info("H5 payment stage=wallet report=%s cache_hit=%s", report_id, bool(prepared))
             # A fresh, validated quote for an unlaunched order already checked its outstanding balance.
             prepared_first_payment = (checkout == "pay" and wallet is None and first_prepared_attempt
                                       and prepared and method in prepared[1])
-            if checkout and (not new_order or wallet is not None) and not prepared_first_payment:
+            if checkout and not recovered and (not new_order or wallet is not None) and not prepared_first_payment:
                 if await self.confirm_sunlands(row, line_delivery=True, gateway=gateway):
                     return {"redirect_url": None, "paid": True}
                 row = self._select_order(db, report_id, tarot_receipt_hash)
@@ -1335,7 +1383,7 @@ class LifeCardPayments:
         if (notification is None and order["report_id"] is not None and details.get("state") == "NOT_SENT"
                 and self.can_retry_sunlands_creation(order)):
             return False
-        if not self._recoverable_tarot_order(order, details):
+        if not self._recoverable_sunlands_order(order, details, source=source):
             self._sunlands_view(order)
         number = order["sunlands_order_number"]
         amount = Decimal(order["amount"]) / 100
@@ -1476,7 +1524,7 @@ class LifeCardPayments:
                     "sunlands_pay_number")):
                 raise HTTPException(409, "life_payment_verification_failed")
             saved = json.loads(current["sunlands_order"])
-            recovering = self._recoverable_tarot_order(current, saved)
+            recovering = self._recoverable_sunlands_order(current, saved, source=source)
             if not recovering:
                 self._sunlands_view(current)
             already_paid = saved.get("paymentStatus") == "PAID" and current["provider_order"] == provider_order

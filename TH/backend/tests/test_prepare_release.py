@@ -101,7 +101,8 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
                   'SUNLANDS_PAYMENT_REQUIRED=true\nSUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html\n'
                   'SUNLANDS_ORDER_ONLY=true\nSUNLANDS_BASE_URL=https://api-prod.sunlands.com\n'
                   'SUNLANDS_APP_SECRET=test-payment-secret\nSUNLANDS_PROVINCE_ID=4\n'
-                  'TAROT_PREPARE_ENABLED=false\nTAROT_PREPARE_PERCENT=1\nTAROT_GATEWAY_ORDERS_PER_MINUTE=60\n')
+                  'TAROT_PREPARE_ENABLED=false\nTAROT_PREPARE_PERCENT=1\nTAROT_GATEWAY_ORDERS_PER_MINUTE=60\n'
+                  'H5_PAYMENT_PREPARE_ENABLED=true\n')
     release.main()
     latest = release.PRIVATE / 'latest'
     runtime = (latest / 'runtime.env').read_text()
@@ -110,7 +111,8 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
                     'WESTERN_REVIEW_ENABLED=true', 'KIMI_API_KEY=test-kimi-secret',
                     'SUNLANDS_PAYMENT_REQUIRED=true', 'SUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html',
                     'SUNLANDS_ORDER_ONLY=true', 'SUNLANDS_APP_SECRET=test-payment-secret',
-                    'TAROT_PREPARE_ENABLED=false', 'TAROT_PREPARE_PERCENT=1', 'TAROT_GATEWAY_ORDERS_PER_MINUTE=60'):
+                    'TAROT_PREPARE_ENABLED=false', 'TAROT_PREPARE_PERCENT=1', 'TAROT_GATEWAY_ORDERS_PER_MINUTE=60',
+                    'H5_PAYMENT_PREPARE_ENABLED=true'):
         assert setting in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:
         for member in archive.getmembers():
