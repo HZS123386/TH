@@ -1,8 +1,12 @@
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import react from '@vitejs/plugin-react';
+import autoprefixer from 'autoprefixer';
+import tailwindcss from 'tailwindcss';
+import loadConfig from 'tailwindcss/loadConfig';
 import { defineConfig, transformWithEsbuild, type Plugin } from 'vite';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -17,6 +21,22 @@ const domainFiles = [
   'analytics.js',
   'reading.js',
 ];
+
+const apiUpstream = process.env.FATE_API_UPSTREAM;
+const apiProxy = apiUpstream ? {
+  target: apiUpstream,
+  changeOrigin: true,
+  configure(proxy) {
+    proxy.on('proxyReq', (outgoing, request) => {
+      const localOrigin = `http://${request.headers.host}`;
+      // Map this preview's own origin to the upstream, preserving foreign origins for server validation.
+      if (request.headers.origin === localOrigin) outgoing.setHeader('Origin', new URL(apiUpstream).origin);
+      if (request.headers.referer?.startsWith(localOrigin + '/')) {
+        outgoing.setHeader('Referer', new URL(request.headers.referer.slice(localOrigin.length), apiUpstream).href);
+      }
+    });
+  },
+} satisfies import('vite').ProxyOptions : undefined;
 
 async function assetFiles(directory: string, prefix = ''): Promise<Array<{ name: string; source: Buffer }>> {
   const result: Array<{ name: string; source: Buffer }> = [];
@@ -51,17 +71,34 @@ function tarotAssets(): Plugin {
       for (const file of ['content.js', 'core.js', 'reading.js']) {
         this.emitFile({ type: 'asset', fileName: file, source: sources[domainFiles.indexOf(file)] });
       }
-      for (const asset of await assetFiles(path.join(tarotRoot, 'assets'))) {
-        this.emitFile({ type: 'asset', fileName: asset.name, source: asset.source });
-      }
     },
-    async writeBundle() {
+    async writeBundle({ dir = buildRoot }, bundle) {
+      const assets = await assetFiles(path.join(tarotRoot, 'assets'));
+      for (const asset of assets) {
+        const file = path.join(dir, asset.name);
+        const existing = await readFile(file).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        if (existing?.equals(asset.source)) continue;
+        await mkdir(path.dirname(file), { recursive: true });
+        // Replace changed assets atomically so an open report never reads a partial image.
+        const temporary = file + '.' + randomUUID() + '.tmp';
+        try {
+          await writeFile(temporary, asset.source, { flag: 'wx' });
+          await rename(temporary, file);
+        } finally {
+          await rm(temporary, { force: true });
+        }
+      }
       const compressible = new Set(['.html', '.js', '.css', '.json', '.svg']);
-      for (const relative of await readdir(buildRoot, { recursive: true })) {
-        const file = path.join(buildRoot, relative);
-        if (!compressible.has(path.extname(relative)) || !(await stat(file)).isFile()) continue;
+      for (const relative of [...Object.keys(bundle), ...assets.map(asset => asset.name)]) {
+        if (!compressible.has(path.extname(relative))) continue;
+        const file = path.join(dir, relative);
         const source = await readFile(file);
-        if (source.length < 1024) continue;
+        if (source.length < 1024) {
+          await Promise.all(['.gz', '.br'].map(extension => rm(file + extension, { force: true })));
+          continue;
+        }
         await Promise.all([
           writeFile(`${file}.gz`, gzipSync(source, { level: 9 })),
           writeFile(`${file}.br`, brotliCompressSync(source, {
@@ -76,10 +113,20 @@ function tarotAssets(): Plugin {
 export default defineConfig({
   root: reactRoot,
   base: '/tarot/',
+  preview: { proxy: apiProxy ? { '/api': apiProxy, '/health': apiProxy, '/ready': apiProxy } : undefined },
   plugins: [react(), tarotAssets()],
+  css: {
+    postcss: {
+      plugins: [tailwindcss({
+        ...loadConfig(path.join(projectRoot, 'tailwind.config.js')),
+        content: [path.posix.join(reactRoot.replaceAll(path.sep, '/'), '**/*.{html,js,jsx,ts,tsx}')],
+      }), autoprefixer()],
+    },
+  },
   build: {
     outDir: buildRoot,
-    emptyOutDir: true,
+    // The local services can keep serving the previous build during a rebuild.
+    emptyOutDir: false,
     target: 'es2020',
     minify: 'esbuild',
     sourcemap: false,

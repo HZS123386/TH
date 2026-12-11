@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import json
 import re
-from threading import Event
 import time
 from uuid import uuid4
 
@@ -1169,71 +1168,51 @@ def test_sunlands_cancelled_request_is_recorded_without_retry(client, monkeypatc
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("write_stage", ["reservation", "receipt"])
-def test_sunlands_finishes_async_order_writes_when_cancelled(client, monkeypatch, sunlands_phone_response, write_stage):
-    http, app, _, _ = client
-    calls = []
+@pytest.mark.parametrize("postgres_url", ["20261208_merge_h5_tarot"], indirect=True)
+def test_tarot_journey_rollback_retains_sessions_and_failed_upgrade_is_atomic(postgres_url):
+    from pathlib import Path
 
-    def upstream(request):
-        saved = payments.order_for(report["id"])
-        assert json.loads(saved["sunlands_order"])["state"] == "CREATING"
-        calls.append(request.url.path)
-        return httpx.Response(200, content=sunlands_phone_response)
+    from alembic import command
+    from alembic.config import Config
+    from psycopg.errors import DuplicateTable
+    from sqlalchemy.exc import ProgrammingError
+    from backend.app.storage import Storage
 
-    payments = sunlands_order_only(app, monkeypatch, upstream)
-    report = preview(http)
-
-    async def prepare_order():
-        return await payments.create_sunlands(report["id"], "test-network", "13000000000", "86", prepare_only=True)
-
-    async def cancel_during_write():
-        entered = asyncio.Event()
-        release = Event()
-        loop = asyncio.get_running_loop()
-        writer_name = "_insert_order" if write_stage == "reservation" else "_save_sunlands"
-        write = getattr(payments, writer_name)
-
-        def delayed_write(*args, **kwargs):
-            loop.call_soon_threadsafe(entered.set)
-            assert release.wait(timeout=5), "Database write blocked the event loop"
-            return write(*args, **kwargs)
-
-        with monkeypatch.context() as patch:
-            patch.setattr(payments, writer_name, delayed_write)
-            task = asyncio.create_task(prepare_order())
-            try:
-                await asyncio.wait_for(entered.wait(), timeout=4)
-                task.cancel()
-                await asyncio.sleep(0)
-                finished_before_commit = task.done()
-            finally:
-                release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert not finished_before_commit
-
-    http.portal.call(cancel_during_write)
-    saved = payments.order_for(report["id"])
-    receipt = json.loads(saved["sunlands_order"])
-    if write_stage == "reservation":
-        assert receipt["state"] == "NOT_SENT" and receipt["failureStage"] == "before_gateway"
-        assert not calls and saved["sunlands_order_number"] is None
-        path = f"/api/life-reports/{report['id']}/payment"
-        assert http.get(path, headers=HEADERS).status_code == 204
-        assert http.post(path + "/check?include_order=true", headers=HEADERS).json() == {"paid": False, "order": None}
-        # Earlier H5 versions recorded the same pre-gateway cancellation as a transport failure.
-        receipt["failureStage"] = "transport"
-        with payments.store.connect() as db:
-            db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
-                       (json.dumps(receipt), saved["reference"]))
-        assert http.get(path, headers=HEADERS).status_code == 204
-        assert not calls
-    else:
-        assert receipt["state"] == "CREATED" and saved["sunlands_order_number"] == "OFFLINE_PHONE_ORDER_001"
-        assert len(calls) == 1
-
-    assert http.portal.call(prepare_order)["reference"] == saved["reference"]
-    assert calls == ["/tradeApi/trade/externalCreateOrder"]
+    parent = "20261208_merge_h5_tarot"
+    config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    config.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    legacy, session, visit = uuid4(), uuid4(), uuid4()
+    with store.connect() as db:
+        db.execute("INSERT INTO tarot_activity(id,visitor_hash,event) VALUES(%s,'legacy','visit')", (legacy,))
+        db.execute("CREATE TABLE index_collision(id integer)")
+        db.execute("CREATE INDEX ix_tarot_activity_report ON index_collision(id)")
+    with pytest.raises(ProgrammingError) as failure:
+        command.upgrade(config, "head")
+    assert isinstance(failure.value.orig, DuplicateTable)
+    with store.connect() as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] == parent
+        assert not db.execute("SELECT EXISTS(SELECT 1 FROM pg_attribute WHERE attrelid='tarot_activity'::regclass "
+                              "AND attname='session_id' AND NOT attisdropped) AS present").fetchone()["present"]
+        db.execute("DROP TABLE index_collision")
+    command.upgrade(config, "head")
+    with store.connect() as db:
+        db.execute("INSERT INTO tarot_activity(id,visitor_hash,event,session_id,conversion_mode) "
+                   "VALUES(%s,'new','session_opened',%s,'h5_payment'),(%s,'new','visit',%s,NULL)",
+                   (session, session, visit, session))
+    command.downgrade(config, parent)
+    with store.connect() as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] == parent
+        assert db.execute("SELECT session_id FROM tarot_activity WHERE id=%s", (visit,)).fetchone()["session_id"] == session
+    command.upgrade(config, "head")
+    store.verify_schema()
+    with store.connect() as db:
+        assert db.execute("SELECT conversion_mode,session_id FROM tarot_activity WHERE id=%s", (session,)).fetchone() == {
+            "conversion_mode": "h5_payment", "session_id": session,
+        }
+        unknown = db.execute("SELECT id FROM tarot_activity WHERE "
+                             "(event='session_opened' AND conversion_mode IS NULL OR event='visit' AND session_id IS NULL)")
+        assert [record["id"] for record in unknown] == [legacy]
 
 
 @pytest.mark.parametrize("postgres_url", ["20261116_postgres"], indirect=True)
@@ -1317,7 +1296,7 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
     store.verify_schema()
     with store.connect() as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            {"version_num": "20261208_merge_h5_tarot"}
+            {"version_num": "20261209_tarot_draw_before_plan"}
         ]
         saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999

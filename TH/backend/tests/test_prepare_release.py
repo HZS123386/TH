@@ -73,6 +73,24 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
                 assert all(s not in body for s in (b'test-roxy-secret', b'test-qwen-secret', b'test-deepseek-secret'))
 
 
+def test_update_packages_without_local_runtime_settings(release, monkeypatch):
+    monkeypatch.delenv('FATE_DEPLOY_DATABASE_URL')
+    (release.TH / '.env').unlink()
+    backend = release.TH / 'backend'
+    for name in ('.env', 'local.env', 'db.sqlite3', 'service.key'):
+        (backend / name).write_text('private fixture', encoding='utf-8')
+
+    release.main()
+
+    latest = release.PRIVATE / 'latest'
+    assert not (latest / 'runtime.env').exists()
+    assert json.loads((latest / 'manifest.json').read_text(encoding='utf-8'))['runtime_env_included'] is False
+    with tarfile.open(latest / 'application.tar.gz') as archive:
+        assert 'TH/backend/fixture.txt' in archive.getnames()
+        assert all(f'TH/backend/{name}' not in archive.getnames()
+                   for name in ('.env', 'local.env', 'db.sqlite3', 'service.key'))
+
+
 def test_runtime_carries_live_payment_and_configured_report_writers(release):
     with (release.TH / '.env').open('a', encoding='utf-8') as env:
         env.write('FORTUNE_PROVIDER=openai\nFORTUNE_FALLBACK_PROVIDER=qwen\n'
@@ -82,7 +100,9 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
                   'KIMI_API_KEY=test-kimi-secret\nKIMI_MODEL=test-review\n'
                   'SUNLANDS_PAYMENT_REQUIRED=true\nSUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html\n'
                   'SUNLANDS_ORDER_ONLY=true\nSUNLANDS_BASE_URL=https://api-prod.sunlands.com\n'
-                  'SUNLANDS_APP_SECRET=test-payment-secret\nSUNLANDS_PROVINCE_ID=4\n')
+                  'SUNLANDS_APP_SECRET=test-payment-secret\nSUNLANDS_PROVINCE_ID=4\n'
+                  'TAROT_PREPARE_ENABLED=false\nTAROT_PREPARE_PERCENT=1\nTAROT_GATEWAY_ORDERS_PER_MINUTE=60\n'
+                  'H5_PAYMENT_PREPARE_ENABLED=true\n')
     release.main()
     latest = release.PRIVATE / 'latest'
     runtime = (latest / 'runtime.env').read_text()
@@ -90,7 +110,9 @@ def test_runtime_carries_live_payment_and_configured_report_writers(release):
                     'OPENAI_API_KEY=test-openai-secret', 'OPENAI_REASONING_EFFORT=low',
                     'WESTERN_REVIEW_ENABLED=true', 'KIMI_API_KEY=test-kimi-secret',
                     'SUNLANDS_PAYMENT_REQUIRED=true', 'SUNLANDS_H5_RETURN_URL=https://fate.example.test/thai-landing/report.html',
-                    'SUNLANDS_ORDER_ONLY=true', 'SUNLANDS_APP_SECRET=test-payment-secret'):
+                    'SUNLANDS_ORDER_ONLY=true', 'SUNLANDS_APP_SECRET=test-payment-secret',
+                    'TAROT_PREPARE_ENABLED=false', 'TAROT_PREPARE_PERCENT=1', 'TAROT_GATEWAY_ORDERS_PER_MINUTE=60',
+                    'H5_PAYMENT_PREPARE_ENABLED=true'):
         assert setting in runtime
     with tarfile.open(latest / 'application.tar.gz') as archive:
         for member in archive.getmembers():

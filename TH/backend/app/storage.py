@@ -39,7 +39,7 @@ class Storage:
                 version = db.execute("SELECT version_num FROM alembic_version").fetchone()
         except psycopg.Error:
             raise RuntimeError("PostgreSQL is unavailable or the FATE schema has not been installed.") from None
-        if version is None or version["version_num"] != "20261208_merge_h5_tarot":
+        if version is None or version["version_num"] != "20261209_tarot_draw_before_plan":
             raise RuntimeError("Apply the FATE PostgreSQL migrations before starting the backend.")
 
     def login(self, hours: int):
@@ -306,18 +306,22 @@ class Storage:
             db.execute("INSERT INTO chat_usage VALUES (%s,%s,%s)", (str(uuid4()), user_id, now))
         return None
 
-    def reserve_roxy(self, scopes: list[str], per_minute: int, per_day: int):
+    def reserve_roxy(self, scopes: list[str], per_minute: int, per_day: int, *, db=None,
+                     limits: dict[str, tuple[int, int]] | None = None):
+        if db is None:
+            with self.connect() as connection:
+                return self.reserve_roxy(scopes, per_minute, per_day, db=connection, limits=limits)
         now = time.time()
-        scopes = list(set(scopes))
-        with self.connect() as db:
-            db.execute("LOCK TABLE roxy_usage IN SHARE ROW EXCLUSIVE MODE")
-            db.execute("DELETE FROM roxy_usage WHERE created<%s", (now - 86400,))
-            for scope in scopes:
-                usage = db.execute("SELECT COUNT(*) FILTER (WHERE created>=%s) AS minute,COUNT(*) AS day "
-                                   "FROM roxy_usage WHERE scope=%s AND created>=%s", (now - 60, scope, now - 86400)).fetchone()
-                if usage["minute"] >= per_minute or usage["day"] >= per_day:
-                    return False
-            db.cursor().executemany("INSERT INTO roxy_usage VALUES (%s,%s)", [(scope, now) for scope in scopes])
+        limits_by_scope = dict.fromkeys(scopes, (per_minute, per_day))
+        limits_by_scope.update(limits or {})
+        db.execute("LOCK TABLE roxy_usage IN SHARE ROW EXCLUSIVE MODE")
+        db.execute("DELETE FROM roxy_usage WHERE created<%s", (now - 86400,))
+        for scope, (minute_limit, day_limit) in limits_by_scope.items():
+            usage = db.execute("SELECT COUNT(*) FILTER (WHERE created>=%s) AS minute,COUNT(*) AS day "
+                               "FROM roxy_usage WHERE scope=%s AND created>=%s", (now - 60, scope, now - 86400)).fetchone()
+            if usage["minute"] >= minute_limit or usage["day"] >= day_limit:
+                return False
+        db.cursor().executemany("INSERT INTO roxy_usage VALUES (%s,%s)", [(scope, now) for scope in limits_by_scope])
         return True
 
     def recall_readings(self, user_id: str, signature: str):

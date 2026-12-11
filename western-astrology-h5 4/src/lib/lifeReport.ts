@@ -87,7 +87,7 @@ export interface LifeReport {
   time_accuracy?: { mode: "exact" | "estimated"; assumed_local_time: string | null };
   price: { amount: number; currency: string; display: string; mode: "direct" | "payso_test" | "sunlands_order_only" };
   checkout_enabled?: boolean;
-  checkout_methods?: string[];
+  payment_prepare_enabled?: boolean;
   payment_contact_required?: boolean;
   checkout_origin?: string;
   checkout_wallet_state?: 'resume' | 'check_only' | 'retry';

@@ -141,6 +141,38 @@ def test_revisioned_engine_retains_long_cache_for_unchanged_runtime(assets, tmp_
     assert cached.headers['cache-control'] == response.headers['cache-control']
 
 
+def test_tarot_caches_only_hashed_bundles_across_encodings(tmp_path):
+    assets = tmp_path / 'assets'
+    assets.mkdir()
+    for name in ('assets/tarot-app-Abcd_123.js', 'assets/tarot-app-Abcd-123.css',
+                 'assets/tarot-app-dev.js', 'tarot-domain.js', 'index.html'):
+        file = tmp_path / name
+        file.write_bytes(b'tarot')
+        Path(f'{file}.gz').write_bytes(gzip.compress(b'tarot'))
+        Path(f'{file}.br').write_bytes(BROTLI_PAYLOAD)
+    app = Starlette(routes=[
+        Mount('/tarot', LandingStaticFiles(directory=tmp_path, html=True, cache_tarot_bundles=True)),
+        Mount('/thai-landing', LandingStaticFiles(directory=tmp_path, html=True)),
+    ])
+    with TestClient(app) as client:
+        for name in ('tarot-app-Abcd_123.js', 'tarot-app-Abcd-123.css'):
+            url = f'/tarot/assets/{name}'
+            for encoding in ('identity', 'gzip', 'br'):
+                headers = {'Accept-Encoding': encoding}
+                with client.stream('GET', url, headers=headers) as response:
+                    assert response.status_code == 200
+                    assert response.headers['cache-control'] == 'public, max-age=31536000, immutable'
+                    assert response.headers['vary'] == 'Accept-Encoding'
+                    assert response.headers.get('content-encoding', 'identity') == encoding
+                    assert b''.join(response.iter_raw())
+                cached = client.get(url, headers={**headers, 'If-None-Match': response.headers['etag']})
+                assert cached.status_code == 304
+                assert cached.headers['cache-control'] == response.headers['cache-control']
+        for url in ('/tarot/', '/tarot/tarot-domain.js', '/tarot/assets/tarot-app-dev.js',
+                    '/thai-landing/assets/tarot-app-Abcd_123.js'):
+            assert client.get(url, headers={'Accept-Encoding': 'gzip'}).headers['cache-control'] == 'no-cache'
+
+
 @pytest.mark.parametrize(('directory', 'prefix'), [
     ('', ''),
     ('/fate/', 'fate/'),

@@ -115,9 +115,7 @@ it("keeps the video byte-range response uncompressed for mobile playback", async
 });
 
 it("serves the landing artwork with the browser image MIME type", async () => {
-  for (const file of ["theme-chart.webp", "theme-couple.webp"]) {
-    const response = await get(`assets/assets/images/${file}`, {}, "HEAD");
-    expect(response.status).toBe(200);
-    expect(response.headers["content-type"]).toBe("image/webp");
-  }
+  const response = await get("assets/assets/images/theme-thai-artwork.jpg", {}, "HEAD");
+  expect(response.status).toBe(200);
+  expect(response.headers["content-type"]).toBe("image/jpeg");
 });

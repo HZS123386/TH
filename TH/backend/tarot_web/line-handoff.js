@@ -30,6 +30,10 @@
         request.onsuccess=()=>{
           receipt=request.result??candidate;
           if(!request.result&&candidate)receipts.add(candidate,reportId);
+          else if(candidate?.key===receipt?.key&&candidate?.orderAmount&&candidate.orderAmount!==receipt.orderAmount){
+            receipt={...receipt,orderAmount:candidate.orderAmount};
+            receipts.put(receipt,reportId);
+          }
         };
         transaction.oncomplete=()=>resolve(receipt);
         transaction.onabort=()=>reject(transaction.error);
@@ -70,6 +74,7 @@
   function paymentPayload(report){
     const {question,language}=report.checkoutReceipt;
     return {...paymentReportKey(report),...reportCards(report),question,language,
+      ...(report.background && !report.drawReference ? {background:report.background} : {}),
       ...(report.drawReference ? {draw_reference:report.drawReference} : {})};
   }
 
@@ -89,6 +94,26 @@
     }finally{clearTimeout(timer)}
   }
 
-  root.TarotLine=Object.freeze({addFriendUrl,qrPath,newRequestKey,receiptCode,register,
+  function reportResolutionText(resolution, language, reportError){
+    if(resolution==='manual_review'&&['tarot_report_retry_exhausted','tarot_report_generation_failed'].includes(reportError))
+      return language==='th'
+        ?'ยืนยันยอดชำระแล้ว แต่ระบบยังสร้างคำอ่านฉบับเต็มไม่สำเร็จ โปรดแจ้งเลขที่คำสั่งซื้อกับทีมงานทาง LINE เพื่อให้ตรวจสอบหรือยื่นขอคืนเงิน'
+        :'付款已确认，系统未能恢复完整报告。请把订单号发给 LINE 客服，核查报告或申请退款。';
+    if(resolution==='manual_review'&&['tarot_frozen_conflict','tarot_frozen_review'].includes(reportError))
+      return language==='th'
+        ?'ยืนยันยอดชำระแล้ว แต่คำอ่านฉบับเต็มยังไม่ผ่านการตรวจสอบ ระบบเก็บข้อความที่แสดงไว้ โปรดติดต่อทีมงานทาง LINE เพื่อตรวจสอบคำอ่านหรือยื่นเรื่องขอคืนเงิน'
+        :'付款已确认，完整报告未通过校验。已展示的原文会保留，请联系 LINE 客服核查报告或申请退款审核。';
+    const messages = {
+      manual_review: ['已确认付款。原报告无法恢复。请通过 LINE 联系客服，确认是否接受内容可能不同的补生成，或申请退款审核。',
+        'ยืนยันยอดชำระแล้ว แต่กู้คำอ่านเดิมไม่ได้ โปรดติดต่อทีมงานทาง LINE เพื่อยืนยันว่าจะรับคำอ่านใหม่ที่อาจต่างจากเดิม หรือขอให้ตรวจสอบการคืนเงิน'],
+      refund_review: ['已登记退款审核，退款尚未确认。请通过 LINE 查看进度。', 'บันทึกคำขอตรวจสอบการคืนเงินแล้ว ยังไม่ได้ยืนยันการคืนเงิน โปรดติดตามกับทีมงานทาง LINE'],
+      replacement_pending: ['已按你的同意准备补生成报告，内容可能与原报告不同。', 'กำลังจัดทำคำอ่านใหม่ตามที่คุณยินยอม เนื้อหาอาจต่างจากเดิม'],
+      replacement_failed: ['补生成暂未完成，可以重试或联系 LINE 客服。', 'ยังสร้างคำอ่านใหม่ไม่สำเร็จ ลองใหม่หรือติดต่อทีมงานทาง LINE ได้'],
+      replacement: ['这是经你同意补生成的报告，内容可能与原报告不同。', 'คำอ่านฉบับนี้จัดทำใหม่ตามที่คุณยินยอม เนื้อหาอาจต่างจากเดิม'],
+    };
+    return messages[resolution]?.[language==='th'?1:0] || '';
+  }
+
+  root.TarotLine=Object.freeze({addFriendUrl,qrPath,newRequestKey,receiptCode,register,reportResolutionText,
     defaultPaymentMethod,paymentMethods,checkoutReceipt,paymentReportKey,paymentPayload,requestPayment});
 })(typeof window==='undefined'?globalThis:window);

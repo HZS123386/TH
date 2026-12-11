@@ -245,8 +245,7 @@ def landing_router(service):
         return {"accepted": True, "notice_version": NOTICE_VERSION}
 
     @router.post("/visits")
-    def visit(body: VisitInput, key: Key, request: Request):
-        # Run the PostgreSQL transaction in FastAPI's worker pool.
+    async def visit(body: VisitInput, key: Key, request: Request):
         service.visit(body, owner_for(key), device_type=device_from_headers(request.headers))
         return {"ok": True, "accepted_sequences": [event.sequence for event in body.events]}
 

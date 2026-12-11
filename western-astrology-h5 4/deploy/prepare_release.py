@@ -20,7 +20,11 @@ SKIP = {'__pycache__', '.pytest_cache', '.ruff_cache', 'tests', 'node_modules', 
 
 def copy_tree(source: Path, target: Path):
     shutil.copytree(source, target, symlinks=False,
-                    ignore=lambda _directory, names: [name for name in names if name in SKIP or name.endswith(('.pyc', '.pyo'))])
+                    ignore=lambda _directory, names: [
+                        name for name in names if name in SKIP or name.startswith('.env')
+                        or name.lower().endswith(('.env', '.pyc', '.pyo', '.pem', '.key',
+                                                 '.db', '.sqlite', '.sqlite3', '-wal', '-shm'))
+                    ])
 
 
 def offload_wasm(site: Path, release: Path, storage_base: str):
@@ -65,34 +69,21 @@ def offload_wasm(site: Path, release: Path, storage_base: str):
     return uploads
 
 
-def prepare(release: Path, version: str):
-    database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
+def read_local_settings():
+    path = TH / '.env'
+    env = {}
+    if path.is_file():
+        for line in path.read_text(encoding='utf-8-sig').splitlines():
+            if not line.strip() or line.lstrip().startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            env[key.strip()] = value.strip().strip('"').strip("'")
+    return env
+
+
+def write_bootstrap_settings(path: Path, database_url: str, env: dict[str, str]):
     if not database_url.startswith(('postgresql://', 'postgres://')) or any(char in database_url for char in '\r\n'):
         raise SystemExit('Set FATE_DEPLOY_DATABASE_URL to the migrated server PostgreSQL database.')
-    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
-    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
-        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
-    context = release / 'context'
-    context.mkdir(parents=True)
-    for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
-        shutil.copy2(ROOT / 'deploy' / name, context / name)
-    copy_tree(TH / 'backend', context / 'TH' / 'backend')
-    copy_tree(TH / 'h5_admin', context / 'TH' / 'h5_admin')
-    copy_tree(TH / 'scripts', context / 'TH' / 'scripts')
-    for directory in ('content', 'locales', 'data'):
-        copy_tree(TH / 'src' / directory, context / 'TH' / 'src' / directory)
-    shutil.copy2(TH / 'package.json', context / 'TH' / 'package.json')
-    copy_tree(TH / 'node_modules' / 'thai-astrology', context / 'TH' / 'node_modules' / 'thai-astrology')
-    site = context / 'western-astrology-h5 4' / 'site'
-    copy_tree(ROOT / 'site', site)
-    wasm_objects = offload_wasm(site, release, os.environ.get('FATE_H5_WASM_BASE_URL', '').strip())
-
-    env = {}
-    for line in (TH / '.env').read_text(encoding='utf-8-sig').splitlines():
-        if not line.strip() or line.lstrip().startswith('#') or '=' not in line:
-            continue
-        key, value = line.split('=', 1)
-        env[key.strip()] = value.strip().strip('"').strip("'")
     if not all(env.get(key) for key in ('QWEN_API_KEY', 'QWEN_BASE_URL', 'QWEN_MODEL')):
         raise RuntimeError('The report model server configuration is incomplete')
     config = {
@@ -118,9 +109,11 @@ def prepare(release: Path, version: str):
         'WESTERN_REVIEW_ENABLED', 'WESTERN_REVIEW_PROVIDER', 'WESTERN_REVIEW_MODEL',
         'WESTERN_REVIEW_FALLBACK_PROVIDER', 'WESTERN_REVIEW_FALLBACK_MODEL',
         'TAROT_META_PIXEL_ID', 'TAROT_META_CAPI_ACCESS_TOKEN', 'TAROT_UNLOCK_META_CAPI_ACCESS_TOKEN',
-        'TAROT_CHECKOUT_ENABLED', 'TAROT_SUNLANDS_RETURN_URL', 'TAROT_SUNLANDS_ITEM_NO',
+        'TAROT_CHECKOUT_ENABLED', 'TAROT_LINE_PAY_ENABLED', 'TAROT_PREPARE_ENABLED', 'TAROT_PREPARE_PERCENT',
+        'TAROT_GATEWAY_ORDERS_PER_MINUTE',
+        'TAROT_INTERNAL_VISITOR_HASHES', 'TAROT_SUNLANDS_RETURN_URL', 'TAROT_SUNLANDS_ITEM_NO',
         'TAROT_SUNLANDS_PRODUCT_NO', 'TAROT_SUNLANDS_AMOUNT',
-        'H5_CHECKOUT_ENABLED', 'SUNLANDS_PAYMENT_REQUIRED', 'SUNLANDS_H5_RETURN_URL',
+        'H5_CHECKOUT_ENABLED', 'H5_PAYMENT_PREPARE_ENABLED', 'SUNLANDS_PAYMENT_REQUIRED', 'SUNLANDS_H5_RETURN_URL',
         'SUNLANDS_ORDER_ONLY', 'SUNLANDS_BASE_URL', 'SUNLANDS_APP_KEY', 'SUNLANDS_APP_SECRET',
         'SUNLANDS_CHANNEL_CODE', 'SUNLANDS_ITEM_NO', 'SUNLANDS_PRODUCT_NO', 'SUNLANDS_ITEM_TITLE',
         'SUNLANDS_PROVINCE_ID', 'SUNLANDS_MERCHANT_NOTIFY_URI',
@@ -143,11 +136,38 @@ def prepare(release: Path, version: str):
     if config['LIFE_ASTROLOGY_PROVIDER'] == 'roxy' and config['ROXY_ENABLED'].lower() != 'true':
         raise RuntimeError('Western landing reports require Roxy to be enabled')
     # This file is transferred separately and never enters the Docker build context.
-    (release / 'runtime.env').write_text(''.join(f'{key}={value}\n' for key, value in config.items()), encoding='utf-8', newline='\n')
+    path.write_text(''.join(f'{key}={value}\n' for key, value in config.items()), encoding='utf-8', newline='\n')
+
+
+def prepare(release: Path, version: str):
+    database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
+    env = read_local_settings()
+    if database_url:
+        write_bootstrap_settings(release / 'runtime.env', database_url, env)
+
+    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
+    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
+        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
+    context = release / 'context'
+    context.mkdir(parents=True)
+    for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
+        shutil.copy2(ROOT / 'deploy' / name, context / name)
+    copy_tree(TH / 'backend', context / 'TH' / 'backend')
+    copy_tree(TH / 'h5_admin', context / 'TH' / 'h5_admin')
+    copy_tree(TH / 'scripts', context / 'TH' / 'scripts')
+    for directory in ('content', 'locales', 'data'):
+        copy_tree(TH / 'src' / directory, context / 'TH' / 'src' / directory)
+    shutil.copy2(TH / 'package.json', context / 'TH' / 'package.json')
+    copy_tree(TH / 'node_modules' / 'thai-astrology', context / 'TH' / 'node_modules' / 'thai-astrology')
+    site = context / 'western-astrology-h5 4' / 'site'
+    copy_tree(ROOT / 'site', site)
+    wasm_objects = offload_wasm(site, release, os.environ.get('FATE_H5_WASM_BASE_URL', '').strip())
     (context / '.dockerignore').write_text('*.env\n.env*\ndata/\n*.pem\n*.key\n', encoding='utf-8')
 
-    sensitive = [database_url, *(value for key, value in env.items() if value and
-                                any(part in key for part in ('API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'DATABASE_URL')))]
+    sensitive = [value for key, value in env.items() if value and
+                 any(part in key for part in ('API_KEY', 'SECRET', 'PASSWORD', 'TOKEN', 'DATABASE_URL'))]
+    if database_url:
+        sensitive.append(database_url)
     manifest = []
     for path in sorted(context.rglob('*')):
         if not path.is_file():
@@ -162,6 +182,7 @@ def prepare(release: Path, version: str):
             output.add(path, arcname=path.name)
     metadata = {'version': version, 'archive': str(PRIVATE / 'latest' / archive.name), 'archive_bytes': archive.stat().st_size,
                 'files': len(manifest), 'manifest': manifest, 'wasm_objects': wasm_objects,
+                'runtime_env_included': bool(database_url),
                 'secrets_excluded_from_build': True, 'old_user_database_excluded': True,
                 'image_source': 'astrologer-purple-stars.png'}
     (release / 'manifest.json').write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding='utf-8')
@@ -206,7 +227,8 @@ def main():
             json.dumps({'version': metadata['version'], 'directory': str(latest)}, ensure_ascii=False),
             encoding='utf-8')
         print(json.dumps({key: metadata[key] for key in ('version', 'archive', 'archive_bytes', 'files',
-                                                       'secrets_excluded_from_build', 'old_user_database_excluded')}, ensure_ascii=False))
+                                                       'runtime_env_included', 'secrets_excluded_from_build',
+                                                       'old_user_database_excluded')}, ensure_ascii=False))
     finally:
         # Only remove the staging directory exclusively created by this run.
         if staging.exists() and not staging.is_symlink() and staging.resolve() == PRIVATE.resolve() / '.building':

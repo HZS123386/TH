@@ -258,7 +258,9 @@ class RoxyClient:
         attempts = 2 if retry_transient else 1
         timeout = httpx.Timeout(25, connect=8) if retry_transient else 25
         try:
-            async with self.slots, asyncio.timeout(30), httpx.AsyncClient(timeout=timeout, follow_redirects=False, verify=self._ssl_context) as client:
+            async with self.slots, asyncio.timeout(30), httpx.AsyncClient(
+                    timeout=timeout, follow_redirects=False, verify=self._ssl_context,
+            ) as client:
                 for attempt in range(1, attempts + 1):
                     try:
                         value = await self._request_data(client, operation, body, lang, owner, network)

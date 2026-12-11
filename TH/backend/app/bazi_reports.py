@@ -1,9 +1,12 @@
 """Topic-specific Bazi writing from calculated evidence, with bounded paid calls."""
 import asyncio
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
+from http.cookiejar import CookieJar, DefaultCookiePolicy
+from inspect import isawaitable
 import json
 import logging
 import re
@@ -12,7 +15,6 @@ import time
 import unicodedata
 
 import httpx
-import psycopg
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .bazi_localization import displayed_evidence, factor_translation
 from .bazi import structure, ten_god
@@ -229,8 +231,99 @@ def validate_story(raw, bundle):
 
 report_usage_context = ContextVar("report_usage_context", default=("", ""))
 report_timing_context = ContextVar("report_timing_context", default=None)
-report_progress_context = ContextVar("report_progress_context", default=None)
+ReportProgress = Callable[[str], Awaitable[None] | None]
+report_progress_context: ContextVar[ReportProgress | None] = ContextVar("report_progress_context", default=None)
 preview_review_deadline_context = ContextVar("preview_review_deadline_context", default=None)
+report_progress_pump_context = ContextVar("report_progress_pump_context", default=None)
+
+
+def report_progress_publication_allowed():
+    pump = report_progress_pump_context.get()
+    return pump is None or not (pump.aborted or pump.owner.cancelling())
+
+
+async def wait_report_task(task):
+    """Finish an already-started write even if shutdown cancels its owner repeatedly."""
+    cancelled = None
+    while True:
+        try:
+            result = await asyncio.shield(task)
+            break
+        except asyncio.CancelledError as error:
+            if task.cancelled():
+                raise
+            cancelled = error
+        except Exception:
+            if cancelled is not None:
+                raise cancelled from None
+            raise
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
+async def publish_report_progress(progress: ReportProgress, raw: str) -> None:
+    # Complete each progress update before the writer advances to the next fragment.
+    result = progress(raw)
+    if isawaitable(result):
+        await result
+
+
+class ReportProgressPump:
+    """One sequential consumer and one replaceable cumulative snapshot."""
+
+    def __init__(self, callback):
+        self.callback = callback
+        self.owner = asyncio.current_task()
+        self.latest = None
+        self.ready = asyncio.Event()
+        self.closing = False
+        self.aborted = False
+        self.error = None
+        self.interrupted_owner = False
+        self.task = asyncio.create_task(self.run())
+
+    async def run(self):
+        token = report_progress_pump_context.set(self)
+        try:
+            while True:
+                await self.ready.wait()
+                raw, self.latest = self.latest, None
+                self.ready.clear()
+                if raw is not None:
+                    await self.callback(raw)
+                if self.closing and self.latest is None:
+                    return
+        except Exception as error:
+            self.error = error
+            if not self.closing:
+                self.interrupted_owner = True
+                self.owner.cancel()
+        finally:
+            report_progress_pump_context.reset(token)
+
+    def push(self, raw):
+        if self.error is not None:
+            raise self.error
+        self.latest = raw
+        self.ready.set()
+
+    async def drain(self):
+        self.closing = True
+        self.ready.set()
+        await asyncio.shield(self.task)
+        if self.error is not None:
+            raise self.error
+
+    def abort(self):
+        self.aborted = True
+        self.closing = True
+        self.latest = None
+        self.ready.set()
+
+    async def close(self):
+        self.abort()
+        await wait_report_task(self.task)
 
 
 def replace_report_fields(draft, paths, replacements, *, spans=None):
@@ -284,6 +377,34 @@ class BaziReports:
         self.store, self.settings, self.slots = store, settings, slots
         self._ssl_context = report_ssl_context()
         self.inflight = {}
+
+    @asynccontextmanager
+    async def model_client(self, config=None):
+        config = config or self.config
+        clients = getattr(self, "_shared_model_clients", None)
+        key = (config.base_url, config.proxy_url, config.key, id(self._ssl_context), self.read_timeout)
+        client = clients.get(key) if clients is not None else None
+        reused = client is not None and not client.is_closed
+        if not reused:
+            shared_options = {
+                "cookies": CookieJar(policy=DefaultCookiePolicy(allowed_domains=())),
+                "limits": httpx.Limits(max_connections=100, max_keepalive_connections=16, keepalive_expiry=30),
+            } if clients is not None else {}
+            client = httpx.AsyncClient(
+                timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
+                verify=self._ssl_context,
+                **shared_options,
+                **({"proxy": config.proxy_url} if config.proxy_url else {}),
+            )
+            if clients is not None:
+                clients[key] = client
+        if observe := report_timing_context.get():
+            observe("model_client_acquired", reused=reused, timestamp=time.time())
+        try:
+            yield client
+        finally:
+            if clients is None:
+                await client.aclose()
 
     @property
     def provider(self):
@@ -353,6 +474,26 @@ class BaziReports:
 
     def model_input(self, bundle):
         return {key: value for key, value in bundle.items() if key != "fixed_translations"}
+
+    def normalize_model_output(self, raw, bundle):
+        return raw
+
+    def buffered_progress(self, bundle):
+        return False
+
+    def progress_snapshot(self, raw, bundle, correction):
+        return None if correction and correction.get("fields") else raw
+
+    async def save_model_usage(self, bundle, args, fields, observe):
+        started = time.monotonic()
+        saved = False
+        try:
+            await wait_report_task(asyncio.create_task(asyncio.to_thread(self.record_model_usage, *args, **fields)))
+            saved = True
+        except Exception as error:
+            logger.warning("Tarot model usage write failed: %s", type(error).__name__)
+        if observe:
+            observe("model_usage_write", duration_ms=round((time.monotonic() - started) * 1000, 2), saved=saved)
 
     def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None, model=None):
         report_id, phase = report_usage_context.get()
@@ -467,14 +608,77 @@ class BaziReports:
         usage, request_id, validated = None, None, False
         started, error_code = time.monotonic(), ""
         generated, first_text_ms = None, None
+        headers = {"Authorization": f"Bearer {config.key}"}
+        transport_ids = {}
+        if observe and provider == "doubao" and bundle.get("reading") == "tarot":
+            transport_ids["client_request_id"] = secrets.token_hex(16)
+            headers["X-Client-Request-Id"] = transport_ids["client_request_id"]
         if observe:
             observe("prompt_assembled", duration_ms=round((started - preparing) * 1000, 2))
+
+        model_post = False
+        transport_started = {}
+
+        async def trace_transport(name, details):
+            nonlocal model_post
+            for stage in ("connection.connect_tcp", "connection.start_tls"):
+                if name == stage + ".started":
+                    transport_started[stage] = time.monotonic()
+                elif name == stage + ".complete" and stage in transport_started:
+                    observe("model_transport_finished", stage=stage.rsplit(".", 1)[-1],
+                            duration_ms=round((time.monotonic() - transport_started.pop(stage)) * 1000, 2),
+                            timestamp=time.time())
+            if name.endswith(".send_request_headers.started"):
+                # An HTTPS proxy can send a CONNECT before the actual completion POST.
+                model_post = getattr(details.get("request"), "method", None) == b"POST"
+            elif model_post and name.endswith(".send_request_body.complete"):
+                observe("model_request_sent", provider=provider, timestamp=time.time())
+                model_post = False
+
+        async def deliver_progress(raw):
+            snapshot = self.progress_snapshot(raw, bundle, correction)
+            if snapshot is not None:
+                await publish_report_progress(progress, snapshot)
+
+        async def deliver_buffered(snapshot):
+            raw, merged = snapshot
+            if merged:
+                await publish_report_progress(progress, raw)
+            else:
+                await deliver_progress(raw)
+
+        pump = ReportProgressPump(deliver_buffered) if progress and self.buffered_progress(bundle) else None
+
+        async def emit_progress(raw):
+            if pump is not None:
+                pump.push((raw, False))
+            else:
+                await deliver_progress(raw)
+
+        @asynccontextmanager
+        async def receiving():
+            try:
+                yield
+            except BaseException:
+                # Abort before transport __aexit__ can await and resume the progress consumer.
+                if pump is not None:
+                    pump.abort()
+                raise
+
         try:
             finished = False
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25, connect=15, read=self.read_timeout), follow_redirects=False,
-                                         verify=self._ssl_context,
-                                         **({"proxy": config.proxy_url} if config.proxy_url else {})) as client:
-                async with client.stream("POST", config.base_url.rstrip("/") + "/chat/completions", headers={"Authorization": f"Bearer {config.key}"}, json=payload) as response:
+            async with self.model_client(config) as client, receiving():
+                if observe:
+                    observe("model_request_started", provider=provider, timestamp=time.time())
+                async with client.stream(
+                    "POST", config.base_url.rstrip("/") + "/chat/completions",
+                    headers=headers, json=payload,
+                    extensions={"trace": trace_transport} if observe else None,
+                ) as response, receiving():
+                    if transport_ids:
+                        supplied_id = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
+                        if re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", supplied_id):
+                            transport_ids["supplier_request_id"] = request_id = supplied_id
                     if response.status_code != 200:
                         code = f"upstream_status_{response.status_code}"
                         if response.status_code == 429:
@@ -542,8 +746,9 @@ class BaziReports:
                                     fragments.append(fragment)
                                     if observe and first_text_ms is None:
                                         first_text_ms = round((time.monotonic() - started) * 1000, 2)
-                                    if progress and not repair_fields and output_size - observed_size >= progress_interval:
-                                        progress("".join(fragments))
+                                        observe("model_first_text", timestamp=time.time())
+                                    if progress and (not repair_fields or pump is not None) and output_size - observed_size >= progress_interval:
+                                        await emit_progress("".join(fragments))
                                         observed_size = output_size
                         raw = "".join(fragments)
                     else:
@@ -581,7 +786,16 @@ class BaziReports:
                     error.field_errors = correction.get("field_errors", [])
                     raise error from None
             if progress:
-                progress(raw)
+                # Repaired fields are already merged here; no repair projection is needed.
+                if pump is not None:
+                    pump.push((raw, True))
+                    await pump.drain()
+                else:
+                    await publish_report_progress(progress, raw)
+            raw = self.normalize_model_output(raw, bundle)
+            if observe:
+                validation_start = time.monotonic()
+                observe("full_validation_started", timestamp=time.time())
             try:
                 story = self.validate(raw, bundle)
                 validated = True
@@ -591,17 +805,30 @@ class BaziReports:
                     error.repair_fields = {}
                 error.candidate = raw if error.repair_fields else raw[:16000]
                 raise
+            finally:
+                if observe:
+                    observe("full_validation_finished", timestamp=time.time(),
+                            duration_ms=round((time.monotonic() - validation_start) * 1000, 2), accepted=validated)
         except InvalidBaziReport as error:
             # Keep validation rule identifiers, never model prose or upstream response bodies.
             error_code = str(error) if re.fullmatch(r"[A-Za-z0-9_.:, -]{1,160}", str(error)) else "validation_failed"
             raise
-        except (httpx.HTTPError, TimeoutError, asyncio.CancelledError) as error:
+        except asyncio.CancelledError:
+            if pump is not None and pump.interrupted_owner:
+                asyncio.current_task().uncancel()
+                error_code = type(pump.error).__name__
+                raise pump.error
+            error_code = "CancelledError"
+            raise
+        except (httpx.HTTPError, TimeoutError) as error:
             error_code = type(error).__name__
             raise
         except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
             error_code = "protocol"
             raise InvalidBaziReport("protocol") from None
         finally:
+            if pump is not None:
+                await pump.close()
             # Provider tokens include failed validation and repair calls as well.
             completed = time.monotonic()
             usage_fields = usage if isinstance(usage, dict) else {}
@@ -610,19 +837,11 @@ class BaziReports:
                           for field in ("prompt_tokens", "completion_tokens")}
                 observe("model_call", purpose="rewrite" if correction or bundle.get("retry_issue") else bundle.get("stage", "reading"),
                         provider=provider, model=model, duration_ms=round(((generated or completed) - started) * 1000, 2),
-                        first_token_ms=first_text_ms, validated=validated, error_code=error_code, **tokens)
+                        first_token_ms=first_text_ms, validated=validated, error_code=error_code, **tokens, **transport_ids)
             args = (bundle, usage, request_id, validated)
             fields = dict(error_code=error_code, duration_ms=round((completed - started) * 1000), model=model)
             if bundle.get("reading") == "tarot":
-                usage_started = time.monotonic()
-                saved = False
-                try:
-                    await asyncio.to_thread(self.record_model_usage, *args, **fields)
-                    saved = True
-                except psycopg.Error as error:
-                    logger.warning("Tarot model usage write failed: %s", type(error).__name__)
-                if observe:
-                    observe("model_usage_write", duration_ms=round((time.monotonic() - usage_started) * 1000, 2), saved=saved)
+                await self.save_model_usage(bundle, args, fields, observe)
             elif observe:
                 await asyncio.to_thread(self.record_model_usage, *args, **fields)
             else:

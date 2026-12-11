@@ -8,7 +8,7 @@ import httpx
 from pydantic_core import from_json
 
 from .astrology import ASPECTS, LANGUAGE_COLUMNS, NATAL_READING, PLANETS, SIGN_LABELS, SIGNS, RoxyAstrology, house_label
-from .bazi_reports import BaziReports, language_matches, report_progress_context
+from .bazi_reports import BaziReports, language_matches, publish_report_progress, report_progress_context
 from .config import ProviderConfig
 
 BASE = "https://generativelanguage.googleapis.com/v1beta"
@@ -369,7 +369,7 @@ class GeminiNatalWriter(BaziReports):
                                     if len(raw) > 128000:
                                         raise ValueError("response_too_large")
                                     if progress:
-                                        progress(raw)
+                                        await publish_report_progress(progress, raw)
                     if finish != "STOP":
                         raise ValueError("incomplete_response")
                     return sections(json.loads(raw), bundle, profile)

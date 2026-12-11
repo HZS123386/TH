@@ -244,6 +244,19 @@ body[data-view="chat"] .chat-heading > img { object-fit: cover; object-position:
   body[data-view="draw"] .compact-draw .draw-topbar h1 { font-size: 22px; }
 }
 
+@media (max-width: 760px) and (orientation: portrait) {
+  /* Scroll tall spreads inside the stage so the reveal button stays in view. */
+  body[data-view="draw"] .compact-draw { min-height: 0; }
+  body[data-view="draw"] .draw-stage {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    justify-content: flex-start;
+    justify-content: safe center;
+  }
+  body[data-view="draw"] .compact-draw .draw-footer { flex-shrink: 0; }
+}
+
 @media (max-width: 760px) and (max-height: 700px) {
   body[data-view="home"] .studio-shell { --portrait-size: clamp(112px, 37vw, 144px); padding-top: 14px; gap: 16px; }
   body[data-view="home"] .studio-intro h1,
