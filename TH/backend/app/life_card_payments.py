@@ -672,40 +672,37 @@ class LifeCardPayments:
         return True
 
     @asynccontextmanager
-    async def life_checkout_lock(self, report_id):
-        # Proactor workers need the synchronous driver. Competing reports share the
-        # thread pool only for short try-lock queries, never while waiting to pay.
-        connection = None
-        resources = ExitStack()
-        deadline = time.monotonic() + 75
+    async def life_checkout_lock(self, report_id, *, owner=None, profile=None):
+        opening = time.monotonic()
+        async with self._checkout_connection() as db:
+            if profile is not None:
+                profile["connection_ms"] = elapsed_ms(opening)
+            if owner is not None:
+                checking = time.monotonic()
 
-        def try_acquire():
-            nonlocal connection
-            if connection is None:
-                connection = resources.enter_context(self.store.connect())
-            return connection.execute(
-                "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':life-checkout:' || %s, 0)) AS held",
-                (report_id,),
-            ).fetchone()["held"]
+                def owned():
+                    return db.execute("SELECT 1 FROM life_reports WHERE id=%s AND owner=%s",
+                                      (report_id, owner)).fetchone()
+                if not await payment_db_call(owned):
+                    raise HTTPException(404, "life_report_not_found")
+                if profile is not None:
+                    profile.update(owner_ms=elapsed_ms(checking), report=report_id)
 
-        async def release():
-            # A cancelled request can still be opening its connection in a thread.
-            try:
-                await pending
-            finally:
-                await asyncio.to_thread(resources.close)
+            def try_lock():
+                return db.execute(
+                    "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema() || ':life-checkout:' || %s, 0)) AS held",
+                    (report_id,),
+                ).fetchone()["held"]
 
-        try:
-            while True:
-                pending = asyncio.create_task(asyncio.to_thread(try_acquire))
-                if await asyncio.shield(pending):
-                    break
+            waiting = time.monotonic()
+            deadline = waiting + 75
+            while not await payment_db_call(try_lock):
                 if time.monotonic() >= deadline:
                     raise HTTPException(503, "life_checkout_start_busy")
                 await asyncio.sleep(.1)
-            yield
-        finally:
-            await asyncio.shield(release())
+            if profile is not None:
+                profile["outer_lock_ms"] = elapsed_ms(waiting)
+            yield db
 
     @asynccontextmanager
     async def _checkout_connection(self):
@@ -747,6 +744,14 @@ class LifeCardPayments:
         details = json.loads(order["sunlands_order"])
         if details.get("state") != "CREATED":
             return None
+        if order["report_id"] is not None:
+            wallet = details.get("tarotWallet")
+            if isinstance(wallet, dict):
+                return wallet
+            # Only the creator writes an explicit null; reservations replace it before sending.
+            if "tarotWallet" in details and wallet is None and details.get("tarotWalletHistory", []) == []:
+                return None
+            return {}  # Legacy, malformed or contradictory attempt history is check-only.
         # Keep the persisted field shared with existing Tarot orders.
         if "tarotWallet" in details:
             return details["tarotWallet"]
@@ -899,6 +904,32 @@ class LifeCardPayments:
                 raise
             raise HTTPException(503, "tarot_switch_status_unknown") from error
 
+    @staticmethod
+    def _astrology_quote_reason(row, details, order, report_id, wallet, prepared, method):
+        if wallet is not None:
+            return "wallet_history"
+        if (row["report_id"] != report_id or row["tarot_receipt_hash"] is not None
+                or not _platform_number(order["order_number"]) or not order["checkout_url"]
+                or details.get("associationConflict") or details.get("failureStage") or details.get("validationErrors")):
+            return "order_unconfirmed"
+        if (details.get("paymentStatus") != "NOT_CHECKED" or details.get("paymentChecks")
+                or details.get("paidAt") or details.get("verifiedSubOrderNumber")):
+            return "payment_checked"
+        request = details.get("requestSummary") or {}
+        receipt = details.get("responseSummary") or {}
+        amount = Decimal(order["amount"]) / 100
+        if (not isinstance(request, dict) or not isinstance(receipt, dict) or amount <= 0
+                or _sunlands_money(request.get("totalAmount")) != amount
+                or _sunlands_money(receipt.get("totalAmount")) != amount
+                or receipt.get("currency") != "THB" or details.get("currency") != "THB"
+                or receipt.get("orderStatus") != "UNPAID" or _sunlands_money(receipt.get("paidupAmount")) != 0):
+            return "creation_receipt_mismatch"
+        if prepared is None:
+            return "no_valid_quote"
+        if prepared[2] or prepared[3] in ("CANCELLED", "PAID", "UNKNOWN", "CHECK_FAILED"):
+            return "quote_status"
+        return "first_attempt" if method in prepared[1] else "method_unavailable"
+
     async def start_sunlands_payment(self, report_id, method, language, *, origin=None, tarot_receipt_hash=None,
                                      device_type=None, gateway=None, checkout=None, new_order=False, meta_purchase=None,
                                      resume_only=False, profile=None, request_started=None, expected_amount=None):
@@ -938,15 +969,23 @@ class LifeCardPayments:
             if row["provider_order"] is not None:
                 return {"redirect_url": None, "paid": order["paid"]} if checkout else {"redirect_url": None}
             wallet = self._sunlands_wallet(row)
-            first_prepared_attempt = json.loads(row["sunlands_order"]).get("tarotPreparationOnly")
+            details = json.loads(row["sunlands_order"])
             quote_key = self._checkout_quote_key(order, language, device_type)
             cached = self._checkout_quotes.get(quote_key)
             prepared = cached[1] if cached and cached[0] > time.monotonic() else None
-            if report_id:
-                PAYMENT_LOG.info("H5 payment stage=wallet report=%s cache_hit=%s", report_id, bool(prepared))
-            # A fresh, validated quote for an unlaunched order already checked its outstanding balance.
-            prepared_first_payment = (checkout == "pay" and wallet is None and first_prepared_attempt
-                                      and prepared and method in prepared[1])
+            if report_id is not None:
+                reason = self._astrology_quote_reason(row, details, order, report_id, wallet, prepared, method)
+                if reason == "first_attempt" and checkout != "pay" and not details.get("tarotPreparationOnly"):
+                    reason = "legacy_start"
+                if reason == "no_valid_quote":
+                    reason = "expired" if cached else "cache_miss"
+                use_full_quote = reason == "first_attempt"
+                if profile is not None:
+                    profile.update(cache_present=cached is not None, cache_valid=prepared is not None, reason=reason)
+            else:
+                use_full_quote = bool(prepared and details.get("tarotPreparationOnly") and method in prepared[1])
+            # Only the same full-quote eligibility can waive the explicit checkout's settlement check.
+            prepared_first_payment = checkout == "pay" and wallet is None and use_full_quote
             if checkout and not recovered and (not new_order or wallet is not None) and not prepared_first_payment:
                 if await self.confirm_sunlands(row, line_delivery=True, gateway=gateway):
                     return {"redirect_url": None, "paid": True}
@@ -980,21 +1019,28 @@ class LifeCardPayments:
                     return {"redirect_url": None, "paid": True}
                 form, closed_bank_orders = verified
                 quote_source = "wallet_switch"
-            elif prepared and first_prepared_attempt and method in prepared[1]:
+            elif use_full_quote:
                 saved_form, methods, check_payment, payment_status = prepared
                 form = saved_form.copy()
                 quote_source = "prepared"
             else:
                 prepared_sign = prepared[0]["sign"] if prepared else None
-                form, methods, check_payment, payment_status = await self._sunlands_checkout(
-                    order, language, device_type=device_type, gateway=gateway, prepared_sign=prepared_sign,
-                )
                 quote_source = "saved_sign" if prepared_sign else "fresh"
+                try:
+                    form, methods, check_payment, payment_status = await self._sunlands_checkout(
+                        order, language, device_type=device_type, gateway=gateway, prepared_sign=prepared_sign,
+                    )
+                finally:
+                    if report_id is not None and profile is not None:
+                        profile.update(quote_source=quote_source, quote_ms=elapsed_ms(started))
             if profile is not None:
                 profile.update(quote_source=quote_source, quote_ms=elapsed_ms(started))
             if not switching_tarot:
-                if tarot_receipt_hash and wallet is None and not check_payment and payment_status == "CANCELLED":
-                    self._log_checkout_issue("quote", order, "cancelled", status=payment_status, method=method)
+                if wallet is None and not check_payment and (
+                    payment_status == "CANCELLED" or (report_id is not None and payment_status in ("PAID", "UNKNOWN", "CHECK_FAILED"))
+                ):
+                    self._log_checkout_issue("quote", order, "cancelled" if payment_status == "CANCELLED" else "status_unconfirmed",
+                                             method=method)
                     raise HTTPException(409, "life_checkout_unavailable")
                 if closed_bank_orders and (check_payment or payment_status != "CANCELLED"):
                     await payment_db_call(self._clear_sunlands_wallet_retry, order["reference"], closed_bank_orders)
