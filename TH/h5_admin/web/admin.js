@@ -81,8 +81,9 @@ const tarotMenuViews = [...Object.keys(tarotViews), 'tarot-activity'];
 const astrologyViews = Object.keys(views).filter((view) => view !== 'report-buttons' && !tarotMenuViews.includes(view));
 const projects = {
   natal: { name: '占星（免）', views: astrologyViews },
-  zx: { name: '占星2.0', views: astrologyViews },
+  zx: { name: '占星2.0', views: astrologyViews.flatMap(view => view === 'visit-funnel' ? [view,'line-friend'] : [view]) },
 };
+views['line-friend'] = ['LINE 好友添加', '查看占星 2.0 访客从填写问卷、查看免费报告到点击 LINE 的过程。'];
 const accountPaths = ['/login', '/session', '/logout'];
 const visitPages = {
   welcome: '欢迎页', birth_form: '资料填写页', consent: '数据使用确认', history: '历史报告列表',
@@ -424,6 +425,7 @@ function navigate(route, { refresh = false } = {}) {
   if (showSent) view = 'line-contacts';
   if (firstReportsOnly) view = 'reports';
   if (!Object.hasOwn(views, view)) view = 'overview';
+  if (view === 'line-friend' && project !== 'zx') view = 'overview';
   if (project && !projects[project].views.includes(view)) view = 'overview';
   if (state.session.role === 'report_support') view = 'line-contacts';
   if (project !== state.project) {
@@ -461,7 +463,7 @@ function navLink(view, project = '') {
 
 function nav() {
   const support = state.session.role === 'report_support';
-  const visible = support ? ['line-contacts'] : Object.keys(views);
+  const visible = support ? ['line-contacts'] : Object.keys(views).filter(view => view !== 'line-friend');
   const navigation = $('#navigation');
   navigation.innerHTML = visible.map((view) => {
     if (view === tarotMenuViews[0]) return projectMenu('tarot', '塔罗访问统计', tarotMenuViews);
@@ -538,7 +540,7 @@ async function loadView({ refresh = false } = {}) {
   $('#visit-funnel-controls').hidden = !hasDateRange;
   $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
   $('.funnel-measures').hidden = !isVisitFunnel;
-  $('#days').hidden = hasDateRange || Boolean(tarotViews[view]);
+  $('#days').hidden = view === 'line-friend' || hasDateRange || Boolean(tarotViews[view]);
   let visitRange;
   if (hasDateRange) {
     const today = beijingDay().toISOString().slice(0, 10);
@@ -591,6 +593,7 @@ async function loadView({ refresh = false } = {}) {
       data = await api('/records/reports?' + params);
     } else if (visitRange) data = await api(`/${view}?` + new URLSearchParams(visitRange));
     else if (tarotViews[view]) data = await api('/tarot-journeys?' + tarotParams(tarotViews[view]));
+    else if (view === 'line-friend') data = await api('/line-friends?' + zxLineParams());
     else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page}));
     else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
     else if (view === 'sources') data = await api('/sources');
@@ -625,6 +628,7 @@ async function loadView({ refresh = false } = {}) {
     else if (view === 'ad-funnel') renderAdFunnel(data);
     else if (view === 'report-buttons') renderReportButtons(data);
     else if (view === 'page-diagnostics') renderPageDiagnostics(data);
+    else if (view === 'line-friend') renderZxLineFriends(data);
     else if (tarotViews[view]) renderTarotActivity(data, tarotViews[view]);
     else if (view === 'tarot-activity') renderTarotActivityTotals(data);
     else if (view === 'sources') renderSources(data.items);
@@ -1302,6 +1306,94 @@ async function openTarotJourney(visit, measurement, mode) {
     if (state.detailRequest === request) $('#detail-content').innerHTML = '<div class="error-banner">' + esc(error.message) + '</div>';
   }
 }
+const zxLineChannels = {facebook:'Facebook 广告', instagram:'Instagram 广告', other_ad:'其他投放', unattributed:'未归因'};
+const zxLinePaths = {complete:'出生资料完整', partial:'已跳过时刻或地点', unsubmitted:'未关联提交'};
+const zxLineSteps = {entry:'首屏或资料页可见', start:'开始占星问卷', submit:'完成问卷并提交', ready:'免费报告生成成功',
+  view:'实际看到免费报告', line:'点击添加 LINE 好友'};
+const zxLineGoals = {family:'家庭和睦',career:'事业发展',health:'身体健康',marriage:'步入婚姻',travel:'环游世界',education:'继续深造',friends:'结交新朋友',children:'养育孩子'};
+const zxLineDevices = {mobile:'移动端（含平板）', desktop:'电脑', unknown:'未识别'};
+const zxLineStates = {none:'未生成',generating:'生成中',ready:'成功',failed:'失败'};
+const zxLineActions = {click_welcome_start:'选择性别并开始',select_birth_date:'确认生日',select_birth_time:'完成出生时刻步骤',
+  select_birthplace:'完成出生地步骤',click_generate_report:'提交问卷生成报告',generate:'进入生成页',retry_generation:'重试生成',
+  generation_failed:'生成失败',report_ready:'报告展示',click_line:'点击添加 LINE 好友',line_qr_shown:'打开 LINE 二维码'};
+const zxLineParams = () => new URLSearchParams({...state.zxLineFilters, page:state.page});
+
+function renderZxLineFriends(data) {
+  const f = state.zxLineFilters || {}, m = data.summary, today = beijingDay().toISOString().slice(0,10);
+  const pct = v => v == null ? '—' : (v*100).toFixed(1)+'%';
+  const ratio = (a,b) => pct(b ? a/b : null);
+  const ms = v => v == null ? '—' : duration(v);
+  const counts = (n,u) => number(n)+' / '+number(u);
+  const select = (name,title,options,defaultValue) => '<label>'+esc(title)+'<select name="'+name+'">'+
+    Array.from(options instanceof Array ? options : Object.entries(options), ([k,v]) => '<option value="'+esc(k)+'" '+
+    ((f[name]||defaultValue)===k?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+  const period = f.period || '7';
+  const row = cols => '<tr><th scope="row">'+esc(cols[0])+'</th>'+cols.slice(1).map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>';
+  const panel = (title,description,body) => '<section class="panel table-panel tarot-panel" aria-label="'+esc(title)+'">'+
+    '<div class="panel-header"><div><h3>'+esc(title)+'</h3>'+(description?'<p class="muted">'+esc(description)+'</p>':'')+'</div></div>'+body+'</section>';
+  const signal = '<p class="data-note">LINE 点击、打开二维码和客服确认分别统计。客服可凭领取码确认扫码添加的好友，所以确认人数并非点击漏斗的下一步。</p>';
+  const cards = [['独立访问人数',number(m.visitors)],['访问次数',number(m.visits)],['开始问卷人数',number(m.started)],
+    ['完成问卷人数',number(m.submitted)],['报告生成成功人数',number(m.generated)],['实际查看报告人数',number(m.viewed)],
+    ['点击添加好友人数',number(m.line_people)],['未点击添加好友人数',number(m.visitors-m.line_people)],['添加好友点击次数',number(m.clicks)],
+    ['添加好友按钮点击率',ratio(m.line_people,m.visitors)],['客服已确认好友人数',number(m.confirmed)],
+    ['平均报告生成耗时',ms(m.generation_ms)]];
+  const channelRows = data.channels.map(r=>row([zxLineChannels[r.channel],counts(r.visits,r.visitors),counts(r.submit_count,r.submitted),
+    counts(r.reports,r.generated),counts(r.view_count,r.viewed),counts(r.clicks,r.line_people),ratio(r.line_people,r.visitors),number(r.confirmed)]));
+  const pathRows = data.paths.map(r=>row([zxLinePaths[r.path],number(r.visitors),number(r.started),number(r.submitted),number(r.generated),
+    number(r.viewed),number(r.line_people),ratio(r.line_people,r.visitors),ms(r.generation_ms),ms(r.p50_ms),ms(r.p95_ms),
+    ms(r.wait_ms),ms(r.reading_ms)]));
+  const visits = data.items.map(r=>'<tr><td>'+esc(fullDate(r.visited_at))+'</td><td>'+esc(zxLineChannels[r.channel])+'</td><td>'+
+    esc(zxLineDevices[r.device] || '未识别')+'</td><td>'+esc(zxLinePaths[r.path])+'</td><td>'+esc((r.goals||[]).map(key=>zxLineGoals[key]).filter(Boolean).join('、')||'—')+
+    '</td><td>'+esc(zxLineStates[r.report_state])+'</td><td>'+ms(r.generation_ms)+'</td><td>'+ms(r.wait_ms)+'</td><td>'+ms(r.visible_ms)+
+    '</td><td>'+number(r.clicks)+'</td><td>'+(r.last_line_at?esc(fullDate(r.last_line_at)):'—')+'</td><td>'+(r.confirmed?'已确认':'未确认')+
+    '</td><td>'+visitLink(r.id)+'</td></tr>');
+  const eventRows = data.logs.map(r=>row([r.kind==='page'?'页面':'操作', (r.kind==='page'?visitPages[r.key]:zxLineActions[r.key])||r.key,
+    number(r.people),number(r.events),ms(r.total_ms),ms(r.average_ms)]));
+  const headOrEmpty = (headers, rows) => rows.length ? table(headers,rows,true) : empty('当前筛选没有记录');
+  state.page = data.page;
+  $('#content').innerHTML =
+    '<form id="zx-line-filters" class="panel tarot-filters" aria-label="占星 2.0 LINE 好友添加筛选">'+
+    select('period','日期',[['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']],'7')+
+    '<div id="zx-line-range" '+(period==='custom'?'':'hidden')+'><label>开始日期<input type="date" name="start_date" max="'+today+'" value="'+esc(f.start_date||today)+
+    '"></label><label>结束日期<input type="date" name="end_date" max="'+today+'" value="'+esc(f.end_date||today)+'"></label></div>'+
+    select('path','测算路径',{all:'全部资料路径',...zxLinePaths},'all')+select('device','设备',{all:'全部设备',...zxLineDevices},'all')+
+    select('source','访问来源',{ad:'全部投放',facebook:'Facebook 广告',instagram:'Instagram 广告',other_ad:'其他投放',all:'全部线上访问',unattributed:'未归因访问'},'ad')+
+    select('conversion','转化状态',{all:'全部',clicked:'已点击 LINE',not_clicked:'未点击 LINE'},'all')+
+    select('sort','排序',{recent:'最新访问',oldest:'最早访问',report_time:'报告耗时',stay:'页面停留'},'recent')+
+    '<label class="tarot-exclude"><input type="checkbox" name="exclude_test" '+(f.exclude_test==='false'?'':'checked')+'> 排除已标记的内部测试</label>'+
+    '<button type="submit" class="primary">应用筛选</button></form>'+
+    panel('核心数据','按北京时间的首次访问日期统计。人数按匿名浏览器去重，默认仅看投放。','<dl class="tarot-stat-grid">'+
+      cards.map(([k,v])=>'<div class="tarot-stat"><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+signal)+
+    panel('渠道汇总','每组分别列出次数和去重人数，同一访客跨渠道可能重复出现。',headOrEmpty(
+      ['来源','访问次数 / 人数','提交次数 / 人数','成功报告份数 / 人数','报告查看次数 / 人数','LINE 点击次数 / 人数','LINE 点击率','客服确认人数'],channelRows))+
+    panel('投放行为转化漏斗','只统计同时带来源和活动标签的访问。在同一次访问内按顺序匹配，30 分钟无新活动才判定该步流失。未上报首屏或资料页可见的访问不进入漏斗。',
+      data.funnel[0].reached ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'],
+        data.funnel.map(r=>row([zxLineSteps[r.step],number(r.reached),r.lost==null?'—':number(r.lost),pct(r.rate),pct(r.overall)])),true):empty('当前筛选没有可见的投放访问'))+
+    panel('测算路径对比','按本次访问关联的首份占星问卷区分出生资料完整、已跳过时刻或地点、未关联提交。',headOrEmpty(
+      ['资料路径','访客','开始问卷','完成问卷','生成成功','实际查看','点击 LINE','LINE 点击率','平均生成','P50 生成','P95 生成','提交后到查看','平均报告阅读'], pathRows))+
+    panel('访问明细','生成、查看与点击时间仅显示已采集记录。打开访问轨迹可核对具体事件。',
+      '<p class="data-note"><a class="button" download href="/api/admin/zx/line-friends/export?'+esc(zxLineParams().toString())+'">导出 Excel</a></p>'+
+      headOrEmpty(['访问时间','来源','设备','资料路径','问卷目标','报告状态','生成耗时','到查看用时','可见停留','LINE 点击次数','最后点击 LINE','客服确认','操作'],visits)+
+      '<div class="pagination"><button type="button" class="button" id="zx-line-prev" '+(data.page<=1?'disabled':'')+'>上一页</button><span>'+
+      number(data.page)+' / '+number(data.last_page)+' 页 · 共 '+number(data.total)+' 次访问</span><button type="button" class="button" id="zx-line-next" '+
+      (data.page>=data.last_page?'disabled':'')+'>下一页</button></div>')+
+    '<details class="panel tarot-panel"><summary class="panel-header">页面、操作与按钮统计</summary>'+
+      headOrEmpty(['类型','记录','人数','次数','累计可见停留','平均可见停留'],eventRows)+'</details>'+
+    '<details class="panel tarot-panel"><summary class="panel-header">数据来源与统计口径</summary><div class="panel-body">'+
+    '<p>数据只来自占星 2.0 线上库。来源和活动标签同时存在才计入投放。没有完整归因时，历史记录无法区分直接访问和自然访问。设备沿用已有采集口径，平板计入移动端。</p>'+
+    '<p>访问和可见停留来自站内事件。报告生成成功、客服确认好友来自同一访客关联的占星 2.0 报告。人数按浏览器去重，成功报告按报告编号去重。点击率为点击人数除以所选范围内的独立访客数。</p>'+
+    '<p>生成耗时从服务端免费报告写作日志的首次请求开始，到最后成功写作调用完成，不含排队。到查看用时从生成页发起生成或重试，到报告实际可见，包含用户等待点击的时间。缺少观测时显示「—」。</p>'+
+    '<p>排除内部测试只识别来源或活动标签里独立的 test、qa、internal、smoke、e2e 标记。访问明细受 30 天保留期限限制。</p></div></details>';
+  const form=$('#zx-line-filters'), range=$('#zx-line-range');
+  const updateRange=()=>{const custom=form.elements.period.value==='custom';range.hidden=!custom;
+    for(const name of ['start_date','end_date']){form.elements[name].disabled=!custom;form.elements[name].required=custom;}
+    form.elements.end_date.min=custom?form.elements.start_date.value:'';};
+  updateRange(); form.elements.period.onchange=updateRange;form.elements.start_date.onchange=updateRange;
+  form.onsubmit=e=>{e.preventDefault();state.zxLineFilters=Object.fromEntries(new FormData(form));
+    state.zxLineFilters.exclude_test=String(form.elements.exclude_test.checked);state.page=1;void loadView();};
+  $('#zx-line-prev').onclick=()=>{state.page--;void loadView();};$('#zx-line-next').onclick=()=>{state.page++;void loadView();};
+}
+
 function renderVisitFunnel(metrics) {
   const measure = state.funnelMeasure;
   const steps = [
