@@ -21,7 +21,7 @@ index 4d56b8e..fa33110 100644
                          count(usage.get("prompt_tokens")), count(usage.get("completion_tokens")),
                          count(details.get("cached_tokens")) if isinstance(details, dict) else 0,
 diff --git a/TH/backend/app/config.py b/TH/backend/app/config.py
-index bfeb26b..8c66cd3 100644
+index bfeb26b..e6616a4 100644
 --- a/TH/backend/app/config.py
 +++ b/TH/backend/app/config.py
 @@ -40,6 +40,7 @@ class Settings:
@@ -32,7 +32,15 @@ index bfeb26b..8c66cd3 100644
      life_requests_per_minute: int = 30
      life_generation_concurrency: int = 4
      life_chart_concurrency: int = 4
-@@ -86,6 +87,7 @@ class Settings:
+@@ -60,6 +61,7 @@ class Settings:
+     payso_test_api_key: str = field(default="", repr=False)
+     payso_test_secret_key: str = field(default="", repr=False)
+     h5_checkout_enabled: bool = False
++    h5_payment_prepare_enabled: bool = True
+     sunlands_payment_required: bool = False
+     sunlands_order_only: bool = False
+     sunlands_base_url: str = "https://api-prod.sunlands.com"
+@@ -86,6 +88,7 @@ class Settings:
      @classmethod
      def from_env(cls):
          load_dotenv()
@@ -40,7 +48,7 @@ index bfeb26b..8c66cd3 100644
          defaults = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "", "kimi": "https://api.moonshot.cn/v1"}
          return cls(
              database_url=os.getenv("DATABASE_URL", ""),
-@@ -117,6 +119,7 @@ class Settings:
+@@ -117,6 +120,7 @@ class Settings:
              roxy_api_key=os.getenv("ROXY_API_KEY", ""),
              roxy_enabled=os.getenv("ROXY_ENABLED", "false").lower() == "true",
              life_astrology_provider=os.getenv("LIFE_ASTROLOGY_PROVIDER", "thai").lower(),
@@ -48,6 +56,14 @@ index bfeb26b..8c66cd3 100644
              life_requests_per_minute=max(1, int(os.getenv("LIFE_REQUESTS_PER_MINUTE", "30"))),
              life_generation_concurrency=max(1, min(128, int(os.getenv("LIFE_GENERATION_CONCURRENCY", "4")))),
              life_chart_concurrency=max(1, min(32, int(os.getenv("LIFE_CHART_CONCURRENCY", "4")))),
+@@ -137,6 +141,7 @@ class Settings:
+             payso_test_api_key=os.getenv("PAYSO_TEST_API_KEY", ""),
+             payso_test_secret_key=os.getenv("PAYSO_TEST_SECRET_KEY", ""),
+             h5_checkout_enabled=os.getenv("H5_CHECKOUT_ENABLED", "false").lower() == "true",
++            h5_payment_prepare_enabled=os.getenv("H5_PAYMENT_PREPARE_ENABLED", "true").lower() == "true",
+             sunlands_payment_required=os.getenv("SUNLANDS_PAYMENT_REQUIRED", "false").lower() == "true",
+             sunlands_order_mobile=os.getenv("SUNLANDS_ORDER_MOBILE", ""),
+             sunlands_order_nation_code=os.getenv("SUNLANDS_ORDER_NATION_CODE", "86"),
 diff --git a/TH/backend/app/astrology.py b/TH/backend/app/astrology.py
 index 67a100e..cd6b072 100644
 --- a/TH/backend/app/astrology.py
@@ -168,20 +184,32 @@ index 2c83266..a165b09 100644
              return marriage_report.prompt(bundle)
          if bundle["stage"] in ("relationship_preview", "relationship_full"):
 diff --git a/TH/backend/app/life_reports.py b/TH/backend/app/life_reports.py
-index a4baf36..a6e69cd 100644
 --- a/TH/backend/app/life_reports.py
 +++ b/TH/backend/app/life_reports.py
-@@ -28,6 +28,9 @@ from .astrology import (
+@@ -1,6 +1,6 @@
+ """Persisted life-report snapshots, access, and generation."""
+ import asyncio
+-from contextlib import asynccontextmanager
++from contextlib import asynccontextmanager, contextmanager
+ from copy import deepcopy
+ from dataclasses import replace
+ from datetime import date, datetime, timedelta, timezone
+@@ -28,7 +28,13 @@
  from .bazi_reports import preview_review_deadline_context, report_progress_context, report_usage_context
  from .roxy import RoxyError
  from .landing_features import VisitInput, device_from_headers, record_submission, record_visit
+-from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT, LifeCardPayments
 +from .lunamu import LunamuPreferences, full_questionnaire_sections
 +from . import lunamu_book, lunamu_report
 +from .lunamu_voice import HIGHLIGHT_REVISION, VOICE_REVISION, highlight_bundle, saved_highlight
- from .life_card_payments import CARD_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT, LifeCardPayments
++from .life_card_payments import (
++    CARD_AMOUNT, LUNAMU_SUNLANDS_AMOUNT, SIMULATED_AMOUNT, SIMULATED_MERCHANT, SUNLANDS_AMOUNT,
++    SUNLANDS_LIVE_GATEWAY, SUNLANDS_TRUEMONEY, LifeCardPayments, sunlands_device_type,
++)
  from .life_report_content import (
      CAREER_COPY, CAREER_VERSION, CHAPTERS, FORTUNE_CHAPTERS, FORTUNE_TOPICS, FORTUNE_VERSION,
-@@ -81,6 +84,7 @@ class CareerInput(Input):
+     PERSONAL_LOVE_FIELDS, PERSONAL_WRITING_VERSION, QUESTIONS, RELATIONSHIP_COPY, RELATIONSHIP_KEYS,
+@@ -81,6 +87,7 @@
  
  
  class LifeProfile(ProfileInput):
@@ -189,7 +217,7 @@ index a4baf36..a6e69cd 100644
      language: Literal["zh", "th", "en", "vi", "my", "km", "lo", "ms", "id"] = "zh"
  
  
-@@ -99,10 +103,16 @@ class LifeInput(Input):
+@@ -99,10 +106,16 @@
      career_question: CareerInput | None = None
      user_question: str | None = Field(default=None, min_length=1, max_length=120, pattern=r"^[^\x00-\x1f\x7f]+$")
      relationship: RelationshipInput | None = None
@@ -206,7 +234,26 @@ index a4baf36..a6e69cd 100644
          # The separate legacy transit-decision flow retains its original languages.
          if (self.career or self.career_question) and self.profile.language not in ("zh", "th"):
              raise ValueError("language_invalid")
-@@ -249,7 +259,10 @@ class LifeReports:
+@@ -128,6 +141,7 @@
+ 
+ class SunlandsPayment(Input):
+     method: str = Field(max_length=64, pattern=r"^FM_[A-Z0-9_]+$")
++    checkout: Literal["pay"] | None = None
+ 
+ 
+ class PaymentContact(Input):
+@@ -223,6 +237,10 @@
+     return {"id": identifier, "title": title, "detail": detail}
+ 
+ 
++def paid_claim_code(row):
++    return f"Z{row['claim_code']}"
++
++
+ def public_point(row, facts, language):
+     identifiers = row["evidence_ids"]
+     month = next((facts[key] for key in identifiers if facts[key]["type"] == "month"), None)
+@@ -249,7 +267,10 @@
              raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
          # Domain adapters own calculations/evidence; report access and generation remain here.
          self.adapters = {"astrology": RoxyAstrology(settings, store)}
@@ -217,7 +264,7 @@ index a4baf36..a6e69cd 100644
          self.fast_preview_writer = self.writer
          primary = settings.providers.get(settings.fortune_provider)
          if (settings.life_astrology_provider == "roxy" and settings.fortune_provider == "openai"
-@@ -354,6 +367,55 @@ class LifeReports:
+@@ -354,6 +375,55 @@
          languages = self.settings.life_preview_openai_languages
          return self.fast_preview_writer if not languages or language in languages else self.writer
  
@@ -273,7 +320,7 @@ index a4baf36..a6e69cd 100644
      @staticmethod
      def lock_submission(db, owner, submission_id):
          # Use the same lock for accepting a report and recording an overlapping lookup miss.
-@@ -386,22 +448,27 @@ class LifeReports:
+@@ -386,22 +456,27 @@
              snapshot.pop("user_question")
          if body.relationship is None:
              snapshot.pop("relationship")
@@ -304,7 +351,7 @@ index a4baf36..a6e69cd 100644
          if is_marriage:
              identity.extend([thai.ENGINE_VERSION, marriage_date])
          if use_roxy and not is_natal:
-@@ -443,9 +510,15 @@ class LifeReports:
+@@ -443,9 +518,15 @@
                  if existing:
                      report_id = existing["id"]
                  else:
@@ -320,7 +367,7 @@ index a4baf36..a6e69cd 100644
                      if is_natal:
                          chart["presentation"] = NATAL_REPORT_FORMAT
                      elif is_marriage:
-@@ -487,6 +560,8 @@ class LifeReports:
+@@ -487,6 +568,8 @@
                  except psycopg.Error:
                      logger.warning("H5 recovery statistics were unavailable during report creation")
          if saved:
@@ -329,7 +376,7 @@ index a4baf36..a6e69cd 100644
              return await self.preview_result(saved, owner, wait=wait)
          row = self.row(report_id, owner)
          if existing and row["preview"]:
-@@ -613,6 +688,23 @@ class LifeReports:
+@@ -613,6 +696,23 @@
              self.tasks[report_id] = task
              task.add_done_callback(lambda done, report_id=report_id: self.job_finished(self.tasks, report_id, done))
  
@@ -353,7 +400,7 @@ index a4baf36..a6e69cd 100644
      async def generate_preview(self, row, body, owner, network, lease):
          heartbeat = asyncio.create_task(self.keep_lease(row["id"], lease))
          usage_token = report_usage_context.set((row["id"], "preview"))
-@@ -629,6 +721,13 @@ class LifeReports:
+@@ -629,6 +729,13 @@
  
          def record_preview(raw):
              nonlocal last_progress
@@ -367,7 +414,7 @@ index a4baf36..a6e69cd 100644
              if is_marriage or personal_chart(chart):
                  stage = ("marriage_preview" if is_marriage else
                           "relationship_preview" if relationship_chart(chart) else "personal_preview")
-@@ -642,14 +741,24 @@ class LifeReports:
+@@ -642,14 +749,24 @@
              self.record_progress(row["id"], lease, changes)
          progress_token = report_progress_context.set(record_preview)
          try:
@@ -396,7 +443,7 @@ index a4baf36..a6e69cd 100644
                      elif is_marriage:
                          reference = date.fromisoformat(chart["reference_date"])
                          chart = await asyncio.to_thread(thai.marriage_preview_chart, profile, reference)
-@@ -666,7 +775,9 @@ class LifeReports:
+@@ -666,7 +783,9 @@
                          return
                      raise ValueError("chart_unavailable")
                  if is_natal:
@@ -407,7 +454,7 @@ index a4baf36..a6e69cd 100644
                  elif use_roxy:
                      chart["presentation"] = "western-relationship" if body.relationship else "western-personal"
                  if not profile["birth_time"] and not use_roxy and not is_marriage:
-@@ -712,8 +823,14 @@ class LifeReports:
+@@ -712,8 +831,14 @@
  
      async def write_preview(self, row, body, owner, network, lease):
          chart = json.loads(row["chart"])
@@ -423,7 +470,63 @@ index a4baf36..a6e69cd 100644
              self.update(row["id"], expected_lease=lease, preview=encoded({"sections": sections, "text_version": NATAL_TEXT_VERSION}),
                          preview_state="ready", lease="", lease_until=0)
              return
-@@ -909,12 +1026,14 @@ class LifeReports:
+@@ -823,6 +948,25 @@
+             marks.update(changes)
+             db.execute("UPDATE life_reports SET generation_progress=%s WHERE id=%s AND lease=%s", (encoded(marks), report_id, lease))
+ 
++    @contextmanager
++    def book_progress(self, report_id, lease, start, end):
++        # Only completed fields advance the stream. Reserve each boundary for a validated draft.
++        last = start
++        self.record_progress(report_id, lease, {"lunamu_full": start})
++
++        def update(fraction):
++            nonlocal last
++            percent = min(end - 1, start + int((end - start) * fraction))
++            if percent >= last + 2:
++                self.record_progress(report_id, lease, {"lunamu_full": percent})
++                last = percent
++
++        token = report_progress_context.set(update)
++        try:
++            yield
++        finally:
++            report_progress_context.reset(token)
++
+     async def write_part(self, report_id, lease, bundle, owner, network):
+         key = "personal_full" if bundle["stage"] in ("personal_full", "relationship_full") else "plan" if bundle["stage"] == "plan" else bundle["reading"]
+         last_progress = 0
+@@ -897,24 +1041,42 @@
+             "aspects": [],
+         }
+ 
++    @property
++    def lunamu_checkout_enabled(self):
++        return self.card_payments.order_only and (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required)
++
++    def lunamu_payment_required(self, body):
++        return self.lunamu_checkout_enabled and bool(body.get("lunamu"))
++
+     def public(self, row, *, line_delivery=False):
+-        full_access = bool(row["unlocked"]) or (
++        body = json.loads(row["input"])
++        requires_payment = self.lunamu_payment_required(body)
++        order = None
++        if row["preview"] and body.get("lunamu") and (requires_payment or row["unlocked"]):
++            order = self.card_payments.order_for(row["id"])
++        line_paid = self.card_payments.verified_sunlands_order(order) and (
++            requires_payment or json.loads(order["sunlands_order"]).get("delivery") == "line"
++        )
++        payment_locked = requires_payment and not (row["unlocked"] or row["line_confirmed_at"] is not None or line_paid)
++        # A paid owner can read the same saved book as staff without a LINE confirmation.
++        full_access = (bool(row["unlocked"]) and (line_delivery or not requires_payment or line_paid)) or (
+             line_delivery and row["line_confirmed_at"] is not None and row["full_state"] == "ready"
+         )
+         full_state = row["full_state"] if full_access else "not_started"
+         plan_ready = full_access and bool(row["plan"])
+-        body = json.loads(row["input"])
+         language = body["profile"]["language"]
+         career = body.get("career")
          fortune = body.get("report_kind") == "fortune"
          labels = CAREER_COPY[language] if career else None
          chart = json.loads(row["chart"])
@@ -439,7 +542,7 @@ index a4baf36..a6e69cd 100644
          preview = json.loads(row["preview"]) if row["preview"] else None
          title = (REGIONAL_LANGUAGES[language]["report_title" if fortune else "life_title"] if language in REGIONAL_LANGUAGES else ({"zh": "运程解析", "th": "วิเคราะห์ดวงชะตา", "en": "Personal reading", "vi": "Luận giải cá nhân"} if fortune else
                   {"zh": "人生报告", "th": "รายงานชีวิต", "en": "Life report", "vi": "Báo cáo cuộc sống"})[language])
-@@ -926,6 +1045,11 @@ class LifeReports:
+@@ -926,6 +1088,11 @@
          preview_marks = marks if not is_marriage or row["preview_state"] == "generating" else {}
          preview_sections = [{"key": key, "percent": 100 if preview else min(99, preview_marks.get(key, 0))}
                              for key in ("preview_summary", "preview_strength", "preview_decisions", "preview_relationships")]
@@ -451,15 +554,37 @@ index a4baf36..a6e69cd 100644
          chapter_keys = WESTERN_CHAPTERS if is_western else FORTUNE_CHAPTERS if fortune else CHAPTERS
          full_marks = marks if full_access else {}
          parts = {key: 100 if key in records else min(99, full_marks.get(key, 0)) for key in chapter_keys}
-@@ -1001,17 +1125,23 @@ class LifeReports:
-             order = self.card_payments.order_for(row["id"])
+@@ -958,7 +1125,8 @@
+             questions = [[] for _ in chapter_keys]
+             ready = full_state == "ready" and "natal" in records
+             completed = len(chapter_keys) if ready else 0
+-            sections = [{"key": key, "percent": 100 if ready else 0} for key in chapter_keys]
++            writing = full_marks.get("lunamu_full", 0) if body.get("lunamu") else 0
++            sections = [{"key": key, "percent": 100 if ready else writing} for key in chapter_keys]
+         elif is_marriage:
+             copy = marriage_report.COPY[language]
+             title = copy["title"]
+@@ -993,25 +1161,32 @@
+         amount = 9900 if career else CARD_AMOUNT
+         merchant = None
+         if self.card_payments.order_only:
+-            amount = SUNLANDS_AMOUNT
++            amount = LUNAMU_SUNLANDS_AMOUNT if requires_payment else SUNLANDS_AMOUNT
+             merchant = "sunlands:" + self.card_payments.settings.sunlands_app_key
+         elif simulation:
+             amount, merchant = SIMULATED_AMOUNT, SIMULATED_MERCHANT
+         if merchant and preview and not full_access:
+-            order = self.card_payments.order_for(row["id"])
++            if not requires_payment and order is None:
++                order = self.card_payments.order_for(row["id"])
              if order and order["merchant"] == merchant:
                  amount = order["amount"]
 +        authored_model = None
 +        if is_natal and chart.get("lunamu"):
 +            authored_model = (records.get("natal") or [{}])[0].get("author_model") or (preview or {}).get("model")
          result = {
-             "id": row["id"], "claim_code": str(row["claim_code"]), "version": version, "title": title,
+-            "id": row["id"], "claim_code": str(row["claim_code"]), "version": version, "title": title,
++            "id": row["id"], "version": version, "title": title,
              "input": body, "created_at": stamp(row["created"]), "location": chart.get("location"),
 -            "method": ({"name": "RoxyAPI Western Astrology", "house_system": "placidus", "version": "v2",
 -                        "zodiac": "tropical", "node_type": "true", "source": chart.get("source")} if is_western else
@@ -478,7 +603,24 @@ index a4baf36..a6e69cd 100644
                                "assumed_local_time": None if body["profile"]["birth_time"] or is_marriage else "12:00"},
              "price": {"amount": amount, "currency": "THB", "display": f"฿{amount // 100}",
                        "mode": "sunlands_order_only" if self.card_payments.order_only else
-@@ -1041,14 +1171,30 @@ class LifeReports:
+@@ -1032,6 +1207,16 @@
+                        if preview and not (is_natal or is_personal or is_marriage) else None,
+             "chapters": [], "plan": None,
+         }
++        if not payment_locked or line_delivery:
++            result["claim_code"] = paid_claim_code(row) if line_paid else str(row["claim_code"])
++        if line_paid:
++            result["line_delivery"] = "paid"
++        elif payment_locked:
++            result["line_delivery"] = "payment_required"
++            result["payment_prepare_enabled"] = bool(
++                preview and self.settings.h5_payment_prepare_enabled and self.card_payments.lunamu_checkout_ready
++                and (not order or json.loads(order["sunlands_order"]).get("lunamuWallet") is None)
++            )
+         position = 0
+         if row["preview_state"] == "queued":
+             with self.store.connect() as db:
+@@ -1041,14 +1226,30 @@
          result["generation_queue"] = {"state": "calculating" if row["preview_state"] == "generating" and chart.get("status") != "ready"
                                        else row["preview_state"], "position": position}
          if is_natal:
@@ -515,7 +657,115 @@ index a4baf36..a6e69cd 100644
              return result
          if is_marriage:
              result["marriage"] = {
-@@ -1255,6 +1401,8 @@ class LifeReports:
+@@ -1195,34 +1396,53 @@
+     def can_simulate_payment(self, career):
+         return not self.card_payments.order_only and self.development and (bool(career) or not self.card_payments.enabled)
+ 
+-    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None):
++    async def create_card_order(self, report_id, owner, network, contact=None, *, visit_id=None, origin=None,
++                                prepare=False, device_type=None):
+         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
+             raise HTTPException(404, "life_payment_unavailable")
+         row = self.row(report_id, owner)
+         body = json.loads(row["input"])
+-        if row["unlocked"]:
++        lunamu = self.lunamu_payment_required(body)
++        if row["unlocked"] or (lunamu and row["line_confirmed_at"] is not None):
+             raise HTTPException(409, "life_payment_unavailable")
+         if not row["preview"]:
+             raise HTTPException(409, "life_preview_required")
+         career = body.get("career")
+         if not (self.card_payments.order_only or self.can_simulate_payment(career) or self.card_payments.enabled and not career):
+             raise HTTPException(409, "life_payment_unavailable")
+-        row = await self.prepare_personal_full(row, owner, network)
+-        if row["unlocked"]:
+-            raise HTTPException(409, "life_payment_unavailable")
++        if prepare:
++            if not lunamu or not self.settings.h5_payment_prepare_enabled:
++                raise HTTPException(404, "life_payment_unavailable")
++            if not self.card_payments.order_for(report_id) and not self.store.reserve_roxy(["life:checkout:prepare:" + network], 15, 60):
++                raise HTTPException(429, "life_checkout_prepare_limited")
++        if not lunamu:
++            row = await self.prepare_personal_full(row, owner, network)
++            if row["unlocked"]:
++                raise HTTPException(409, "life_payment_unavailable")
+         if self.card_payments.order_only:
+-            return_url = self.card_payments.report_return_url(report_id, body["profile"]["language"], origin)
+-            return await self.card_payments.create_sunlands(
+-                report_id, network, contact.mobile if contact else None, contact.nationCode if contact else None,
+-                visit_id=visit_id, return_url=return_url)
++            language = body["profile"]["language"]
++            return_url = self.card_payments.report_return_url(report_id, language, origin, lunamu=lunamu)
++            if lunamu and not return_url:
++                raise HTTPException(503, "life_checkout_return_unavailable")
++            order = await self.card_payments.create_sunlands(
++                report_id, network, contact.mobile if contact and not lunamu else None,
++                contact.nationCode if contact and not lunamu else None, visit_id=visit_id, return_url=return_url, lunamu=lunamu)
++            if prepare:
++                try:
++                    await self.card_payments.prepare_lunamu_checkout(
++                        order, "th-TH" if language == "th" else "zh-CN", device_type)
++                except HTTPException:
++                    # A saved order can still fetch a fresh wallet quote on a pay click.
++                    pass
++            return order
+         if self.can_simulate_payment(career):
+             return self.card_payments.create_simulated(report_id, network, visit_id=visit_id)
+         return self.card_payments.create(report_id, network, body["profile"]["language"], visit_id=visit_id)
+ 
+-    def sunlands_checkout_language(self, report_id, owner):
++    def sunlands_checkout_language(self, report_id, owner, *, row=None):
+         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
+             raise HTTPException(404, "life_payment_unavailable")
+-        row = self.row(report_id, owner)
++        row = self.row(report_id, owner) if row is None else row
+         if not self.card_payments.order_only:
+             raise HTTPException(409, "life_payment_unavailable")
+         if row["unlocked"]:
+@@ -1230,6 +1450,42 @@
+         if not row["preview"]:
+             raise HTTPException(409, "life_preview_required")
+         return "th-TH" if json.loads(row["input"])["profile"]["language"] == "th" else "zh-CN"
++
++    async def start_lunamu_checkout(self, row, network, method, language, origin, visit_id, device_type):
++        payments = self.card_payments
++        report_id = row["id"]
++        if method != SUNLANDS_TRUEMONEY:
++            raise HTTPException(409, "life_checkout_method_unavailable")
++        order = payments.order_for(report_id)
++        if payments.verified_sunlands_order(order):
++            return {"redirect_url": None, "paid": True, "claim_code": paid_claim_code(row)}
++        if language is None or row["line_confirmed_at"] is not None:
++            return {"redirect_url": None}
++        return_url = payments.report_return_url(report_id, language, origin, lunamu=True)
++        if not return_url:
++            raise HTTPException(503, "life_checkout_return_unavailable")
++        try:
++            if not order or payments.can_retry_sunlands_creation(order):
++                await payments.create_sunlands(
++                    report_id, network, visit_id=visit_id, return_url=return_url, lunamu=True)
++            elif payments.recoverable_lunamu_order(order, json.loads(order["sunlands_order"])):
++                if await self.confirm_card_order(order, row["owner"]):
++                    return {"redirect_url": None, "paid": True, "claim_code": paid_claim_code(row)}
++            result = await payments.start_sunlands_payment(
++                report_id, method, language, origin=origin, lunamu=True, device_type=device_type)
++        except HTTPException as error:
++            if error.detail == "life_checkout_start_busy":
++                return {"redirect_url": None, "wallet_state": "check_only"}
++            if error.detail not in {"life_checkout_start_failed", "life_checkout_channel_link_missing"}:
++                raise
++            if not payments.verified_sunlands_order(payments.order_for(report_id)):
++                raise
++        else:
++            # A redirect is returned only after saving it against the still-unpaid order.
++            if result.get("redirect_url") or not payments.verified_sunlands_order(payments.order_for(report_id)):
++                return result
++        self.wake_dispatcher()
++        return {"redirect_url": None, "paid": True, "claim_code": paid_claim_code(row)}
+ 
+     async def simulate_payment(self, report_id, owner, reference):
+         if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
+@@ -1255,6 +1511,8 @@
          return True
  
      def admit_full(self, db, row, network):
@@ -524,13 +774,14 @@ index a4baf36..a6e69cd 100644
          return (natal_report(json.loads(row["chart"])) or bool(json.loads(row["input"]).get("career")) or not self.writer.enabled
                  or self.writer.reserve_run(row["owner"], network, db=db))
  
-@@ -1293,7 +1441,51 @@ class LifeReports:
+@@ -1293,7 +1551,60 @@
                  return
              chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
              if natal_report(chart):
 -                sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True)
 +                if lunamu_report.writes(chart, legacy_writer=self.settings.lunamu_report_provider):
 +                    records = json.loads(row["chapters"])
++                    self.record_progress(report_id, lease, {"lunamu_full": 3})
 +                    legacy_chart = chart["provider"] == "gemini"
 +                    if legacy_chart:
 +                        chart = records.get("full_chart")
@@ -548,22 +799,30 @@ index a4baf36..a6e69cd 100644
 +                            self.update(report_id, expected_lease=lease, chart=encoded(chart))
 +                    sections = records.get("natal_draft")
 +                    if not sections:
-+                        sections = await self.lunamu_writer.full(chart, body.profile.model_dump(mode="json"), preview_record)
++                        with self.book_progress(report_id, lease, 8, 32):
++                            sections = await self.lunamu_writer.full(chart, body.profile.model_dump(mode="json"), preview_record)
 +                        sections[0]["author_model"] = self.lunamu_writer.primary.model
 +                        records["natal_draft"] = sections
 +                        self.update(report_id, expected_lease=lease, chapters=encoded(records))
 +                    sky, facts = lunamu_book.material(chart, body.profile)
 +                    drafts = records.setdefault("book_draft", {})
 +                    context = lunamu_report.evidence(chart, body.profile.model_dump(mode="json"))
++                    # Eight chapters, eight percentage points each. Assembly finishes the last 4%.
++                    progress = 32
 +                    for groups in lunamu_book.GROUPS:
++                        end = progress + len(groups) * 8
 +                        if groups[0] not in drafts:
 +                            bundle = lunamu_book.batch(groups, facts, body.profile.language)
-+                            drafts[groups[0]] = await self.lunamu_writer.book_part(bundle, context)
++                            with self.book_progress(report_id, lease, progress, end):
++                                drafts[groups[0]] = await self.lunamu_writer.book_part(bundle, context)
 +                            self.update(report_id, expected_lease=lease, chapters=encoded(records))
++                        progress = end
++                    self.record_progress(report_id, lease, {"lunamu_full": progress})
 +                    pages = {key: value for batch in drafts.values() for key, value in batch.items()}
 +                    book = lunamu_book.assemble(sky, pages, body.profile.language, sections[0]["author_model"])
 +                    self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections, "relationship_book": book,
 +                                **({"full_chart": chart} if legacy_chart else {})}),
++                                generation_progress=encoded({**json.loads(row["generation_progress"]), "lunamu_full": 100}),
 +                                full_state="ready", lease="", lease_until=0)
 +                    return
 +                sections = self.adapters["astrology"].natal_report_sections(chart, body.profile.language, full=True, profile=body.profile.model_dump(mode="json"))
@@ -577,7 +836,31 @@ index a4baf36..a6e69cd 100644
                  self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),
                              full_state="ready", lease="", lease_until=0)
                  return
-@@ -1492,6 +1684,10 @@ def life_report_router(service):
+@@ -1452,10 +1763,19 @@
+     @asynccontextmanager
+     async def lifespan(app):
+         service.start()
+-        try:
+-            yield
+-        finally:
+-            await service.close()
++        async with service.card_payments.sunlands_worker():
++            stop = asyncio.Event()
++            reconciliation = None
++            if (service.lunamu_checkout_enabled and service.settings.sunlands_base_url == SUNLANDS_LIVE_GATEWAY
++                    and service.settings.sunlands_app_secret):
++                reconciliation = asyncio.create_task(service.card_payments.recover_lunamu_payments(stop, service.wake_dispatcher))
++            try:
++                yield
++            finally:
++                stop.set()
++                if reconciliation:
++                    await reconciliation
++                await service.close()
+     router = APIRouter(prefix="/api/life-reports", lifespan=lifespan)
+     key_header = Annotated[str, Header(alias="X-Report-Key", min_length=32, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")]
+ 
+@@ -1492,6 +1812,10 @@
              result = service.get(report_id, owner)
          return result
  
@@ -588,18 +871,73 @@ index a4baf36..a6e69cd 100644
      @router.post("/{report_id}/app-login-code")
      def app_login_code(report_id: str, request: Request, key: key_header):
          owner, _ = scopes(key, request)
+@@ -1519,10 +1843,12 @@
+         return order if order is not None else Response(status_code=204)
+ 
+     @router.post("/{report_id}/payment")
+-    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None):
++    async def create_payment(report_id: str, request: Request, key: key_header, body: PaymentContact | None = None,
++                             prepare: bool = False):
+         return await service.create_card_order(
+             report_id, *scopes(key, request), contact=body if body and (body.mobile or body.nationCode) else None,
+-            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"))
++            visit_id=request.headers.get("X-Visit-Id"), origin=request.headers.get("origin"), prepare=prepare,
++            device_type=sunlands_device_type(request.headers))
+ 
+     @router.get("/{report_id}/payment/methods")
+     async def payment_methods(report_id: str, request: Request, key: key_header):
+@@ -1533,16 +1859,31 @@
+ 
+     @router.post("/{report_id}/payment/start")
+     async def start_payment(report_id: str, body: SunlandsPayment, request: Request, key: key_header):
+-        language = service.sunlands_checkout_language(report_id, scopes(key, request)[0])
++        owner, network = scopes(key, request)
++        row = service.row(report_id, owner)
++        language = service.sunlands_checkout_language(report_id, owner, row=row)
++        origin = request.headers.get("origin")
++        if service.lunamu_payment_required(json.loads(row["input"])):
++            return await service.start_lunamu_checkout(row, network, body.method, language, origin,
++                                                       request.headers.get("X-Visit-Id"), sunlands_device_type(request.headers))
++        if body.checkout:
++            raise HTTPException(404, "life_payment_unavailable")
+         if language is None:
+             return {"redirect_url": None}
+         return await service.card_payments.start_sunlands_payment(
+-            report_id, body.method, language, origin=request.headers.get("origin"))
++            report_id, body.method, language, origin=origin)
+ 
+     @router.post("/{report_id}/payment/check")
+     async def check_payment(report_id: str, request: Request, key: key_header):
+         owner, _ = scopes(key, request)
+         row = service.row(report_id, owner)
++        if service.lunamu_payment_required(json.loads(row["input"])):
++            order = service.card_payments.order_for(report_id)
++            if (not order or not order["merchant"].startswith("sunlands:")
++                    or service.card_payments.lunamu_creation_pending(json.loads(order["sunlands_order"]))):
++                return {"paid": False}
++            paid = await service.confirm_card_order(order, owner)
++            return {"paid": True, "claim_code": paid_claim_code(row)} if paid else {"paid": False}
+         if row["unlocked"]:
+             return {"paid": True}
+         return {"paid": await service.confirm_card_order(service.card_payments.order_for(report_id), owner)}
 diff --git a/TH/backend/app/main.py b/TH/backend/app/main.py
 index 44afa41..ce8cb79 100644
 --- a/TH/backend/app/main.py
 +++ b/TH/backend/app/main.py
-@@ -703,6 +703,9 @@ def create_app(settings: Settings | None = None):
+@@ -703,6 +703,14 @@ def create_app(settings: Settings | None = None):
          )
  
      # Serve the landing build alongside its existing calculation API, on one origin.
 +    lunamu_site = Path(__file__).resolve().parents[1] / "lunamu_web"
 +    if (lunamu_site / "index.html").is_file():
 +        app.mount("/zx", LandingStaticFiles(directory=lunamu_site, html=True), name="lunamu")
-     if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
+-    if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
++        if settings.thai_landing_dir:
++            for folder in ("fonts", "runtime"):
++                directory = Path(settings.thai_landing_dir) / folder
++                if directory.is_dir():
++                    app.mount(f"/thai-landing/{folder}", LandingStaticFiles(directory=directory), name=f"lunamu-{folder}")
++    elif settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
          app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
  
 diff --git a/TH/backend/app/schemas.py b/TH/backend/app/schemas.py
@@ -639,7 +977,7 @@ index 0cb8bc9..5ad0d91 100644
          except psycopg.Error:
              raise RuntimeError("PostgreSQL is unavailable or the FATE schema has not been installed.") from None
 -        if version is None or version["version_num"] != "20261129_astro_meta_click":
-+        if version is None or version["version_num"] != "20261202_lunamu_click":
++        if version is None or version["version_num"] != "20261216_lunamu_pay_click":
              raise RuntimeError("Apply the FATE PostgreSQL migrations before starting the backend.")
  
      def login(self, hours: int):
@@ -664,7 +1002,7 @@ index d4d86f1..d084592 100644
      with store.connect() as db:
          assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
 -            {"version_num": "20261129_astro_meta_click"}
-+            {"version_num": "20261202_lunamu_click"}
++            {"version_num": "20261216_lunamu_pay_click"}
          ]
          saved = db.execute("SELECT claim_code,unlocked FROM life_reports WHERE id='existing-report'").fetchone()
          assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999
@@ -705,68 +1043,6 @@ index 418a6d0..60133f1 100644
      @engineAssets {
          path_regexp engine ^/thai-landing/engine/[a-f0-9]{40}/
          not path /thai-landing/engine/*/skwasm.wasm
-diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
-index 2beafb3..df4927f 100644
---- a/TH/h5_admin/web/admin.js
-+++ b/TH/h5_admin/web/admin.js
-@@ -238,6 +238,14 @@ const reportEditionNames = { preview: '免费报告', full: '完整报告' };
- const loadReportRuntime = () => import('/thai-landing/runtime/report-pdf.js').catch(() => {
-   throw new Error('PDF_runtime_unavailable');
- });
-+async function downloadReportPdf(report) {
-+  if (report.access === 'full' && report.natal?.book?.edition === 'lunamu-relationship-1') {
-+    const { exportRelationshipPdf } = await import('/zx/report-export.js');
-+    return exportRelationshipPdf(report);
-+  }
-+  const { exportDocument } = await loadReportRuntime();
-+  return exportDocument(JSON.stringify(report), 'pdf', { showSaveDialog: false });
-+}
- const lineDeliveryTabs = { pending: '待发报告', unconfirmed: '待确认好友', sent: '已发送' };
- const state = {
-   session: null,
-@@ -793,11 +801,9 @@ function renderLineContacts(data) {
-       try {
-         if (action === 'download') {
-           button.textContent = '正在准备 PDF…';
--          const { exportDocument } = await loadReportRuntime();
--          if (state.session !== session) return;
-           const report = await api(path + '/report', { method: 'POST' });
-           if (state.session !== session) return;
--          const result = await exportDocument(JSON.stringify(report), 'pdf', { showSaveDialog: false });
-+          const result = await downloadReportPdf(report);
-           if (state.session === session && result !== 'cancelled') toast('PDF 下载已开始，请在浏览器下载列表中查看。');
-         } else {
-           const result = await api(path + '/actions', { method: 'POST', body: { action } });
-@@ -1309,22 +1315,22 @@ async function openReportDocument(button) {
-   status.classList.remove('error-text');
-   status.textContent = pdf ? '正在准备 PDF…' : '正在读取报告正文…';
-   try {
--    const [report, runtime] = await Promise.all([
--      api(`/reports/${encodeURIComponent(reportId)}/content?edition=${encodeURIComponent(edition)}`),
--      loadReportRuntime(),
--    ]);
-+    const report = await api(`/reports/${encodeURIComponent(reportId)}/content?edition=${encodeURIComponent(edition)}`);
-     if (!current()) return;
--    const payload = JSON.stringify(report);
-     if (pdf) {
--      const result = await runtime.exportDocument(payload, 'pdf', { showSaveDialog: false });
-+      const result = await downloadReportPdf(report);
-       if (current()) status.textContent = {
-         saved: 'PDF 已保存。',
-         downloaded: 'PDF 下载已开始。',
-         cancelled: '已取消保存。',
-       }[result];
-     } else {
-+      const html = report.access === 'full' && report.natal?.book?.edition === 'lunamu-relationship-1'
-+        ? await (await import('/zx/report-export.js')).renderRelationshipPreview(report)
-+        : (await loadReportRuntime()).renderReportHtml(JSON.stringify(report));
-+      if (!current()) return;
-       frame.title = reportEditionNames[edition] + '正文';
--      frame.srcdoc = runtime.renderReportHtml(payload);
-+      frame.srcdoc = html;
-       frame.hidden = false;
-       status.textContent = '';
-     }
 diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
 index cfe203b..faa3ca8 100644
 --- a/TH/h5_admin/service.py

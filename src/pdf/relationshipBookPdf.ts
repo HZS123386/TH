@@ -1,19 +1,9 @@
 import type {Content, ContentText, Style, TDocumentDefinitions} from "pdfmake/interfaces";
 import type {BookReport} from "./relationshipBook";
-import {birthLine, bookSections, coverKeys, transitTimeline, pageNote, wheelSvg, type BookKey, type RelationshipBook} from "./relationshipBook";
+import {birthLine, bookSections, chapterSubtitle, coverKeys, transitTimeline, pageNote, wheelSvg, type RelationshipBook} from "./relationshipBook";
 
 const paper="#FBFAF6", ink="#2C2630", muted="#6D6569", accent="#62446F", gold="#A3804C", line="#DAD1C5";
 const width=511;
-const chapterSubtitles: Record<BookKey,[string,string]> = {
-  love: ["碰到一件好笑的小事，你最想先讲给谁听？", "เวลาเจอเรื่องขำ ๆ คุณอยากเล่าให้ใครฟังเป็นคนแรก?"],
-  pair: ["从你的本命盘看相互吸引与磨合的线索", "สิ่งที่ดวงกำเนิดของคุณบอกได้เกี่ยวกับแรงดึงดูดและการปรับตัว"],
-  partner: ["从初次心动，到愿意一起商量的未来", "จากความประทับใจแรก สู่อนาคตที่คุณอยากวางแผนด้วยกัน"],
-  future: ["把行运日期与关系中实际发生的互动放在一起观察", "สังเกตเหตุการณ์ที่เกิดขึ้นจริงในความสัมพันธ์ควบคู่กับจังหวะดาวจร"],
-  reconnect: ["想念、重新联系，以及各自可以选择的回应", "ความคิดถึง การกลับมาพูดคุย และสิทธิที่จะเลือกตอบ"],
-  marriage: ["共同生活里的分工、压力和修复", "การแบ่งหน้าที่ ความกดดัน และการดูแลความสัมพันธ์หลังผิดนัด"],
-  boundaries: ["亲眼看见的事、自己的猜测，以及可以说清的界限", "สิ่งที่เห็นด้วยตัวเอง สิ่งที่คาดเดา และขอบเขตที่คุยกันได้"],
-  journal: ["记录一次具体互动，两周后回来核对它的变化", "บันทึกปฏิสัมพันธ์หนึ่งครั้ง แล้วกลับมาดูความเปลี่ยนแปลงในอีกสองสัปดาห์"],
-};
 const rule=(w=width): Content=>({canvas:[{type:"line",x1:0,y1:0,x2:w,y2:0,lineWidth:.55,lineColor:line}]});
 // The four-point LUNAMU mark is vector artwork and stays sharp in print.
 const mark='<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="'+gold+'" d="M8 0C9.1 5.5 10.5 6.9 16 8C10.5 9.1 9.1 10.5 8 16C6.9 10.5 5.5 9.1 0 8C5.5 6.9 6.9 5.5 8 0Z"/></svg>';
@@ -51,7 +41,7 @@ export function relationshipPdf(report: BookReport, book: RelationshipBook,
   for(const [index,page] of sections.entries()) {
     const number=index<7?String(index+1).padStart(2,"0")+"   ":"";
     content.push({...head(number+page.title,"book-"+page.key),pageBreak:"before"});
-    content.push({...txt(chapterSubtitles[page.key][lang==="th"?1:0],{fontSize:10.5,color:muted}),margin:[0,0,0,8]});
+    content.push({...txt(chapterSubtitle(page.key,lang),{fontSize:10.5,color:muted}),margin:[0,0,0,8]});
     if(page.key==="future" && sky.period.length) content.push({...txt(sky.period.join("  —  "),{fontSize:10,color:muted}),margin:[0,0,0,8]});
     const journal=page.key==="journal";
     const long=page.items.reduce((sum,v)=>sum+v.text.length,0);

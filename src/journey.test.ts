@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatBirthTime, getBirthPhase, getSkyPreview, searchCities } from './astrology';
+import { formatBirthTime, getBirthPhase, getSkyPreview } from './astrology';
+import { searchCities } from './regions';
 
 describe('birth sky', () => {
   const birthday = new Date('2000-08-22T00:00:00.000Z');

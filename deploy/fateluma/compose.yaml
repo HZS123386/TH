@@ -1,15 +1,39 @@
-name: fateluma-zx
+name: fateluma-zx-pay
 services:
+  fatescope-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - path: /opt/fateluma-zx-pay/shared/postgres.env
+        format: raw
+    networks: [data]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
   web:
-    image: fateluma-zx:${FATELUMA_RELEASE:?set FATELUMA_RELEASE}
-    container_name: fateluma-zx
+    image: fateluma-zx-pay:${FATELUMA_RELEASE:?set FATELUMA_RELEASE}
+    container_name: fateluma-zx-pay
     restart: unless-stopped
     init: true
     env_file:
-      - path: /opt/fateluma-zx/shared/runtime.env
+      - path: /opt/fateluma-zx-pay/shared/runtime.env
         format: raw
+    environment:
+      APP_ENV: production
+      H5_CHECKOUT_ENABLED: "true"
+      H5_PAYMENT_PREPARE_ENABLED: "true"
+      SUNLANDS_ORDER_ONLY: "true"
+      SUNLANDS_PAYMENT_REQUIRED: "true"
+      SUNLANDS_H5_RETURN_URL: https://fatescope.top/zx/
+    depends_on:
+      fatescope-db:
+        condition: service_healthy
     command: ["python", "-m", "uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "${FATELUMA_GATEWAY_IP:?set FATELUMA_GATEWAY_IP}"]
-    networks: [ingress]
+    networks: [ingress, data]
     volumes:
       - type: bind
         source: /opt/astro-life-report/shared/data/birth-locations.sqlite3
@@ -30,6 +54,10 @@ services:
         max-size: 10m
         max-file: "3"
 networks:
+  data:
+    internal: true
   ingress:
     external: true
     name: ipplay_default
+volumes:
+  postgres:

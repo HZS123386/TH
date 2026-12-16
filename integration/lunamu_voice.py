@@ -5,7 +5,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from .bazi_reports import InvalidBaziReport, language_matches
-from .lunamu import COLORS, ELEMENTS, GOALS, GOAL_ACTIONS, LENSES, RELATIONSHIPS
+from .lunamu import COLORS, ELEMENTS, GOALS, GOAL_ACTIONS, LENSES, RELATIONSHIPS, reading_element
 
 
 VOICE_REVISION = 6
@@ -46,14 +46,14 @@ SIGN_RHYTHMS = (
     ("一句让你放松下来的回应，可能比当场做出决定更重要。", "บางครั้งคำตอบที่ทำให้คุณสบายใจพอจะเล่าต่อมีความหมายกว่าการรีบตัดสินใจ"),
 )
 TALENTS = {
-    "earth": (("你能把一句承诺，变成看得见的安排", "选中大地的你，可以留意自己什么时候会主动补上那个细节。有人提出想法，你已经看见它需要多少时间、谁还在等一个答复。"),
-              ("คุณทำให้คำรับปากกลายเป็นสิ่งที่จับต้องได้", "คุณเลือกธาตุดิน ลองนึกถึงครั้งที่ใครเสนอไอเดียแล้วคุณเห็นทันทีว่าต้องเผื่อเวลาเท่าไร หรือใครยังรอคำตอบ รายละเอียดตรงนั้นทำให้เรื่องเดินต่อได้")),
-    "water": (("你能听见谈话里那一下短短的停顿", "你选了水。下次有人说“都可以”，也许你会想再等半拍。给对方把后半句说完的机会，是你可以主动运用的本事。"),
-              ("คุณได้ยินจังหวะเงียบสั้น ๆ ในบทสนทนา", "คุณเลือกธาตุน้ำ ครั้งหน้าที่ใครบอกว่า “อะไรก็ได้” ลองรออีกนิด การเว้นที่ให้เขาพูดต่อจนจบอาจเป็นความสามารถที่คุณใช้ได้ตั้งใจขึ้น")),
-    "fire": (("你敢让一个想法先有第一版", "你选了火。一桌人还在讨论可不可行时，你很适合拿起纸画出第一版。别人有东西可以指给你看，谈话就有了进展。"),
-             ("คุณกล้าทำฉบับแรกให้คนอื่นเห็น", "คุณเลือกธาตุไฟ ระหว่างที่ทุกคนกำลังหารือว่าไอเดียนี้เป็นไปได้ไหม คุณอาจหยิบกระดาษมาร่างให้ดู พอมีของจริงให้ชี้ บทสนทนาก็ขยับไปได้อีกก้าว")),
-    "air": (("你换一个问法，别人就有了开口的余地", "你选了风。一场讨论绕回原地时，你可以问“我们究竟想替谁解决这件事？”你擅长的那一步，可能正是把大家带回同一个问题。"),
-            ("พอคุณเปลี่ยนคำถาม คนอื่นก็มีที่ให้พูดต่อ", "คุณเลือกธาตุลม เมื่อวงสนทนาเริ่มวน ลองถามว่าเรากำลังช่วยใครแก้เรื่องอะไร การพาทุกคนกลับมาเห็นคำถามเดียวกันอาจเป็นจุดที่คุณถนัด")),
+    "earth": (("你能把一句承诺，变成看得见的安排", "你可以留意自己什么时候会主动补上那个细节。有人提出想法，你已经看见它需要多少时间、谁还在等一个答复。"),
+              ("คุณทำให้คำรับปากกลายเป็นสิ่งที่จับต้องได้", "ลองนึกถึงครั้งที่ใครเสนอไอเดียแล้วคุณเห็นทันทีว่าต้องเผื่อเวลาเท่าไร หรือใครยังรอคำตอบ รายละเอียดตรงนั้นทำให้เรื่องเดินต่อได้")),
+    "water": (("你能听见谈话里那一下短短的停顿", "下次有人说“都可以”，也许你会想再等半拍。给对方把后半句说完的机会，是你可以主动运用的本事。"),
+              ("คุณได้ยินจังหวะเงียบสั้น ๆ ในบทสนทนา", "ครั้งหน้าที่ใครบอกว่า “อะไรก็ได้” ลองรออีกนิด การเว้นที่ให้เขาพูดต่อจนจบอาจเป็นความสามารถที่คุณใช้ได้ตั้งใจขึ้น")),
+    "fire": (("你敢让一个想法先有第一版", "一桌人还在讨论可不可行时，你很适合拿起纸画出第一版。别人有东西可以指给你看，谈话就有了进展。"),
+             ("คุณกล้าทำฉบับแรกให้คนอื่นเห็น", "ระหว่างที่ทุกคนกำลังหารือว่าไอเดียนี้เป็นไปได้ไหม คุณอาจหยิบกระดาษมาร่างให้ดู พอมีของจริงให้ชี้ บทสนทนาก็ขยับไปได้อีกก้าว")),
+    "air": (("你换一个问法，别人就有了开口的余地", "一场讨论绕回原地时，你可以问“我们究竟想替谁解决这件事？”你擅长的那一步，可能正是把大家带回同一个问题。"),
+            ("พอคุณเปลี่ยนคำถาม คนอื่นก็มีที่ให้พูดต่อ", "เมื่อวงสนทนาเริ่มวน ลองถามว่าเรากำลังช่วยใครแก้เรื่องอะไร การพาทุกคนกลับมาเห็นคำถามเดียวกันอาจเป็นจุดที่คุณถนัด")),
 }
 RELATIONSHIP_STORIES = {
     "partnered": (("在亲近的人面前，你也值得被问一句", "恋爱里，你可能已经很会听出对方累不累。下次安排两个人的周末，也给自己的偏好留一个位置。"),
@@ -190,7 +190,7 @@ def chart_features(answers, points, group, aspects, aspect_names, language):
     """Choose two distinct, verifiable chart subjects. Preferences select the lens privately."""
     zh = language == "zh"
     goals = [GOALS[key][2] for key in answers["goals"]]
-    element, color = ELEMENTS[answers["element"]][2], COLORS[answers["color"]][2]
+    element, color = ELEMENTS[reading_element(answers, points["sun"])][2], COLORS[answers["color"]][2]
     focus = next((planet for planet in goals if planet in (element, color)), goals[0])
     preferred = (focus, element, color, RELATIONSHIPS[answers["relationship"]][2], *LENSES[answers["gender"]], *goals)
     features = []
@@ -376,7 +376,7 @@ def editorial_reading(answers, view, language, aspect_names, forecast, timezone,
     inner = next((p for p in lenses if p != "sun" and p in points), "mercury")
     lens = points[inner]
     goal_ids = answers["goals"]
-    relation, element, color = (answers[key] for key in ("relationship", "element", "color"))
+    relation, element, color = answers["relationship"], reading_element(answers, sun), answers["color"]
     anchors = {GOALS[key][2] for key in goal_ids} | set(lenses)
 
     def placement(p):
@@ -429,7 +429,7 @@ def editorial_reading(answers, view, language, aspect_names, forecast, timezone,
                           "คุณแต่งงานแล้วและยังให้ความสำคัญกับชีวิตคู่ ลองนึกถึงวันธรรมดาที่เคยอยากมีด้วยกัน วันนี้มีส่วนไหนที่อยากชวนกันจัดขึ้นอีกครั้ง")
         write("goal_" + goal, GOALS[goal][i], goal_scene)
 
-    # Choose a goal whose reading planet fits the chosen element or colour when possible.
+    # Prefer a goal related to the reading element or chosen colour.
     goal = next((g for g in goal_ids if GOALS[g][2] in (ELEMENTS[element][2], COLORS[color][2])), goal_ids[0])
     goal_name = GOALS[goal][i]
     step = GOAL_ACTIONS[goal][i]

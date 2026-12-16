@@ -4,28 +4,19 @@ import gzip
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "4d8d5b4e83797169680e652c01285f2c80f36f45"
+ADMIN_BASE = "01c3d90797cc3f200415b804d9a181a929ada82e"
 
 
 def git(stage, *args, check=True):
     return subprocess.run(["git", "-C", str(stage), *args], check=check, capture_output=True)
 
 
-def install(stage):
-    build = ROOT / "dist"
-    renderer = ROOT / "dist-server/lunamu-line.mjs"
-    if not all(path.is_file() for path in (build / "index.html", build / "report-export.js", renderer,
-                                           build / "report-fonts/NotoSansSC-Bold.ttf", build / "report-fonts/NotoSansThai-Bold.ttf")):
-        sys.exit("Build ZX with pnpm build first.")
-    if not (stage / "TH/backend/app/life_reports.py").is_file():
-        sys.exit("Expected a staging checkout of main containing the shared report service.")
-    head = git(stage, "rev-parse", "HEAD").stdout.decode().strip()
-    if head != BASE:
-        sys.exit(f"Expected main {BASE}, found {head}. Reconcile the release patch before upgrading the base.")
-    patch = str(ROOT / "integration/main-api.patch")
+def apply_patch(stage, patch):
     # The shared base includes LF, CRLF and mixed files. Match their source context on either OS.
     apply = ("apply", "--ignore-space-change")
     stats = git(stage, "apply", "--numstat", "-z", patch).stdout.decode().split("\0")
@@ -39,16 +30,51 @@ def install(stage):
             sys.exit(check.stderr.decode(errors="replace"))
     if pending:
         git(stage, *apply, *pending, patch)
+
+
+def install_admin_web(stage):
+    # Build the standalone menu from the same FATE workspace used by the shared admin.
+    web = Path("TH/h5_admin/web")
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / web
+        source.mkdir(parents=True)
+        for name in ("index.html", "admin.css", "admin.js"):
+            asset = git(stage, "show", f"{ADMIN_BASE}:{web.as_posix()}/{name}")
+            (source / name).write_bytes(asset.stdout)
+        for name in ("zx-admin-delivery.patch", "fatehoro-admin.patch"):
+            git(directory, "apply", "--no-index", "--ignore-space-change",
+                "--include=TH/h5_admin/web/*", str(ROOT / "integration" / name))
+        shutil.copytree(source, stage / web, dirs_exist_ok=True)
+
+
+def install(stage):
+    build = ROOT / "dist"
+    renderer = ROOT / "dist-server/lunamu-line.mjs"
+    if not all(path.is_file() for path in (build / "index.html", build / "report-export.js", renderer,
+                                           build / "report-fonts/NotoSansSC-Bold.ttf", build / "report-fonts/NotoSansThai-Bold.ttf")):
+        sys.exit("Build ZX with pnpm build first.")
+    if not (stage / "TH/backend/app/life_reports.py").is_file():
+        sys.exit("Expected a staging checkout of main containing the shared report service.")
+    head = git(stage, "rev-parse", "HEAD").stdout.decode().strip()
+    if head != BASE:
+        sys.exit(f"Expected main {BASE}, found {head}. Reconcile the release patch before upgrading the base.")
+    for patch_name in ("main-api.patch", "shared-admin-api.patch", "visit-visibility.patch", "zx-line-friends.patch", "lunamu-payment.patch"):
+        apply_patch(stage, str(ROOT / "integration" / patch_name))
+    install_admin_web(stage)
     backend = stage / "TH/backend"
+    shutil.copyfile(ROOT / "integration/lunamu_admin.py", stage / "TH/h5_admin/lunamu_admin.py")
+    shutil.copyfile(ROOT / "integration/lunamu_line_stats.py", stage / "TH/h5_admin/lunamu_line_stats.py")
+    shutil.copyfile(ROOT / "src/activity.json", backend / "app/lunamu_activity.json")
     shutil.copyfile(ROOT / "integration/lunamu.py", backend / "app/lunamu.py")
     shutil.copyfile(ROOT / "integration/lunamu_voice.py", backend / "app/lunamu_voice.py")
     for filename in ("lunamu_report.py", "lunamu_book.py", "lunamu_book_labels.json"):
         shutil.copyfile(ROOT / "integration" / filename, backend / "app" / filename)
     shutil.copyfile(renderer, backend / "app/lunamu-line.mjs")
-    migration = "20261202_lunamu_click.py"
-    shutil.copyfile(ROOT / "integration" / migration, backend / "migrations/versions" / migration)
+    for migration in ("20261202_lunamu_click.py", "20261216_lunamu_pay_click.py"):
+        shutil.copyfile(ROOT / "integration" / migration, backend / "migrations/versions" / migration)
     if (backend / "tests").is_dir():
-        shutil.copyfile(ROOT / "integration/test_lunamu.py", backend / "tests/test_lunamu.py")
+        for filename in ("test_lunamu.py", "test_lunamu_admin.py", "test_lunamu_line_stats.py", "test_lunamu_payment.py"):
+            shutil.copyfile(ROOT / "integration" / filename, backend / "tests" / filename)
     # Publish the HTML last so a repeat build can finish while the previous entry still works.
     site = backend / "lunamu_web"
     site.mkdir(exist_ok=True)

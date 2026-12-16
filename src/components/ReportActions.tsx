@@ -34,9 +34,9 @@ export function ReportActions({ language, backLabel, shareText, onBack, onReset 
   return (
     <>
       <div className="report-actions">
-        <button className="button button--quiet" type="button" onClick={onBack}>{backLabel}</button>
-        <button className="button button--quiet" type="button" onClick={onReset}><RotateCcw size={17} /> {labels.restart}</button>
-        <button className="button button--primary" type="button" onClick={shareReading}><Share2 size={17} /> {labels.share}</button>
+        <button data-btn="back" className="button button--quiet" type="button" onClick={onBack}>{backLabel}</button>
+        <button data-btn="report_restart" className="button button--quiet" type="button" onClick={onReset}><RotateCcw size={17} /> {labels.restart}</button>
+        <button data-btn="share" className="button button--primary" type="button" onClick={shareReading}><Share2 size={17} /> {labels.share}</button>
       </div>
       <p className="share-status" role="status">
         {shareStatus === 'copied' && labels.copied}

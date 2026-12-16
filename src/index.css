@@ -219,7 +219,6 @@ button:disabled { cursor: not-allowed; }
   width: 100%;
   aspect-ratio: 1;
   --art-tint: var(--color-gold);
-  --art-hue: 0deg;
   --art-caption: 6.5%;
 }
 
@@ -262,15 +261,8 @@ button:disabled { cursor: not-allowed; }
   object-fit: contain;
   mix-blend-mode: lighten;
   mask-image: radial-gradient(ellipse 54% 54% at 50% 50%, #000 69%, #000e 80%, transparent 92%);
-  filter: hue-rotate(var(--art-hue));
-  transition: filter .45s, transform .55s;
 }
 
-.celestial-art[data-expanded="true"] .celestial-image { transform: scale(1.025); }
-@media (hover: hover) {
-  .celestial-interaction:hover .celestial-image { transform: scale(1.018); }
-  .celestial-art[data-expanded="true"] .celestial-interaction:hover .celestial-image { transform: scale(1.025); }
-}
 .celestial-caption {
   position: absolute;
   left: 50%;
@@ -718,39 +710,6 @@ button:disabled { cursor: not-allowed; }
 
 .journey-actions .button--primary { min-width: 8rem; }
 
-.nature-step .step-title { margin-top: 0; font-size: clamp(1.45rem, 5.9vw, 2.6rem); line-height: 1.35; }
-.focus-option {
-  background: #281e34;
-  @apply relative flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl px-4;
-  min-height: clamp(3.35rem, 7.7svh, 4.15rem);
-  border: 1px solid color-mix(in srgb, var(--choice-tint) 18%, #33273f);
-  background: linear-gradient(104deg, color-mix(in srgb, var(--choice-tint) 9%, #261a32), #22182fd9 61%, #24192f);
-  transition: border-color .2s, box-shadow .2s;
-}
-.focus-symbol { width: clamp(2.45rem, 10vw, 3rem); color: var(--choice-tint); }
-.focus-symbol-stars { filter: drop-shadow(0 0 2px currentColor); }
-.focus-label { font-size: 1.06rem; font-weight: 680; }
-@media (hover: hover) { .focus-option:hover { border-color: var(--choice-tint); } }
-.focus-option:focus-visible { outline: 2px solid var(--color-acid); outline-offset: 3px; }
-.focus-option[data-selected="true"] {
-  border-color: var(--choice-tint);
-  background: linear-gradient(104deg, color-mix(in srgb, var(--choice-tint) 20%, #261a32), #291d36 74%);
-  box-shadow: 0 0 1rem color-mix(in srgb, var(--choice-tint) 9%, transparent);
-}
-.focus-indicator {
-  @apply ml-auto grid size-5 shrink-0 place-items-center rounded-full;
-  border: 1px solid #a68bb687;
-}
-.focus-option[data-selected="true"] .focus-indicator {
-  border-color: var(--choice-tint);
-  color: var(--choice-tint);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .focus-option[data-selected="true"] .focus-symbol-stars { animation: element-stars-light .5s ease-out; }
-}
-@keyframes element-stars-light {
-  35% { filter: drop-shadow(0 0 5px currentColor); }
-}
 
 .site-shell[data-report-preview] {
   @apply flex flex-col;
@@ -768,6 +727,7 @@ button:disabled { cursor: not-allowed; }
   @apply relative isolate overflow-hidden;
   padding: clamp(3rem, 32vw, 8.5rem) .75rem clamp(.75rem, 3vw, 1rem);
 }
+.report-preview-gate--checkout { @apply px-3 py-6 sm:py-9; }
 .report-full-content { transition: filter .32s ease, opacity .32s ease; }
 .report-full-content[aria-hidden="true"] {
   @apply pointer-events-none absolute inset-0 overflow-hidden select-none;
@@ -780,14 +740,13 @@ button:disabled { cursor: not-allowed; }
 .reading-chip {
   @apply inline-flex items-center gap-1.5;
   padding: .35rem .73rem;
-  border: 1px solid #68517a;
+  border: 0;
   border-radius: 999px;
   color: #f0d9ff;
   background: #251834;
   font-size: .875rem;
 }
 
-.report[data-mode="astrology"] .reading-chip { border: 0; }
 .birth-date { color: var(--color-mist); font-size: .9rem; margin-inline-start: .3rem; }
 .report-surface {
   background-color: #1a1325;
@@ -805,13 +764,6 @@ button:disabled { cursor: not-allowed; }
 .share-status:not(:empty) { margin-top: .7rem; color: var(--color-acid); font-size: .9rem; }
 .share-text { display: block; width: min(100%, 31rem); margin-top: .55rem; }
 .report-footnote { margin-top: 1rem; color: var(--muted); font-size: .83rem; }
-
-.planet-orb {
-  position: relative;
-  width: var(--planet-size, clamp(3.6rem, 9.5vw, 6.5rem));
-  aspect-ratio: 1;
-  display: block;
-}
 
 .report-question-toggle {
   display: grid;
@@ -1013,13 +965,6 @@ button:disabled { cursor: not-allowed; }
   .input-control { padding-left: .55rem; }
 }
 
-@media (max-width: 22rem), (max-width: 30rem) and (max-height: 43rem) {
-  .nature-step > header { margin-bottom: .6rem; }
-  .nature-step .step-title { margin-bottom: .45rem; }
-  .nature-step .step-description { font-size: .9rem; line-height: 1.5; }
-  .nature-step .journey-actions { flex-wrap: nowrap; margin-top: .9rem; }
-  .nature-step .journey-actions .button { min-width: 0; min-height: 2.75rem; padding: .5rem .75rem; font-size: .9rem; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

@@ -1,0 +1,167 @@
+@reference "../index.css";
+
+.book-generation {
+  min-height: calc(100svh - 5rem);
+  padding-block: 1.4rem max(3rem, env(safe-area-inset-bottom));
+}
+/* Route focus announces the title without drawing a button outline around the headline. */
+:is(.book-generation, .book-reading) [tabindex="-1"]:focus { outline: none; }
+.site:has(.book-reading) .starfield canvas { opacity: .6; }
+.book-orbits {
+  width: min(77vw, 41svh, 21rem);
+  background: radial-gradient(circle, #e8965e20, #ad5cce12 48%, transparent 70%);
+}
+.book-orbits img {
+  mask-image: radial-gradient(ellipse, black 51%, #000b 61%, transparent 72%);
+  animation: book-moon 5s ease-in-out infinite alternate;
+}
+.book-satellite {
+  transform-origin: 160px 160px;
+  animation: book-orbit 13s linear infinite;
+}
+.book-satellite circle { filter: drop-shadow(0 0 5px #f2b48a); }
+.book-satellite--outer { animation-duration: 30s; animation-direction: reverse; }
+.book-progress {
+  position: relative;
+  background: linear-gradient(90deg, #c99ae7, var(--color-gold) 50%, var(--color-acid));
+  transition: width .45s ease;
+}
+.book-progress::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(108deg, transparent 22%, #fff9 45%, transparent 65%) 100% 0 / 260% 100%;
+  animation: book-glint 2.4s linear infinite;
+}
+.book-generation[data-stalled="true"] :is(.book-satellite, img),
+.book-generation[data-stalled="true"] .book-progress::after { animation-play-state: paused; }
+@keyframes book-orbit { to { transform: rotate(360deg); } }
+@keyframes book-moon { to { transform: translateY(-2%); filter: brightness(1.14); } }
+@keyframes book-glint { to { background-position: -60% 0; } }
+
+.book-reading {
+  overflow-wrap: anywhere;
+  --book-edge: #dfb6ee2b;
+  --book-body: #e2d9e9;
+}
+.book-reading:lang(zh-CN) { font-family: var(--font-chinese); }
+.book-reading:lang(th) { font-family: "Noto Sans Thai Variable", Tahoma, sans-serif; }
+.book-reading :is(#page-title, .book-chapter, .book-index) { scroll-margin-top: 1.1rem; }
+.book-reading #page-title { scroll-margin-top: 12rem; }
+.book-cover {
+  @apply mx-auto grid items-center;
+  max-width: 36rem;
+  padding-block: clamp(2.3rem, 6vw, 5rem) 2rem;
+}
+.book-intro { @apply text-center lg:text-start; }
+.book-intro h1 {
+  font-size: clamp(2rem, 6.8vw, 3.4rem);
+  line-height: 1.2;
+  font-weight: 770;
+  text-wrap: balance;
+  letter-spacing: -.032em;
+  margin-block: .75rem 1rem;
+}
+.book-intro .button { min-height: 2.9rem; }
+.book-wheel {
+  @apply relative mx-auto w-full;
+  max-width: 25rem;
+  margin-top: .75rem;
+  background: radial-gradient(circle at 50% 47%, #7d506676, #c980621c 52%, transparent 68%);
+}
+.book-wheel > div { @apply relative; }
+.book-wheel > div::before {
+  content: "";
+  position: absolute;
+  inset: 7%;
+  border-radius: 50%;
+  border: 1px solid #f0c99866;
+  box-shadow: inset 0 0 22px #e5b46f1f, 0 0 36px #c4909526;
+  pointer-events: none;
+}
+.book-wheel svg, .book-timeline svg { width: 100%; height: auto; }
+.book-wheel text, .book-timeline text { font-family: var(--font-display); font-weight: 600; }
+.book-wheel figcaption { margin-top: -.5rem; }
+.book-keys { margin-top: 1.6rem; }
+.book-layout {
+  display: grid;
+  max-width: 42rem;
+  margin-inline: auto;
+  border-top: 1px solid #f0c99842;
+  padding-top: 1.5rem;
+}
+.book-index {
+  @apply self-start py-4;
+  margin-bottom: 2rem;
+}
+.book-index > a {
+  @apply flex min-h-12 items-center gap-3 py-3 text-sm font-medium;
+  border-bottom: 1px solid var(--book-edge);
+  color: var(--book-body);
+}
+.book-index > a:hover { color: var(--color-acid); }
+.book-index > a[aria-current="location"] { color: var(--color-acid); border-color: #e3fb9d77; }
+.book-index > a[aria-current="location"] :is(svg, span) { color: inherit; }
+.book-chapter {
+  @apply relative;
+  padding: 1rem 0 clamp(2.2rem, 6vw, 4rem);
+}
+.book-chapter + .book-chapter { border-top: 1px solid #f0c99847; margin-top: .8rem; }
+.book-chapter h2 {
+  margin-top: .75rem;
+  font-weight: 730;
+  font-size: clamp(1.75rem, 4.7vw, 2.35rem);
+  letter-spacing: -.025em;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+.book-numeral {
+  @apply flex items-center gap-3 font-display text-xl font-medium tabular-nums text-gold;
+}
+.book-numeral::after { content: ""; width: 3rem; height: 1px; background: #f0c99866; }
+.book-answer { padding-block: 1.8rem; }
+.book-answer + .book-answer { border-top: 1px solid var(--book-edge); }
+.book-answer h3 {
+  font-weight: 680;
+  line-height: 1.55;
+  font-size: clamp(1.15rem, 3vw, 1.34rem);
+  color: var(--color-cream);
+}
+.book-answer > p:not(.book-evidence) {
+  color: var(--book-body);
+  font-size: clamp(1.02rem, 1.5vw, 1.1rem);
+  line-height: 1.94;
+}
+.book-evidence { @apply mt-4 flex items-start gap-2 text-sm leading-6 text-gold; }
+.book-note {
+  @apply rounded-xl border border-white/10 px-4 py-3 text-sm leading-6;
+  color: #e2c9f1;
+  background: #ae86e213;
+}
+.book-worksheet {
+  @apply mt-6 rounded-2xl border border-white/10 p-5 sm:p-6;
+  background: linear-gradient(120deg, #2c1d3bdf, #1b142dcc);
+}
+.book-table { @apply mt-3 text-sm leading-relaxed; color: var(--book-body); }
+.book-table :is(li, th, td) { padding-block: .65rem; border-bottom: 1px solid var(--book-edge); }
+.book-table th { padding-right: .65rem; }
+.book-timeline text { fill: var(--color-mist); }
+.book-timeline line { stroke: var(--color-gold); }
+.book-timeline circle { fill: var(--color-acid); }
+@media (min-width: 64rem) {
+  .book-cover {
+    max-width: none;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 3rem;
+    padding-bottom: 3.5rem;
+  }
+  .book-wheel { grid-area: 1 / 2 / 3 / 3; max-width: 30rem; margin-top: 0; }
+  .book-keys { margin-top: 2rem; }
+  .book-layout { max-width: none; grid-template-columns: 16.5rem minmax(0, 1fr); gap: 4rem; }
+  .book-index { position: sticky; top: 1.2rem; max-height: calc(100svh - 3rem); overflow: auto; }
+  .book-chapter > div:first-child > a { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .book-satellite, .book-orbits img, .book-progress::after { animation: none; }
+  .book-progress { transition: none; }
+}

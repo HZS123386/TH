@@ -1,35 +1,40 @@
 import { ArrowLeft, BookOpen, MessageCircle, Orbit, Plus, Telescope } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, Ref } from 'react';
 import { ASTRO_COPY } from '../astrology';
 import type { SkyPreview } from '../astrology';
 import { COPY } from '../language';
 import type { Language } from '../language';
 import type { Reading } from '../reading';
-import { track, trackReport } from '../campaign';
+import { track, trackUi } from '../campaign';
 import lineQr from '../assets/line-contact.jpg';
-import { deliveryCopy, LINE_CONTACT, type OnlineReading } from '../reportService';
+import { deliveryCopy, type OnlineReading } from '../reportService';
 import { SkyReadout } from './AstrologySteps';
 import { CelestialArtwork } from './CelestialArtwork';
+import { LineFriendLink } from './LineFriendLink';
 import { ReportActions } from './ReportActions';
 import { ReportDetails } from './ReportDetails';
-import { RelationshipBookReading } from './RelationshipBookReading';
+import { ReportPayment, type ReportPaymentHandle } from './ReportPayment';
 
 type Props = {
   language: Language;
   reading: Reading;
   sky: SkyPreview;
   online: OnlineReading;
+  paymentRef: Ref<ReportPaymentHandle>;
+  onPaid: (id: string, claim: string) => void;
+  returning?: boolean;
   onRetryGuide?: () => void;
   onBack: () => void;
   onReset: () => void;
 };
 
-export function Report({ language, reading, sky, online, onRetryGuide, onBack, onReset }: Props) {
+export function Report({ language, reading, sky, online, paymentRef, onPaid, returning, onRetryGuide, onBack, onReset }: Props) {
   const [questionOpen, setQuestionOpen] = useState(false);
   const [copyStatus, setCopyStatus] = useState<'copy' | 'copied' | 'select'>('copy');
   const { portrait, brief } = online;
   const fullReportOpen = !!online.full;
+  const canClaimDirectly = !online.payment && !!online.claim;
   const delivery = deliveryCopy[language];
   const fullContent = useRef<HTMLFieldSetElement>(null);
   const qrCard = useRef<HTMLElement>(null);
@@ -37,6 +42,7 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
   const questionId = useId();
   const labels = COPY[language].report;
   const astro = ASTRO_COPY[language];
+  const backLabel = returning ? COPY[language].homeLink : astro.colorReturn;
   const color = reading.color;
   const signature = reading.zodiac.label + ' · ' + reading.element.label;
   const question = online.headings.question ?? reading.question.prompt;
@@ -58,7 +64,7 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
     }] : []),
     {
       id: 'focus',
-      label: reading.favoriteElement ? labels.favoriteElement + ' · ' + reading.focus.label : reading.focus.label,
+      label: (reading.hasElementPreference ? labels.favoriteElement : labels.sunElement) + ' · ' + reading.focus.label,
       title: portrait ? online.headings.element : reading.focus.headline,
       text: portrait ? online.passages.element : reading.focus.reading, placement: !portrait && online.passages.element,
       advice,
@@ -86,11 +92,6 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
     }
   }, [fullReportOpen]);
 
-  function contact() {
-    track('preview_report', 'click_line');
-    trackReport(online.id, 'line_contact');
-  }
-
   function showQr() {
     qrCard.current?.focus({ preventScroll: true });
     qrCard.current?.scrollIntoView({ block: 'start' });
@@ -98,17 +99,34 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
   }
 
   async function copyClaim() {
-    try { await navigator.clipboard.writeText(online.claim); setCopyStatus('copied'); }
-    catch { setCopyStatus('select'); }
+    if (!online.claim) return;
+    try { await navigator.clipboard.writeText(online.claim); setCopyStatus('copied'); trackUi('code_copied'); }
+    catch { setCopyStatus('select'); trackUi('code_copy_failed'); }
   }
 
+  const reportContent = (
+    <fieldset ref={fullContent} disabled={!fullReportOpen} aria-hidden={fullReportOpen ? undefined : true}
+      className="report-full-content flow-root min-w-0">
+      <ReportDetails language={language} reading={reading} sky={sky}
+        generated={online.full?.find((section) => section.key === 'planet_details')?.lunamu_detail} />
+      {online.full?.filter((section) => section.key === 'planet_details').map((section) =>
+        <section key={section.key} className="report-detail-section">
+          <h2 className="report-detail-title">{section.title}</h2>
+          {section.paragraphs.slice(0, section.planet_paragraph_count).map((text, index) =>
+            <p key={index} className="reading-body mt-2 whitespace-pre-line">{text}</p>)}
+        </section>)}
+      <ReportActions language={language} backLabel={backLabel} shareText={shareText} onBack={onBack} onReset={onReset} />
+      <p className="report-footnote">{labels.footnote}</p>
+    </fieldset>
+  );
+
   return <>
-    <section className="report route-enter" data-mode={reading.mode} aria-labelledby="page-title">
+    <section className="report route-enter" data-mode="astrology" aria-labelledby="page-title">
       <div className="report-intro">
         <div className="flex items-center justify-between gap-3">
           <p className="eyebrow"><Orbit size={17} /> {labels.eyebrow}</p>
-          <button type="button" className="button button--quiet shrink-0 whitespace-nowrap text-sm"
-            onClick={onBack} title={astro.focusReturn}>
+          <button data-btn="report_back" type="button" className="button button--quiet shrink-0 whitespace-nowrap text-sm"
+            onClick={onBack} title={backLabel}>
             <ArrowLeft size={16} aria-hidden="true" /> {COPY[language].back}
           </button>
         </div>
@@ -118,15 +136,15 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
         <div className="reading-meta flex flex-wrap items-center gap-2">
           <span className="reading-chip">{reading.zodiac.label}</span>
           <span className="reading-chip">{reading.element.label}</span>
-          {color && <span className="reading-chip">
+          <span className="reading-chip">
             <i className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color.tint }} aria-hidden="true" />
             {labels.favoriteColor} · {color.label[language]}
-          </span>}
+          </span>
           <span className="birth-date">{reading.birthLabel}</span>
         </div>
       </div>
 
-      <article className="report-surface" aria-labelledby="report-reading-title" style={{ '--reading-tint': color?.tint ?? reading.element.tint } as CSSProperties}>
+      <article className="report-surface" aria-labelledby="report-reading-title" style={{ '--reading-tint': color.tint } as CSSProperties}>
         <div className="grid items-center gap-x-8 gap-y-3 md:grid-cols-[minmax(0,0.75fr)_minmax(0,1.25fr)]">
           <CelestialArtwork language={language} variant="report" zodiacGlyph={reading.zodiac.glyph} tint={reading.element.tint}
             prompt={brief ? COPY[language].reveal.guide : labels.elementPrompt(reading.element.label)}
@@ -140,7 +158,7 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
               </h2>
               <p className="reading-body mt-2">{portrait?.text ?? reading.zodiac.reading}</p>
               {!brief && online.highlight && <p className="mt-3 border-s-2 border-(--reading-tint) ps-3 font-medium text-cream">{online.highlight}</p>}
-              {onRetryGuide && <button type="button" className="mt-2 text-sm underline" onClick={onRetryGuide}>{COPY[language].reveal.retryGuide}</button>}
+              {onRetryGuide && <button data-btn="retry_guide" type="button" className="mt-2 text-sm underline" onClick={onRetryGuide}>{COPY[language].reveal.retryGuide}</button>}
               {!portrait && reading.natal && <p className="reading-body mt-2">{reading.natal.reading}</p>}
               {!portrait && <p className="reading-body mt-2">{online.overview}</p>}
             </header>
@@ -180,7 +198,7 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
         </section>}
 
         {!brief && <div className="report-question mt-3 border-t border-white/10" data-expanded={questionOpen}>
-          <button className="report-question-toggle" type="button" aria-expanded={questionOpen} aria-controls={questionId}
+          <button data-btn={questionOpen ? 'question_close' : 'question_open'} className="report-question-toggle" type="button" aria-expanded={questionOpen} aria-controls={questionId}
             onClick={() => setQuestionOpen((open) => !open)}>
             <MessageCircle size={19} aria-hidden="true" /> <span>{labels.questionTitle}</span> <Plus size={18} aria-hidden="true" />
           </button>
@@ -193,39 +211,34 @@ export function Report({ language, reading, sky, online, onRetryGuide, onBack, o
         </div>}
       </article>
 
-      <div className={fullReportOpen ? undefined : 'report-preview-gate'}>
-        <fieldset ref={fullContent} disabled={!fullReportOpen} aria-hidden={fullReportOpen ? undefined : true}
-          className="report-full-content flow-root min-w-0">
-          {online.bookReport?.natal?.book ? <RelationshipBookReading report={online.bookReport} book={online.bookReport.natal.book} /> : <ReportDetails language={language} reading={reading} sky={sky}
-            generated={online.full?.find((section) => section.key === 'planet_details')?.lunamu_detail} />}
-          {!online.bookReport && online.full?.filter((section) => section.key === 'planet_details').map((section) =>
-            <section key={section.key} className="report-detail-section">
-              <h2 className="report-detail-title">{section.title}</h2>
-              {section.paragraphs.slice(0, section.planet_paragraph_count).map((text, index) =>
-                <p key={index} className="reading-body mt-2 whitespace-pre-line">{text}</p>)}
-            </section>)}
-          <ReportActions language={language} backLabel={astro.focusReturn} shareText={shareText} onBack={onBack} onReset={onReset} />
-          <p className="report-footnote">{labels.footnote}</p>
-        </fieldset>
-        {!fullReportOpen && (
+      {!fullReportOpen && online.payment ? (
+        <ReportPayment key={online.id} ref={paymentRef} reportId={online.id} language={language} offer={online.payment}
+          onPaid={onPaid} returning={returning}>
+          {reportContent}
+        </ReportPayment>
+      ) : <div className={fullReportOpen ? undefined : 'report-preview-gate'}>
+        {reportContent}
+        {!fullReportOpen && canClaimDirectly && (
           <figure id={qrId} ref={qrCard} tabIndex={-1} aria-label={delivery.qr}
             className="relative z-10 mx-auto w-[clamp(8.75rem,43vh,12rem)] max-w-full rounded-xl bg-ink p-2 text-center text-cream">
-            <img src={lineQr} width="232" height="232" alt={delivery.qr} className="block h-auto w-full rounded-lg" />
+            <LineFriendLink qr page="preview_report" reportId={online.id} className="block rounded-lg">
+              <img src={lineQr} width="232" height="232" alt={delivery.scan} className="block h-auto w-full rounded-lg" />
+            </LineFriendLink>
             <figcaption className="mt-1 text-xs">{delivery.scan}</figcaption>
           </figure>
         )}
-      </div>
+      </div>}
     </section>
-    {!fullReportOpen && (
+    {!fullReportOpen && canClaimDirectly && (
       <div className="report-preview-footer pointer-events-none flex flex-col items-center gap-1.5">
         <div className="pointer-events-auto flex items-center gap-2 text-sm text-cream">
           <span>{delivery.claim}</span><strong className="select-all font-display">{online.claim}</strong>
-          <button className="text-gold underline" type="button" onClick={copyClaim} aria-live="polite">{delivery[copyStatus]}</button>
-          <button type="button" className="text-gold underline" aria-controls={qrId} onClick={showQr}>{delivery.qr}</button>
+          <button data-btn="copy_code" className="text-gold underline" type="button" onClick={copyClaim} aria-live="polite">{delivery[copyStatus]}</button>
+          <button data-btn="show_qr" type="button" className="text-gold underline" aria-controls={qrId} onClick={showQr}>{delivery.qr}</button>
         </div>
-        <a className="button button--primary pointer-events-auto w-full max-w-sm" href={LINE_CONTACT} onClick={contact}>
+        <LineFriendLink page="preview_report" reportId={online.id} className="button button--primary pointer-events-auto w-full max-w-sm">
           <BookOpen size={18} aria-hidden="true" />{labels.viewFull}
-        </a>
+        </LineFriendLink>
       </div>
     )}
   </>;

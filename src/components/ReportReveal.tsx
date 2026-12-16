@@ -1,7 +1,8 @@
 import { ArrowRight, CalendarDays, ChevronDown, CircleDashed, Crosshair, Eclipse, Heart, MapPin, Orbit, RotateCcw, Sparkles, Stars, Telescope } from 'lucide-react';
 import { useId, useState, type CSSProperties } from 'react';
 import { astrologerPortrait } from '../artwork';
-import { ASTRO_COPY, formatBirthTime, getRegionPath, type SkyPreview } from '../astrology';
+import { ASTRO_COPY, formatBirthTime, type SkyPreview } from '../astrology';
+import { getRegionPath } from '../regions';
 import type { BirthChartSnapshot } from '../birthChart';
 import { BIRTH_CHART_COPY } from '../birthChartCopy';
 import { COPY, type GenderId, type Language } from '../language';
@@ -73,7 +74,7 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
   return (
     <section className="report-reveal route-enter mx-auto w-full" aria-labelledby="page-title"
       data-phase={reportStatus}
-      style={{ '--folio-tint': reading.color?.tint ?? reading.element.tint } as CSSProperties}>
+      style={{ '--folio-tint': reading.color.tint } as CSSProperties}>
       <div className="folio-stage-slot grid" data-open={showGuide} aria-hidden={!showGuide}>
         <div className="min-h-0 overflow-hidden">
           {showGuide && (
@@ -82,7 +83,7 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
               <div className="folio-guide-bubble min-w-0">
                 <p className="folio-guide-name">{copy.guide}</p>
                 {highlightFailed && !highlight
-                  ? <button type="button" className="folio-guide-text underline" onClick={onRetry}>{copy.retryGuide}</button>
+                  ? <button data-btn="retry_guide" type="button" className="folio-guide-text underline" onClick={onRetry}>{copy.retryGuide}</button>
                   : <p className="folio-guide-text">{highlight}</p>}
               </div>
             </aside>
@@ -106,7 +107,7 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
         </div>
 
         <div className="folio-file">
-          <button type="button" className="folio-file-toggle flex w-full items-center gap-2 text-left"
+          <button data-btn={showDetails ? 'file_close' : 'file_open'} type="button" className="folio-file-toggle flex w-full items-center gap-2 text-left"
             disabled={!ready} aria-expanded={showDetails} aria-controls={detailsId}
             onClick={() => setDetailsOpen((open) => !open)}>
             <Crosshair size={16} aria-hidden="true" />{copy.details}
@@ -164,12 +165,12 @@ export function ReportReveal({ language, reading, sky, chart, gender, reportStat
           )}
         </div>
         {reportStatus === 'failed' && (
-          <button type="button" className="button button--quiet" onClick={onRetry}>
+          <button data-btn="retry_preview" type="button" className="button button--quiet" onClick={onRetry}>
             <RotateCcw size={16} aria-hidden="true" />{delivery.retry}
           </button>
         )}
         {ready && (
-          <button type="button" className="button button--primary folio-continue" onClick={onContinue}>
+          <button data-btn="view_preview" type="button" className="button button--primary folio-continue" onClick={onContinue}>
             <Telescope size={18} aria-hidden="true" />{copy.continue}<ArrowRight size={17} aria-hidden="true" />
           </button>
         )}

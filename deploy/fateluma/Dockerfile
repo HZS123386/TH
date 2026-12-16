@@ -9,6 +9,7 @@ RUN ln -s /app/TH/node_modules ./node_modules \
     && python -m pip install --disable-pip-version-check --no-cache-dir -r backend/requirements.txt \
     && python -c "from backend.app import lunamu_book, lunamu_report; import h5_admin.service" \
     && test -s backend/lunamu_web/index.html \
-    && test -s '/app/western-astrology-h5 4/site/privacy.html'
+    && test -d '/app/western-astrology-h5 4/site/fonts' \
+    && test -d '/app/western-astrology-h5 4/site/runtime'
 ENV THAI_LANDING_DIR="/app/western-astrology-h5 4/site"
 USER astro

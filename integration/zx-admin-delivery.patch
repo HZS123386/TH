@@ -1,0 +1,170 @@
+diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
+--- a/TH/h5_admin/web/admin.js
++++ b/TH/h5_admin/web/admin.js
+@@ -842,20 +842,26 @@
+ 
+ function renderLineContacts(data) {
+   const occurred = data.activity_by_occurrence;
++  const zx = state.project === 'zx';
+   const generation = {
+     ready: '已生成', not_started: '未开始',
+     queued: '等待生成', pending: '等待生成', generating: '正在生成',
+     limited: '生成额度已满', unavailable: '生成失败', unconfigured: '生成服务未配置',
+   };
+-  const rows = data.items.map((row) => {
++  const rowHtml = (row) => {
+     const confirmed = row.line_confirmed_at != null;
+     const sent = row.line_sent_at != null;
+     const ready = confirmed && row.full_state === 'ready';
+     const status = sent ? '已发送' : !confirmed ? '待确认好友'
+       : ready ? '待发送' : generation[row.full_state] || '待生成';
+-    const action = (name, title) =>
+-      `<button type="button" class="button" data-line-action="${name}" data-line-report="${esc(row.id)}">${title}</button>`;
+-    const canRetry = confirmed && !sent && !ready && !['queued', 'pending', 'generating'].includes(row.full_state);
++    const generating = ['queued', 'pending', 'generating'].includes(row.full_state);
++    const action = (name, title, attributes = '') =>
++      `<button type="button" class="${zx && ready && name === 'download' ? 'primary' : 'button'}" data-line-action="${name}" data-line-report="${esc(row.id)}"${attributes}>${title}</button>`;
++    const canRetry = confirmed && !sent && !ready && !generating;
++    const downloadState = !confirmed ? ' disabled title="请先确认已加好友"' : generating && !sent
++      ? ' disabled data-pdf-pending title="完整报告正在生成，完成后即可下载"' : ' disabled title="完整报告生成后即可下载"';
++    const download = zx ? action('download', '下载完整 PDF', ready ? '' : downloadState)
++      : ready ? action('download', '下载 PDF') : '';
+     return `<tr>${[
+       `<span class="mono">${esc(row.claim_code)}</span>`,
+       fullDate(row.line_contact_at),
+@@ -864,11 +870,15 @@
+       `<div class="line-actions">
+         ${!confirmed ? action('confirm', '确认已加好友') : ''}
+         ${canRetry ? action('retry', '重试生成') : ''}
+-        ${ready ? action('download', '下载 PDF') : ''}
++        ${download}
+         ${ready && !sent ? action('mark_sent', '标记已发送') : ''}
+       </div>`,
+     ].map((cell) => `<td>${cell}</td>`).join('')}</tr>`;
+-  });
++  };
++  const resultHtml = (items) => items.length
++    ? table(['领取编号', '首次领取记录', '确认加好友', '发送状态', '操作'], items.map(rowHtml))
++    : `<div class="empty">${icon('reports')}<strong>${state.q ? '未找到此编号的预览报告' : '此分类暂无报告'}</strong></div>`;
++  let renderedRows = resultHtml(data.items);
+   $('#content').innerHTML = `<div class="line-metrics">
+     <section class="stat-card">
+       <div class="stat-top"><h3>二维码展示次数</h3></div>
+@@ -911,9 +921,8 @@
+       <div class="search"><span aria-hidden="true">⌕</span><input id="line-report-id" aria-label="占星领取编号" placeholder="粘贴占星领取编号" maxlength="128" value="${esc(state.q)}"></div>
+       <button class="button" type="submit">查询</button>
+     </form>
+-    <div class="summary-line"><span>共 <strong>${number(data.total)}</strong> 份</span></div>
+-    ${rows.length ? table(['领取编号', '首次领取记录', '确认加好友', '发送状态', '操作'], rows)
+-      : `<div class="empty">${icon('reports')}<strong>${state.q ? '未找到此编号的预览报告' : '此分类暂无报告'}</strong></div>`}
++    <div class="summary-line"><span>共 <strong id="line-total">${number(data.total)}</strong> 份</span></div>
++    <div id="line-results">${renderedRows}</div>
+     <div class="table-footer"><span>第 ${state.page} 页</span><div class="pagination">
+       <button type="button" class="button" id="line-prev" ${state.page <= 1 ? 'disabled' : ''}>上一页</button>
+       <button type="button" class="button" id="line-next" ${data.has_more ? '' : 'disabled'}>下一页</button>
+@@ -979,39 +988,75 @@
+       loadView();
+     });
+   });
+-  $('#content').querySelectorAll('[data-line-action]').forEach((button) => {
+-    button.addEventListener('click', async () => {
+-      const session = state.session;
+-      const project = state.project;
+-      const stillViewing = () => button.isConnected && state.session === session && state.project === project;
+-      const action = button.dataset.lineAction;
+-      const path = `/line-contacts/${encodeURIComponent(button.dataset.lineReport)}`;
+-      const label = button.textContent;
+-      button.disabled = true;
++  const results = $('#line-results');
++  results.addEventListener('click', async (event) => {
++    const button = event.target.closest('[data-line-action]');
++    if (!button || button.disabled) return;
++    const session = state.session;
++    const project = state.project;
++    const stillViewing = () => button.isConnected && state.session === session && state.project === project;
++    const action = button.dataset.lineAction;
++    const path = `/line-contacts/${encodeURIComponent(button.dataset.lineReport)}`;
++    const label = button.textContent;
++    button.disabled = true;
++    button.setAttribute('aria-busy', 'true');
++    try {
++      if (action === 'download') {
++        button.textContent = '正在准备 PDF…';
++        const report = await api(path + '/report', { method: 'POST', project });
++        if (!stillViewing()) return;
++        const result = await downloadReport(project, report, stillViewing);
++        if (stillViewing() && result !== 'cancelled') toast('PDF 下载已开始，请在浏览器下载列表中查看。');
++      } else {
++        const result = await api(path + '/actions', { method: 'POST', body: { action }, project });
++        if (!stillViewing()) return;
++        toast(action === 'mark_sent' ? '已标记发送'
++          : result.full_state === 'ready' ? '报告可下载'
++          : result.full_state === 'limited' ? '生成额度已满，可稍后重试'
++          : zx ? '已提交生成，完成后即可下载。' : '已提交生成，稍后刷新查看。');
++        if (state.view === 'line-contacts') await loadView();
++      }
++    } catch (error) {
++      if (stillViewing()) toast(errors[error.message] || error.message);
++    } finally {
++      button.textContent = label;
++      button.disabled = false;
++      button.removeAttribute('aria-busy');
++    }
++  });
++  if (!zx || !results.querySelector('[data-pdf-pending]')) return;
++
++  const revision = state.revision;
++  const query = new URLSearchParams({days: state.days, page: state.page, report_id: state.q, delivery: state.lineDelivery});
++  const current = () => results.isConnected && state.revision === revision;
++  const canUpdate = () => current() && !document.hidden && !results.querySelector('[aria-busy="true"]');
++  async function refreshDownloadStatus() {
++    if (!current()) return;
++    let delay = 8000;
++    if (canUpdate()) {
+       try {
+-        if (action === 'download') {
+-          button.textContent = '正在准备 PDF…';
+-          const report = await api(path + '/report', { method: 'POST', project });
+-          if (!stillViewing()) return;
+-          const result = await downloadReport(project, report, stillViewing);
+-          if (stillViewing() && result !== 'cancelled') toast('PDF 下载已开始，请在浏览器下载列表中查看。');
+-        } else {
+-          const result = await api(path + '/actions', { method: 'POST', body: { action }, project });
+-          if (!stillViewing()) return;
+-          toast(action === 'mark_sent' ? '已标记发送'
+-            : result.full_state === 'ready' ? '报告可下载'
+-            : result.full_state === 'limited' ? '生成额度已满，可稍后重试'
+-            : '已提交生成，稍后刷新查看。');
+-          if (state.view === 'line-contacts') await loadView();
++        const next = await api('/line-contacts?' + query, {project: 'zx'});
++        if (canUpdate()) {
++          if (state.page > next.last_page) {
++            state.page = next.last_page;
++            return loadView();
++          }
++          const html = resultHtml(next.items);
++          if (html !== renderedRows) {
++            // Keep the search and lookup forms intact while the worker finishes.
++            results.innerHTML = html;
++            renderedRows = html;
++          }
++          $('#line-total').textContent = number(next.total);
++          $('#line-next').disabled = !next.has_more;
+         }
+-      } catch (error) {
+-        if (stillViewing()) toast(errors[error.message] || error.message);
+-      } finally {
+-        button.textContent = label;
+-        button.disabled = false;
++      } catch {
++        delay = 30000;
+       }
+-    });
+-  });
++    }
++    if (current() && results.querySelector('[data-pdf-pending]')) setTimeout(refreshDownloadStatus, delay);
++  }
++  setTimeout(refreshDownloadStatus, 8000);
+ }
+ const reportLink = (row) =>
+   row.action?.startsWith('tarot_receipt_')

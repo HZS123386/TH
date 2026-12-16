@@ -91,8 +91,15 @@
 }
 .astro-clock-face {
   @apply absolute inset-0 grid place-items-center;
-  --planet-size: 49%;
-  --planet-tint: #b3ccfc;
+}
+.planet-orb {
+  position: relative;
+  width: 49%;
+  aspect-ratio: 1;
+  display: block;
+  mix-blend-mode: screen;
+  mask-image: radial-gradient(circle closest-side, #000 79%, transparent 92%);
+  filter: drop-shadow(0 0 .65rem color-mix(in srgb, #b3ccfc 44%, transparent));
 }
 .astro-clock-horizon {
   position: absolute;
@@ -130,7 +137,8 @@
   margin-inline: calc(50% - 50vw);
 }
 .astro-origin-footer .journey-actions { margin-top: 0; }
-.astro-origin-footer { position: fixed; bottom: var(--city-keyboard, 0px); }
+.astro-origin-footer { position: fixed; }
+.astro-origin-step[data-city-keyboard] .astro-origin-footer { visibility: hidden; pointer-events: none; }
 @supports not (aspect-ratio: 1) {
   .astro-clock-figure::after, .natal-scene::after, .folio-portrait::after,
   .celestial-art[data-zodiac="true"]::after, .astro-map::after {
@@ -138,7 +146,7 @@
   }
   .astro-map::after { padding-top: 90%; }
   .folio-guide-avatar { height: 2.8rem; }
-  .planet-orb { height: var(--planet-size, clamp(3.6rem, 9.5vw, 6.5rem)); }
+  .planet-orb { height: 49%; }
 }
 .astro-origin-step .step-title {
   margin-top: 0;
@@ -158,7 +166,7 @@
   padding: .35rem;
   border: 1px solid #8e82b65c;
   border-radius: .75rem;
-  background: rgb(36 32 53 / 50%);
+  background: rgb(36 32 53 / 96%);
   box-shadow: 0 .8rem 2rem #08051280;
 }
 .astro-origin-step .astro-city-dropdown .astro-catalog-status { margin: .4rem .5rem; }
@@ -171,9 +179,10 @@
 .astro-city-field svg { position: absolute; inset: 50% auto auto .9rem; translate: 0 -50%; color: #a9c8f1; pointer-events: none; }
 .astro-city-field .input-control { width: 100%; padding-inline-start: 2.65rem; }
 .astro-catalog-status { @apply mt-3 flex flex-wrap items-center gap-2 text-sm; color: #bcb3d0; }
-.astro-city-options { @apply grid gap-1; max-height: min(12rem, var(--city-options-height, 12rem)); overflow-y: auto; padding: .21rem .35rem .21rem .21rem; scrollbar-width: thin; scrollbar-color: #9388bf70 transparent; }
+.astro-city-options { @apply grid gap-1; max-height: min(12rem, var(--city-options-height, 12rem)); overflow-y: auto; overscroll-behavior-y: contain; padding: .21rem .35rem .21rem .21rem; scrollbar-width: thin; scrollbar-color: #9388bf70 transparent; }
 .astro-city-options button {
   @apply flex min-h-11 w-full min-w-0 items-center gap-2.5 text-left;
+  touch-action: manipulation;
   padding: .3rem .6rem;
   line-height: 1.35;
   background: #7776cb16;
@@ -460,14 +469,6 @@
 @keyframes color-planet-orbit { from { --color-orbit-turn: 0deg; } to { --color-orbit-turn: 360deg; } }
 @media (hover: hover) { .astro-map-planet:hover .color-planet-body { transform: scale(1.08); } }
 .astro-map-planet:active .color-planet-body { transform: scale(.96); }
-.planet-orb {
-  mix-blend-mode: screen;
-  mask-image: radial-gradient(ellipse, #000 61%, transparent 77%);
-  filter: drop-shadow(0 0 .65rem color-mix(in srgb, var(--planet-tint) 44%, transparent));
-}
-.planet-orb:is([data-planet="moon"], [data-planet="mars"]) {
-  mask-image: radial-gradient(circle closest-side, #000 79%, transparent 92%);
-}
 .astro-sky-actions.journey-actions { margin-top: .25rem; }
 .astro-sky-actions .button { min-height: 2.75rem; padding-block: .45rem; }
 .astro-readouts { @apply grid gap-2; margin-block: .7rem; }

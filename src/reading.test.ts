@@ -38,79 +38,82 @@ describe('birth date', () => {
 });
 
 describe('individual reading', () => {
-  const answers = { focusId: 'love', planetId: 'moon', questionId: 'reflect' } as const;
+  const answers = { favoriteElement: 'water', color: COLOR_PLANETS[2] } as const;
 
-  it('uses the birthday and topic to produce the astrology reading', () => {
+  it('uses the birthday, color and nature element to produce the astrology reading', () => {
     const leo = new Date('2000-08-10T00:00:00Z');
     const pisces = new Date('2000-02-29T00:00:00Z');
-    const selection = { ...answers, mode: 'astrology', birthDate: leo } as const;
+    const selection = { ...answers, birthDate: leo } as const;
     const reading = createReading(selection);
     expect(reading).toMatchObject({
-      mode: 'astrology',
       birthLabel: '10 สิงหาคม 2543',
       zodiac: { label: 'ราศีสิงห์' },
       element: { label: 'ธาตุไฟ' },
-      focus: { label: 'ความรัก' },
+      focus: { label: 'น้ำ' },
       planet: { id: 'moon' },
     });
     expect(reading).not.toHaveProperty('card');
-    expect(createReading({ ...selection, birthDate: pisces })).toMatchObject({
-      zodiac: { label: 'ราศีมีน' },
-      focusAdvice: 'เลือกความรู้สึกหนึ่งอย่างที่อยากบอกกับคนที่ไว้ใจ',
-    });
+    const piscesReading = createReading({ ...selection, birthDate: pisces });
+    expect(piscesReading.zodiac.label).toBe('ราศีมีน');
+    expect(piscesReading.areas.find(({ id }) => id === 'love')?.advice)
+      .toBe('เลือกความรู้สึกหนึ่งอย่างที่อยากบอกกับคนที่ไว้ใจ');
   });
 
   it('localizes the astrology report and Gregorian birth date in Simplified Chinese', () => {
     const birth = new Date('2000-02-29T00:00:00Z');
-    const chinese = createReading({ ...answers, mode: 'astrology', birthDate: birth, focusId: 'work' }, 'zh-CN');
+    const chinese = createReading({ ...answers, birthDate: birth }, 'zh-CN');
 
     expect(chinese).toMatchObject({
       birthLabel: '2000年2月29日',
       zodiac: { label: '双鱼座', glyph: '♓︎', element: 'water' },
       element: { label: '水象' },
-      focus: { label: '事业' },
-      focusAdvice: '留意哪些工作让你有劲、哪些让你疲惫。把最重要的事排到自己状态最好的时候。',
+      focus: { label: '水' },
     });
+    expect(chinese.areas.find(({ id }) => id === 'work')?.advice)
+      .toBe('留意哪些工作让你有劲、哪些让你疲惫。把最重要的事排到自己状态最好的时候。');
   });
 
   it('keeps the full reading in sync with the calculated chart at a sign boundary', () => {
     const birthDate = new Date('2024-03-20T00:00:00Z');
     const chart = getBirthChart(birthDate, 16 * 60, 'bangkok');
-    const selection = { mode: 'astrology', birthDate, favoriteElement: 'water', planetId: 'moon' } as const;
+    const selection = { ...answers, birthDate } as const;
     expect(getZodiac(birthDate, 'zh-CN').label).toBe('双鱼座');
     expect(createReading({ ...selection, sunSignIndex: chart.sun.signIndex }, 'zh-CN')).toMatchObject({
-      zodiac: { label: '白羊座' }, element: { label: '火象' }, favoriteElement: 'water',
+      zodiac: { label: '白羊座' }, element: { label: '火象' }, focus: { id: 'water' },
     });
   });
 
   it.each(['th', 'zh-CN'] as const)('uses the selected relationship status in the love reading in %s', (language) => {
-    const base = { ...answers, mode: 'astrology', birthDate: today } as const;
+    const base = { ...answers, birthDate: today } as const;
     for (const relationship of RELATIONSHIP_STATUSES) {
       const expected = RELATIONSHIP_COPY[language].options[relationship].reading;
-      expect(createReading({ ...base, relationship }, language).focus.reading).toBe(expected);
-      const career = createReading({ ...base, relationship, focusId: 'work' }, language);
-      expect(career.areas.find(({ id }) => id === 'love')?.text).toBe(expected);
+      const reading = createReading({ ...base, relationship }, language);
+      expect(reading.relationship?.reading).toBe(expected);
+      expect(reading.areas.find(({ id }) => id === 'love')?.text).toBe(expected);
+      expect(reading.focus.reading).toBe(getNatureElement('water', language).reading);
     }
   });
 
   it('personalizes the expanded areas and week plan from the chosen inputs', () => {
     const astrology = createReading({
-      ...answers, mode: 'astrology', birthDate: new Date('2000-02-29T00:00:00Z'),
+      ...answers, birthDate: new Date('2000-02-29T00:00:00Z'),
     }, 'zh-CN');
     const career = createReading({
-      ...answers, mode: 'astrology', birthDate: new Date('2000-08-10T00:00:00Z'),
-      focusId: 'work', planetId: 'mars', questionId: 'act',
+      birthDate: new Date('2000-08-10T00:00:00Z'),
+      favoriteElement: 'fire', color: COLOR_PLANETS[0], futureGoals: ['career'],
     }, 'zh-CN');
 
     expect(astrology.areas.map((area) => area.id)).toEqual(['love', 'work', 'money', 'self']);
     expect(astrology.areas.find((area) => area.id === 'money')?.advice).not.toBe(career.areas.find((area) => area.id === 'money')?.advice);
-    expect(career.focus.weekStep).toContain('25 分钟');
-    expect(career.planet.weekObservation).toContain('往后拖');
-    expect(career.question.weekReview).toContain('哪一步真的做到了');
+    expect(career.focus.weekStep).toBe(getNatureElement('fire', 'zh-CN').weekStep);
+    expect(career.futureGoals[0].firstStep).toBe(FUTURE_GOALS_COPY['zh-CN'].options.career.firstStep);
+    expect(career.planet.id).toBe('mars');
+    expect(career.planet.reading).toContain('红色');
+    expect(career.question.weekReview).toContain('重新读一遍给自己的问题');
   });
 
   it.each(['th', 'zh-CN'] as const)('includes exactly the selected future goals in the %s plan', (language) => {
-    const base = { ...answers, mode: 'astrology', birthDate: today } as const;
+    const base = { ...answers, birthDate: today } as const;
     const selected = createReading({ ...base, futureGoals: ['travel', 'health', 'travel'] }, language).futureGoals;
     expect(selected).toEqual([
       { id: 'health', ...FUTURE_GOALS_COPY[language].options.health },
@@ -124,8 +127,7 @@ describe('individual reading', () => {
     const birthDate = new Date('2000-08-10T00:00:00Z');
     for (const favoriteElement of NATURE_ELEMENT_IDS) {
       const chosen = getNatureElement(favoriteElement, language);
-      const reading = createReading({ mode: 'astrology', birthDate, favoriteElement, planetId: 'moon' }, language);
-      expect(reading.favoriteElement).toBe(favoriteElement);
+      const reading = createReading({ ...answers, birthDate, favoriteElement }, language);
       expect(reading.zodiac.element).toBe('fire');
       expect(reading.element.label).toBe(language === 'th' ? 'ธาตุไฟ' : '火象');
       expect(reading.focus).toMatchObject({ id: favoriteElement, label: chosen.label, weekStep: chosen.weekStep });
@@ -136,7 +138,7 @@ describe('individual reading', () => {
 
   it.each(['th', 'zh-CN'] as const)('uses the individual color even when two colors share a planet in %s', (language) => {
     const texts = COLOR_PLANETS.map((color) => {
-      const reading = createReading({ mode: 'astrology', birthDate: today, favoriteElement: 'earth', color }, language);
+      const reading = createReading({ birthDate: today, favoriteElement: 'earth', color }, language);
       expect(reading.planet.id).toBe(color.readingPlanet);
       expect(reading.planet.reading).toContain(color.label[language]);
       return reading.planet.reading;
@@ -146,7 +148,7 @@ describe('individual reading', () => {
 
   it.each(['th', 'zh-CN'] as const)('connects relationship and element advice to the actual goals in %s', (language) => {
     const base = {
-      mode: 'astrology', birthDate: today, favoriteElement: 'earth', color: COLOR_PLANETS[3],
+      birthDate: today, favoriteElement: 'earth', color: COLOR_PLANETS[3],
       relationship: 'engaged', futureGoals: ['education', 'friends', 'children'],
     } as const;
     const reading = createReading(base, language);
@@ -169,7 +171,7 @@ describe('individual reading', () => {
     function read(year: number, time: number | null, city: string | null, gender: 'male' | 'female' | 'nonbinary') {
       const birthDate = new Date(Date.UTC(year, 5, 15));
       return createReading({
-        mode: 'astrology', birthDate, chart: getBirthChart(birthDate, time, city), gender,
+        birthDate, chart: getBirthChart(birthDate, time, city), gender,
         favoriteElement: 'earth', color: COLOR_PLANETS[3],
       }, 'zh-CN');
     }

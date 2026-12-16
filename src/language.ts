@@ -56,7 +56,7 @@ const thai = {
   back: 'ย้อนกลับ',
   next: 'ไปต่อ',
   steps: {
-    birth: 'วันเกิด', time: 'เวลา', origin: 'เมือง', sky: 'สีที่ชอบ', focus: 'ธาตุธรรมชาติ',
+    time: 'เวลา', sky: 'สีที่ชอบ',
   },
   trail: {
     title: 'เส้นทางดวงดาว',
@@ -92,9 +92,6 @@ const thai = {
     formatYear: (year: number) => 'พ.ศ. ' + (year + 543),
     dragHint: 'เลื่อนขึ้นลง',
   },
-  focus: {
-    options: 'ธาตุธรรมชาติที่คุณชอบ',
-  },
   reveal: {
     title: 'บันทึกดวงดาวของคุณ',
     details: 'ข้อมูลของคุณ', birth: 'วันและเวลาเกิด', place: 'สถานที่เกิด',
@@ -116,6 +113,7 @@ const thai = {
     zodiac: 'ตัวตน',
     favoriteColor: 'สีที่ชอบ',
     favoriteElement: 'ธาตุที่คุณชอบ',
+    sunElement: 'ธาตุของราศีอาทิตย์',
     energyPlanet: 'พลังดาว',
     elementPrompt: (label: string) => 'แตะรู้จัก' + label,
     advice: 'สิ่งที่ลองทำได้',
@@ -148,7 +146,7 @@ export const COPY: Localized<typeof thai> = {
     back: '返回',
     next: '继续',
     steps: {
-      birth: '生日', time: '时刻', origin: '地点', sky: '偏好色', focus: '自然元素',
+      time: '时刻', sky: '偏好色',
     },
     trail: {
       title: '星轨进度',
@@ -181,9 +179,6 @@ export const COPY: Localized<typeof thai> = {
       formatYear: (year) => year + '年',
       dragHint: '上下滑动',
     },
-    focus: {
-      options: '喜欢的自然元素',
-    },
     reveal: {
       title: '你的星盘档案',
       details: '你的资料', birth: '出生时刻', place: '出生地', relationship: '感情状态', goals: '未来目标',
@@ -204,6 +199,7 @@ export const COPY: Localized<typeof thai> = {
       zodiac: '星座',
       favoriteColor: '偏好色',
       favoriteElement: '偏好元素',
+      sunElement: '太阳星座元素',
       energyPlanet: '能量星球',
       elementPrompt: (label) => '探索' + label + '特质',
       advice: '可以试着做',

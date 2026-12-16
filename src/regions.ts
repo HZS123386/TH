@@ -2,7 +2,7 @@ import type { Language, Localized } from './language';
 import usDirectoryUrl from './data/us-regions.json?url';
 
 export type CityId = string;
-export type RegionCountry = 'all' | 'CN' | 'TH' | 'US';
+type RegionCountry = 'all' | 'CN' | 'TH' | 'US';
 export type City = {
   id: CityId;
   name: Localized<string>;
@@ -74,7 +74,10 @@ function normalize(value: string) {
 function ownNames(city: City) {
   const values = new Set([city.name.th, city.name['zh-CN'], city.english, city.id, city.id.replace(/^(cn|th|us)-/, ''), ...(city.aliases ?? [])]);
   values.add(city.name['zh-CN'].replace(/(?:特别行政区|自治区|自治州|自治县|地区|省|市|区|县)$/u, ''));
-  values.add(city.name.th.replace(/^(?:จังหวัด|อำเภอ|ตำบล|แขวง|เขต)\s*/u, ''));
+  const thaiPrefix = city.country === 'CN'
+    ? /^(?:เขต(?:ปกครองตนเอง|บริหารพิเศษ|ป่าไม้|ใหม่)?|อำเภอ(?:ปกครองตนเอง)?|มณฑล|นคร|เมือง|ตำบล)\s*/u
+    : /^(?:จังหวัด|อำเภอ|ตำบล|แขวง|เขต)\s*/u;
+  values.add(city.name.th.replace(thaiPrefix, ''));
   return [...new Set([...values].map(compactName).filter(Boolean))];
 }
 
@@ -91,7 +94,13 @@ const US_COUNTRY_NAMES = new Set(COUNTRY_TERMS.US.split('|'));
 const US_TERRITORIES: Readonly<Record<string, string | undefined>> = { '60': 'AS', '66': 'GU', '69': 'MP', '72': 'PR', '78': 'VI' };
 
 type SearchEntry = { city: City; names: string[]; scope: string; paths: string };
-type Catalog = { cities: City[]; byId: Map<string, City>; ancestors: Map<string, City[]>; entries: SearchEntry[] };
+type Catalog = {
+  cities: City[];
+  byId: Map<string, City>;
+  ancestors: Map<string, City[]>;
+  entries: SearchEntry[];
+  previous?: { term: string; matches: SearchEntry[] };
+};
 
 function startCatalog(cities: City[]) {
   const byId = new Map<string, City>();
@@ -154,10 +163,10 @@ function startCatalog(cities: City[]) {
 // Yield to taps and the globe animation while opening the full directory on mobile.
 async function inBatches<T>(items: T[], visit: (item: T) => void) {
   let since = performance.now();
-  for (let start = 0; start < items.length; start += 256) {
-    const end = Math.min(start + 256, items.length);
+  for (let start = 0; start < items.length; start += 128) {
+    const end = Math.min(start + 128, items.length);
     for (let i = start; i < end; i++) visit(items[i]);
-    if (performance.now() - since >= 12) {
+    if (performance.now() - since >= 6) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       since = performance.now();
     }
@@ -170,51 +179,57 @@ async function indexDirectory(cities: City[]) {
   return index.catalog;
 }
 
-const initial = startCatalog(COMMON_CITIES);
-COMMON_CITIES.forEach(initial.add);
-let catalog = initial.catalog;
+function quickPicks(country: City['country']) {
+  const cities = COMMON_CITIES.filter((city) => city.country === country);
+  const index = startCatalog(cities);
+  cities.forEach(index.add);
+  return index.catalog;
+}
+
+const catalogs = { TH: quickPicks('TH'), CN: quickPicks('CN'), other: quickPicks('other') };
 let usCatalog: Catalog | undefined;
-let allCities = catalog.cities;
-let loading: Promise<void> | undefined;
+let combinedCities: City[] | undefined;
+const loading: Partial<Record<'TH' | 'CN', Promise<void>>> = {};
 let usLoading: Promise<void> | undefined;
 const stateByPostalCode = new Map<string, string>();
 
-function loadAsianRegions(): Promise<void> {
-  if (!loading) {
-    loading = Promise.all([import('./data/china-regions.json'), import('./data/thailand-regions.json')]).then(async ([china, thailand]) => {
-      const rows = [...china.default, ...thailand.default] as City[];
-      const importedIds = new Set(rows.map((row) => row.id));
-      const commonByRegion = new Map<string, City>();
-      for (let index = 0; index < COMMON_DATA.length; index += 1) {
-        const regionId = COMMON_DATA[index][7];
-        if (regionId && importedIds.has(regionId)) commonByRegion.set(regionId, COMMON_CITIES[index]);
-      }
-      const merged = rows.map((row): City => {
-        const common = commonByRegion.get(row.id);
-        return {
-          ...row,
-          ...(common ? {
-            id: common.id,
-            name: { th: common.name.th, 'zh-CN': /[\u3400-\u9fff]/u.test(row.name['zh-CN']) ? row.name['zh-CN'] : common.name['zh-CN'] },
-            english: common.english,
-            aliases: [...(row.aliases ?? []), row.id, row.name.th, row.name['zh-CN'], row.english, common.name.th, common.name['zh-CN'], ...(common.aliases ?? [])],
-          } : {}),
-          ...(row.parentId ? { parentId: commonByRegion.get(row.parentId)?.id ?? row.parentId } : {}),
-        };
-      });
-      const mergedIds = new Set(merged.map((city) => city.id));
-      for (const common of COMMON_CITIES) {
-        if (!mergedIds.has(common.id)) merged.push(common.id === 'pattaya' ? { ...common, parentId: 'chonburi' } : common);
-      }
-      // Publish once the complete hierarchy and search index are ready; a failed load leaves quick picks usable.
-      catalog = await indexDirectory(merged);
-      allCities = usCatalog ? [...merged, ...usCatalog.cities] : merged;
-    }).catch((error: unknown) => { loading = undefined; throw error; });
-  }
-  return loading;
+function loadCountry(country: 'TH' | 'CN'): Promise<void> {
+  return loading[country] ??= buildCountry(country).catch((error: unknown) => {
+    delete loading[country];
+    throw error;
+  });
 }
 
-function loadUsRegions(): Promise<void> {
+async function buildCountry(country: 'TH' | 'CN') {
+  const data = country === 'TH' ? await import('./data/thailand-regions.json') : await import('./data/china-regions.json');
+  const rows = data.default as City[];
+  const commonByRegion = new Map<string, City>();
+  COMMON_DATA.forEach((row, index) => { if (row[7]) commonByRegion.set(row[7], COMMON_CITIES[index]); });
+  const merged = rows.map((row): City => {
+    const common = commonByRegion.get(row.id);
+    return {
+      ...row,
+      ...(common ? {
+        id: common.id,
+        name: { th: common.name.th, 'zh-CN': /[\u3400-\u9fff]/u.test(row.name['zh-CN']) ? row.name['zh-CN'] : common.name['zh-CN'] },
+        english: common.english,
+        aliases: [...(row.aliases ?? []), row.id, row.name.th, row.name['zh-CN'], row.english, common.name.th, common.name['zh-CN'], ...(common.aliases ?? [])],
+      } : {}),
+      ...(row.parentId ? { parentId: commonByRegion.get(row.parentId)?.id ?? row.parentId } : {}),
+    };
+  });
+  const mergedIds = new Set(merged.map((city) => city.id));
+  for (const common of COMMON_CITIES) {
+    if (common.country === country && !mergedIds.has(common.id)) {
+      merged.push(common.id === 'pattaya' ? { ...common, parentId: 'chonburi' } : common);
+    }
+  }
+  // Publish a complete hierarchy at once, independently of slower countries.
+  catalogs[country] = await indexDirectory(merged);
+  combinedCities = undefined;
+}
+
+export function loadUsRegions(): Promise<void> {
   if (!usLoading) {
     usLoading = fetch(usDirectoryUrl).then(async (response) => {
       if (!response.ok) throw new Error('US birthplace directory unavailable');
@@ -234,26 +249,30 @@ function loadUsRegions(): Promise<void> {
         const postal = state.aliases?.find((alias) => /^[A-Z]{2}$/.test(alias));
         if (postal) stateByPostalCode.set(postal.toLowerCase(), state.id.slice(-2));
       }
-      allCities = [...catalog.cities, ...cities];
+      combinedCities = undefined;
     }).catch((error: unknown) => { usLoading = undefined; throw error; });
   }
   return usLoading;
 }
 
-export async function loadRegions(onSourceReady?: () => void): Promise<void> {
-  const sources = await Promise.allSettled([loadAsianRegions().then(onSourceReady), loadUsRegions().then(onSourceReady)]);
+export async function loadRegions(onSourceReady?: () => void, { includeUS = true } = {}): Promise<void> {
+  const requests = [loadCountry('TH'), loadCountry('CN')];
+  if (includeUS) requests.push(loadUsRegions());
+  const sources = await Promise.allSettled(requests.map((request) => request.then(onSourceReady)));
   if (sources.some((s) => s.status === 'rejected')) throw new Error('Birthplace directory incomplete');
 }
 
 export function getCity(id: City | CityId | null | undefined): City | undefined {
   if (id && typeof id === 'object') return id;
-  return id ? (id.startsWith('us-') ? usCatalog : catalog)?.byId.get(id) : undefined;
+  if (!id) return undefined;
+  if (id.startsWith('us-')) return usCatalog?.byId.get(id);
+  return catalogs.TH.byId.get(id) ?? catalogs.CN.byId.get(id) ?? catalogs.other.byId.get(id);
 }
 
 export function getRegionPath(city: City, language: Language) {
   if (city.pathLabels) return city.pathLabels[language];
   const country = EXTRA_COUNTRIES[city.zone] ?? COUNTRY_NAMES[city.country];
-  const directory = city.country === 'US' ? usCatalog : catalog;
+  const directory = city.country === 'US' ? usCatalog : catalogs[city.country];
   const parents = directory?.ancestors.get(city.id) ?? [];
   // Some county equivalents are coextensive with their state (DC, Guam) or city.
   const shown = city.country === 'US' ? parents.filter((p, i) => p.english !== parents[i - 1]?.english && p.english !== city.english) : parents;
@@ -268,19 +287,31 @@ export function selectedBirthplace(city: City): City {
 }
 
 export function loadBirthplaceDirectory(id: CityId) {
-  return id.startsWith('us-') ? loadUsRegions() : loadAsianRegions();
+  if (id.startsWith('us-')) return loadUsRegions();
+  return loadCountry(id.startsWith('cn-') || getCity(id)?.country === 'CN' ? 'CN' : 'TH');
 }
 
 export function getRegionCatalog(): readonly City[] {
-  return allCities;
+  return combinedCities ??= catalogs.CN.cities.concat(catalogs.TH.cities, catalogs.other.cities, usCatalog?.cities ?? []);
+}
+
+function matchingEntries(directory: Catalog, term: string, tokens: string[]) {
+  const previous = directory.previous;
+  if (previous?.term === term) return previous.matches;
+  // Extending a query can only narrow text matches. Apply postal filters and ranking afterwards.
+  const candidates = previous && term.startsWith(previous.term) ? previous.matches : directory.entries;
+  const matches = candidates.filter(({ names, scope, paths }) =>
+    tokens.every((token) => scope.includes(token) || paths.includes(token) || names.some((n) => n.includes(token))));
+  directory.previous = { term, matches };
+  return matches;
 }
 
 export function searchCities(query: string, country: RegionCountry = 'all'): City[] {
   const term = normalize(query);
   if (!term) {
     return country === 'all'
-      ? COMMON_CITIES.slice(0, 6).map((city) => catalog.byId.get(city.id)!)
-      : allCities.filter((city) => city.country === country && city.level === 'province');
+      ? COMMON_CITIES.slice(0, 6).map((city) => getCity(city.id)!)
+      : getRegionCatalog().filter((city) => city.country === country && city.level === 'province');
   }
   const compact = term.replace(/ /g, '');
   if (US_COUNTRY_NAMES.has(compact)) {
@@ -290,12 +321,10 @@ export function searchCities(query: string, country: RegionCountry = 'all'): Cit
   const postal = tokens.length > 1 ? stateByPostalCode.get(tokens[tokens.length - 1]) : undefined;
   const cityTerm = postal ? tokens.slice(0, -1).join('') : compact;
   const ranked: City[][] = [[], [], [], [], []];
-  for (const directory of [catalog, usCatalog]) {
-    if (!directory) continue;
-    for (const { city, names, scope, paths } of directory.entries) {
-      if (country !== 'all' && city.country !== country) continue;
+  for (const directory of [catalogs.CN, catalogs.TH, catalogs.other, usCatalog]) {
+    if (!directory || (country !== 'all' && directory.cities[0]?.country !== country)) continue;
+    for (const { city, names } of matchingEntries(directory, term, tokens)) {
       if (postal && city.country === 'US' && city.id.slice(4, 6) !== postal) continue;
-      if (!tokens.every((token) => scope.includes(token) || paths.includes(token) || names.some((n) => n.includes(token)))) continue;
       const name = city.country === 'US' ? cityTerm : compact;
       let rank = 4;
       if (names.includes(name)) {

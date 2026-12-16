@@ -85,7 +85,7 @@ export function RelationshipStep({ language, value, onSelect, onBack }: Props) {
           const { tint, art } = motifs[status];
           const Indicator = selected ? Check : ChevronRight;
           return (
-            <button key={status} type="button" data-status={status} aria-pressed={selected}
+            <button data-btn={`status_${status}`} key={status} type="button" data-status={status} aria-pressed={selected}
               className="relationship-option flex w-full items-center gap-3.5 rounded-xl text-start" onClick={() => onSelect(status)}>
               <svg className="relationship-symbol shrink-0" viewBox="0 0 36 36" aria-hidden="true" focusable="false"
                 fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round" style={{ color: tint }}>
@@ -98,7 +98,7 @@ export function RelationshipStep({ language, value, onSelect, onBack }: Props) {
         })}
       </div>
       <div className="relationship-actions flex justify-center">
-        <button className="button button--quiet" type="button" onClick={onBack}>{COPY[language].back}</button>
+        <button data-btn="back" className="button button--quiet" type="button" onClick={onBack}>{COPY[language].back}</button>
       </div>
     </section>
   );

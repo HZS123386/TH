@@ -4,25 +4,18 @@ import type { CSSProperties } from 'react';
 import type { Language, Localized } from '../language';
 import { ZodiacScene } from './ZodiacScene';
 
-type ImageArtwork = { image: { src: string; alt: Localized<string> }; zodiacGlyph?: never };
-
-type Artwork =
-  | ImageArtwork
-  | { image?: never; zodiacGlyph: string };
-
 type Props = {
   language: Language;
   tint?: string;
-  hue?: number;
 } & (
-  | ({ variant: 'hero'; prompt?: never; note?: never } & ImageArtwork)
-  | ({ variant?: 'step' | 'report'; prompt: string; note?: string } & Artwork)
+  | { variant: 'hero'; image: { src: string; alt: Localized<string> }; zodiacGlyph?: never; prompt?: never; note?: never }
+  | { variant?: 'step' | 'report'; image?: never; zodiacGlyph: string; prompt: string; note?: string }
 );
 
-export function CelestialArtwork({ language, image, zodiacGlyph, prompt, note, variant = 'step', tint, hue = 0 }: Props) {
+export function CelestialArtwork({ language, image, zodiacGlyph, prompt, note, variant = 'step', tint }: Props) {
   const [expanded, setExpanded] = useState(false);
   const noteId = useId();
-  const style = { '--art-tint': tint, '--art-hue': `${hue}deg` } as CSSProperties;
+  const style = { '--art-tint': tint } as CSSProperties;
   const isHero = variant === 'hero';
   const artwork = image ? (
     <img className="celestial-image" src={image.src} alt={image.alt[language]} width="1056" height="1056" decoding="async" />
@@ -36,7 +29,7 @@ export function CelestialArtwork({ language, image, zodiacGlyph, prompt, note, v
       <div className="celestial-halo" aria-hidden="true" />
       {isHero ? artwork : note ? (
         <>
-          <button className="celestial-interaction" type="button" aria-label={prompt}
+          <button data-btn={expanded ? 'art_close' : 'art_open'} className="celestial-interaction" type="button" aria-label={prompt}
             aria-expanded={expanded} aria-controls={noteId} onClick={() => setExpanded((value) => !value)}>
             {artwork}
             <span className="celestial-trigger celestial-caption">

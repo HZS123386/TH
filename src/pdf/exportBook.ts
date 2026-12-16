@@ -24,10 +24,11 @@ async function loadFont(url: string) {
 }
 
 async function loadEngine() {
+  const fontPath = new URL(import.meta.url).pathname.startsWith('/zxpay/') ? '/zxpay/report-fonts/' : '/zx/report-fonts/';
   const [{default: pdf}, chinese, thai, chineseBold, thaiBold] = await Promise.all([
     import('pdfmake/build/pdfmake'), loadFont('/thai-landing/fonts/pdf/NotoSansSC-Regular.ttf'),
-    loadFont('/thai-landing/fonts/pdf/NotoSansThai-Regular.ttf'), loadFont('/zx/report-fonts/NotoSansSC-Bold.ttf'),
-    loadFont('/zx/report-fonts/NotoSansThai-Bold.ttf'),
+    loadFont('/thai-landing/fonts/pdf/NotoSansThai-Regular.ttf'), loadFont(fontPath + 'NotoSansSC-Bold.ttf'),
+    loadFont(fontPath + 'NotoSansThai-Bold.ttf'),
   ]);
   pdf.addVirtualFileSystem({'Chinese.ttf': chinese, 'Thai.ttf': thai, 'ChineseBold.ttf': chineseBold, 'ThaiBold.ttf': thaiBold});
   pdf.addFonts(Object.fromEntries([['NotoChinese','Chinese.ttf','ChineseBold.ttf'], ['NotoThai','Thai.ttf','ThaiBold.ttf']].map(([family, file, heavier]) =>

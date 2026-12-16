@@ -1,1 +1,2 @@
-integration/main-api.patch text eol=lf whitespace=-blank-at-eol
+integration/*.patch text eol=lf whitespace=-blank-at-eol
+deploy/fateluma/Caddyfile text eol=lf

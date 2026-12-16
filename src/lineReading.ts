@@ -10,7 +10,7 @@ export function lineReading(input: {
   const { language, answers } = input;
   const labels = COPY[language].report;
   const color = COLOR_PLANETS.find((c) => c.id === answers.color)!;
-  const reading = createReading({ mode: 'astrology', birthDate: new Date(input.date + 'T00:00:00Z'),
+  const reading = createReading({ birthDate: new Date(input.date + 'T00:00:00Z'),
     sunSignIndex: input.sunSign, gender: answers.gender, relationship: answers.relationship, futureGoals: answers.goals,
     color, favoriteElement: answers.element }, language);
   return [

@@ -30,7 +30,17 @@
   "buildDependencies": {
     "opencc-python-reimplemented": "0.1.7",
     "pypinyin": "0.55.0",
+    "wunsen": "0.0.3",
+    "khanaa": "0.1.1",
     "py7zr": "1.1.4"
+  },
+  "thaiNames": {
+    "method": "Established Thai place names and build-time Mandarin pinyin transliteration using Wunsen RI49",
+    "references": [
+      "https://www.orst.go.th/FILEROOM/CABROYINWEB/DRAWER004/GENERAL/DATA0000/00000761.PDF#page=4",
+      "https://thaiembbeij.org/th/information-thais/",
+      "https://thaibizchina.com/figure_publication/tianjin/"
+    ]
   },
   "sources": [
     {
@@ -67,5 +77,5 @@
     "records": 31,
     "sha256": "ad486bbb037516ed9090ef3866e5f80fc3e521fdc7e44447b9b7625a6fc3a6ec"
   },
-  "outputSha256": "fb8457832b64397ca4c2e16331616e27102d0fb044ad373770e493337522f263"
+  "outputSha256": "29b00ec53cd2b8645a2d2a4a361c39f92d83b068d58f94b57d0e63c8e36dc9a1"
 }

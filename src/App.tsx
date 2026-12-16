@@ -1,8 +1,8 @@
-import { Sparkle } from 'lucide-react';
+import { CheckCircle2, List, Sparkle } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { artwork, astrologerPortrait } from './artwork';
 import { getSkyPreview } from './astrology';
-import type { City } from './regions';
+import { loadRegions, type City } from './regions';
 import { getBirthChart } from './birthChart';
 import { COLOR_PLANETS, type ColorPlanet } from './colorPlanets';
 import { ColorStep, OriginStep, TimeStep } from './components/AstrologySteps';
@@ -10,11 +10,13 @@ import { BirthChartStep } from './components/BirthChartStep';
 import { BirthStep } from './components/BirthStep';
 import { CelestialArtwork } from './components/CelestialArtwork';
 import { CosmicBackground } from './components/CosmicBackground';
-import { FocusStep } from './components/FocusStep';
 import { FutureGoalsStep } from './components/FutureGoalsStep';
 import { GenderSelect } from './components/GenderSelect';
 import { RelationshipStep } from './components/RelationshipStep';
 import { Report } from './components/Report';
+import { FullReportGeneration } from './components/FullReportGeneration';
+import { RelationshipBookReading } from './components/RelationshipBookReading';
+import { PaidLineContact, paymentAttemptKey, paymentReturnCopy, ReportPayment, type ReportPaymentHandle } from './components/ReportPayment';
 import { ReportReveal } from './components/ReportReveal';
 import { StarTrail } from './components/StarTrail';
 import { ASTROLOGY_STEPS } from './journey';
@@ -22,12 +24,11 @@ import type { JourneyStep } from './journey';
 import { COPY, LANGUAGE_OPTIONS, loadLanguage, saveLanguage } from './language';
 import type { GenderId, Language } from './language';
 import { createReading, EMPTY_BIRTH, getBirthDate, getThaiToday } from './reading';
-import type { ElementId } from './natureElements';
 import type { RelationshipStatus } from './relationship';
 import { MAX_FUTURE_GOALS, type FutureGoalId } from './futureGoals';
-import { track, trackGenerateClick, trackReport } from './campaign';
-import { clearReportJob, reportChart, reportInput } from './reportService';
-import { readReportSession, restoreLegacyBirthplace } from './reportSession';
+import { track, trackGenerateClick, trackReport, trackUi, trackViewReportClick } from './campaign';
+import { clearReportJob, paymentReturnReport, reportChart, reportInput } from './reportService';
+import { readReportSession, restoreLegacyBirthplace, restoreReportView } from './reportSession';
 import { saveEntry } from './session';
 import { useRemoteReport } from './useRemoteReport';
 
@@ -36,6 +37,7 @@ type Page = 'home' | JourneyStep | 'reveal' | 'report';
 export function App() {
   const [language, setLanguage] = useState(loadLanguage);
   const [resume] = useState(readReportSession);
+  const [returningReport, setReturningReport] = useState(paymentReturnReport);
   const [page, setPage] = useState<Page>(resume?.page ?? 'home');
   const [gender, setGender] = useState<GenderId | null>(resume?.gender ?? null);
   const [birth, setBirth] = useState(resume?.birth ?? EMPTY_BIRTH);
@@ -48,10 +50,12 @@ export function App() {
   const [relationship, setRelationship] = useState<RelationshipStatus | null>(resume?.relationship ?? null);
   const [futureGoals, setFutureGoals] = useState<FutureGoalId[]>(() => [...(resume?.goals ?? [])]);
   const [favoriteColor, setFavoriteColor] = useState<ColorPlanet | null>(() => COLOR_PLANETS.find((c) => c.id === resume?.color) ?? null);
-  const [favoriteElement, setFavoriteElement] = useState<ElementId | null>(resume?.element ?? null);
+  // Reopen older reports with their original answers and submission signature.
+  const [legacyElement, setLegacyElement] = useState(resume?.element ?? undefined);
   const [today] = useState(getThaiToday);
   const [reportYear, setReportYear] = useState(resume?.reportYear ?? today.getUTCFullYear());
-  const previousPage = useRef<Page>('home');
+  const previousPage = useRef<Page | 'generating_full' | 'full_report'>('home');
+  const paymentRef = useRef<ReportPaymentHandle>(null);
   const copy = COPY[language];
   const birthDate = getBirthDate(birth, today);
   const birthTimestamp = birthDate?.getTime();
@@ -62,27 +66,53 @@ export function App() {
   const done: Record<JourneyStep, boolean> = {
     birth: birthDate !== null, time: time !== undefined, origin: city !== undefined,
     chart: confirmedChart === chartDoneKey, relationship: relationship !== null, futureGoals: futureGoals.length > 0,
-    sky: favoriteColor !== null, focus: favoriteElement !== null,
+    sky: favoriteColor !== null,
   };
   const firstIncomplete = path.findIndex((step) => !done[step]);
   const currentStep = path.findIndex((step) => step === page);
   const progress = currentStep >= 0 ? currentStep + 1 : page === 'home' ? 0 : path.length + 1;
   const finishChart = useCallback(() => setConfirmedChart(chartDoneKey), [chartDoneKey]);
-  const needsReading = (page === 'reveal' || page === 'report') && firstIncomplete === -1;
+  const needsReading = !returningReport && (page === 'reveal' || page === 'report') && firstIncomplete === -1;
   const sky = birthDate && needsReading
     ? getSkyPreview(birthDate, time, birthplace) : null;
-  const answers = gender && relationship && favoriteColor && favoriteElement ? {
-    gender, relationship, goals: futureGoals, color: favoriteColor.id, element: favoriteElement,
+  const answers = gender && relationship && favoriteColor ? {
+    gender, relationship, goals: futureGoals, color: favoriteColor.id, ...(legacyElement && { element: legacyElement }),
   } : null;
   const signature = needsReading && birthDate && answers && time !== undefined && birthplace !== undefined
     ? JSON.stringify(reportInput(birthDate, time, birthplace, answers, language, reportYear)) : null;
-  const remote = useRemoteReport(signature);
-  const visiblePage = page === 'report' && !remote.reading ? 'reveal' : page;
+  const remote = useRemoteReport(signature, returningReport);
+  const paid = remote.reading?.payment?.state === 'paid';
+  const reportId = remote.reading?.id;
+  const full = !!remote.reading?.full;
+  const [generatingId, setGeneratingId] = useState<string>();
+  const bookReport = remote.reading?.bookReport;
+  const book = bookReport?.natal?.book;
+  const savedLanguage = bookReport?.input.profile.language ?? remote.reading?.returnInput?.profile?.language;
+  const reportLanguage = savedLanguage === 'zh' ? 'zh-CN' : savedLanguage === 'th' ? 'th' : language;
+  const visiblePage = paid && (!full || generatingId === reportId) ? 'generating_full' : book ? 'full_report'
+    : returningReport ? 'report' : page === 'report' && !remote.reading ? 'reveal' : page;
+  useEffect(() => {
+    if (visiblePage === 'birth' || visiblePage === 'time') {
+      // Start after the landing screen. The city picker reuses these promises and handles retries.
+      void loadRegions(undefined, { includeUS: false }).catch(() => {});
+    }
+  }, [visiblePage]);
+  useEffect(() => {
+    if (!paid || !full) { setGeneratingId(paid ? reportId : undefined); return; }
+    // Let the progress bar reach 100% on completion. A ready report opens immediately on a revisit.
+    if (generatingId !== reportId) return;
+    const timer = window.setTimeout(() => setGeneratingId(undefined), window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 520);
+    return () => window.clearTimeout(timer);
+  }, [paid, full, reportId, generatingId]);
   const natal = chart && remote.reading ? reportChart(chart, remote.reading.points) : chart;
-  const astrologyReading = needsReading && favoriteElement && birthDate && favoriteColor && natal && gender
+  const astrologyReading = needsReading && birthDate && favoriteColor && natal && gender
     ? createReading({
-      mode: 'astrology', birthDate, chart: natal, gender, favoriteElement, color: favoriteColor, relationship, futureGoals,
+      birthDate, chart: natal, gender, favoriteElement: legacyElement, color: favoriteColor, relationship, futureGoals,
     }, language) : null;
+  const returningView = useMemo(() => returningReport && visiblePage === 'report' && remote.reading
+    ? restoreReportView(remote.reading, language) : null, [returningReport, visiblePage, remote.reading, language]);
+  const reportReading = returningReport ? returningView?.reading : astrologyReading;
+  const reportSky = returningReport ? returningView?.sky : sky;
 
   useEffect(() => {
     if (birthplace !== undefined || !resume?.city || (page !== 'reveal' && page !== 'report')) return;
@@ -95,26 +125,63 @@ export function App() {
   }, [birthplace, page, resume]);
 
   useEffect(() => {
-    if ((page === 'reveal' || page === 'report') && gender && relationship && favoriteColor && favoriteElement) {
+    if (returningReport) return;
+    if ((page === 'reveal' || page === 'report') && gender && relationship && favoriteColor) {
       if (birthplace !== undefined) saveEntry('lunamu-survey', { page, birth, time, city, birthplace, reportYear, gender, relationship,
-        goals: futureGoals, color: favoriteColor.id, element: favoriteElement });
+        goals: futureGoals, color: favoriteColor.id, ...(legacyElement && { element: legacyElement }) });
     } else saveEntry('lunamu-survey', null);
-  }, [page, birth, time, city, birthplace, reportYear, gender, relationship, futureGoals, favoriteColor, favoriteElement]);
+  }, [returningReport, page, birth, time, city, birthplace, reportYear, gender, relationship, futureGoals, favoriteColor, legacyElement]);
+
+  const surface = visiblePage === 'home' ? 'welcome' : visiblePage === 'reveal' ? 'generating_preview'
+    : visiblePage === 'report' ? !reportId ? 'report_loading' : full ? 'full_report' : 'preview_report' : visiblePage;
+  const lastSurface = useRef<string>();
+  const paidNotice = useRef<string>();
+  useLayoutEffect(() => {
+    if (lastSurface.current !== surface) {
+      lastSurface.current = surface;
+      track(surface, surface === 'generating_preview' && page === 'reveal' ? 'generate' : 'view');
+      if (surface === 'report_loading') trackUi('wallet_return');
+    }
+    if (paid && reportId && paidNotice.current !== reportId) {
+      paidNotice.current = reportId;
+      trackUi('payment_result');
+    }
+    if (!paid) paidNotice.current = undefined;
+  }, [surface, page, paid, reportId]);
+
+  const shownReport = useRef<string>();
+  useEffect(() => {
+    if (!reportId || (surface !== 'preview_report' && surface !== 'full_report')) {
+      shownReport.current = undefined;
+      return;
+    }
+    const show = () => {
+      if (document.hidden || shownReport.current === surface + reportId) return;
+      shownReport.current = surface + reportId;
+      track(surface, 'report_ready');
+      trackReport(reportId, 'seen');
+    };
+    show();
+    document.addEventListener('visibilitychange', show);
+    return () => document.removeEventListener('visibilitychange', show);
+  }, [surface, reportId]);
 
   useEffect(() => {
-    if (visiblePage === 'report') track('preview_report');
-    else if (visiblePage === 'home') track('welcome');
-    else if (visiblePage === 'reveal') track('generating_preview', page === 'reveal' ? 'generate' : 'view');
-    else track('birth_form');
-  }, [visiblePage, page]);
-  const reportId = remote.reading?.id;
-  const full = !!remote.reading?.full;
+    if (!remote.failed) return;
+    if (surface === 'generating_preview') track(surface, 'generation_failed');
+    if (surface === 'report_loading') trackUi('return_load_failed');
+  }, [surface, remote.failed]);
+
   useEffect(() => {
-    if (visiblePage === 'report' && reportId) {
-      track(full ? 'full_report' : 'preview_report', 'report_ready');
-      trackReport(reportId, 'seen');
-    } else if (visiblePage === 'reveal' && remote.failed) track('generating_preview', 'generation_failed');
-  }, [visiblePage, reportId, full, remote.failed]);
+    if (!paid || !reportId) return;
+    saveEntry(paymentAttemptKey, null);
+    // Wallet back-navigation can restore the survey URL. Keep the paid report address refreshable.
+    if (returningReport) return;
+    const url = new URL(location.href);
+    url.searchParams.set('id', reportId);
+    url.searchParams.set('payment_return', '1');
+    try { history.replaceState(history.state, '', url); } catch { /* The saved survey remains usable. */ }
+  }, [paid, reportId, returningReport]);
 
   useLayoutEffect(() => {
     document.documentElement.lang = language;
@@ -125,13 +192,39 @@ export function App() {
   useEffect(() => {
     if (previousPage.current === visiblePage) return;
     previousPage.current = visiblePage;
+    const chapter = visiblePage === 'full_report' && location.hash.startsWith('#book-')
+      ? document.getElementById(location.hash.slice(1)) : null;
+    if (chapter) {
+      chapter.focus({ preventScroll: true });
+      chapter.scrollIntoView({ block: 'start' });
+      return;
+    }
     document.getElementById('page-title')?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }, [visiblePage]);
 
   function changeLanguage(nextLanguage: Language) {
-    saveLanguage(nextLanguage);
-    setLanguage(nextLanguage);
+    if (nextLanguage === language) return;
+    const change = () => { saveLanguage(nextLanguage); setLanguage(nextLanguage); };
+    if (returningReport) change(); else leaveReport(change);
+  }
+
+  function leaveReport(leave: () => void) {
+    if (!paymentRef.current?.offerOnExit(leave)) leave();
+  }
+
+  function goHome() {
+    leaveReport(() => {
+      if (returningReport || paid) {
+        const url = new URL(location.href);
+        url.searchParams.delete('payment_return');
+        url.searchParams.delete('id');
+        if (url.hash.startsWith('#book-') || url.hash === '#page-title') url.hash = '';
+        try { history.replaceState(history.state, '', url); } catch { /* Current page still works. */ }
+        setReturningReport(null);
+      }
+      setPage('home');
+    });
   }
 
   function startReading(nextGender: GenderId) {
@@ -146,11 +239,17 @@ export function App() {
     setPage(path[currentStep - 1] ?? 'home');
   }
 
+  function openReport() {
+    if (!reportId) return;
+    setPage('report');
+    trackViewReportClick(reportId);
+  }
+
   function goForward() {
-    if (page === 'birth') track('birth_form', 'select_birth_date');
-    if (page === 'time') track('birth_form', 'select_birth_time');
-    if (page === 'origin') track('birth_form', 'select_birthplace');
-    if (page === 'focus') trackGenerateClick();
+    if (page === 'birth') track(page, 'select_birth_date');
+    if (page === 'time') track(page, 'select_birth_time');
+    if (page === 'origin') track(page, 'select_birthplace');
+    if (page === 'sky') trackGenerateClick();
     setPage(path[currentStep + 1] ?? 'reveal');
   }
 
@@ -172,33 +271,61 @@ export function App() {
     setRelationship(null);
     setFutureGoals([]);
     setFavoriteColor(null);
-    setFavoriteElement(null);
+    setLegacyElement(undefined);
     setPage('home');
   }
 
   const trail = <StarTrail language={language} total={path.length + 1} completed={progress} />;
+  const lineContact = full && remote.reading?.claim && (
+    <PaidLineContact language={reportLanguage} reportId={remote.reading.id} claim={remote.reading.claim} />
+  );
 
   return (
     <div className="site">
       <CosmicBackground />
-      <div className={page === 'home' ? 'site-shell site-shell--home' : 'site-shell'}
-        data-report-preview={visiblePage === 'report' && !full || undefined}>
+      <div className={visiblePage === 'home' ? 'site-shell site-shell--home' : 'site-shell'}
+        data-report-preview={!returningReport && visiblePage === 'report' && !full && !remote.reading?.payment || undefined}>
         <header className="site-header flex items-center justify-between gap-2">
-          <button className="brand flex items-center gap-2 sm:gap-3" type="button" aria-label={copy.homeLink} onClick={() => setPage('home')}>
+          <button data-btn="brand" className="brand flex items-center gap-2 sm:gap-3" type="button" aria-label={copy.homeLink} onClick={goHome}>
             <span className="brand-mark grid shrink-0 place-items-center" aria-hidden="true"><Sparkle size={21} strokeWidth={1.65} fill="currentColor" /></span>
             <span className="brand-word font-display" lang="en">LUNA<span>MU</span><i>.</i></span>
           </button>
-          <div className="language-switch flex items-center" role="group" aria-label={copy.languageSelector}>
+          {book && visiblePage === 'full_report' ? <button data-btn="toc_header" type="button" className="flex min-h-11 items-center gap-2 text-sm font-semibold text-gold"
+            onClick={() => document.getElementById('book-index')?.scrollIntoView()}><List size={18} />{book.labels.contents}</button>
+            : paid ? <span className="flex items-center gap-2 text-sm font-semibold text-acid">
+              <CheckCircle2 size={17} />{reportLanguage === 'th' ? 'ชำระเงินสำเร็จ' : '支付成功'}
+            </span> : <div className="language-switch flex items-center" role="group" aria-label={copy.languageSelector}>
             {LANGUAGE_OPTIONS.map(({ code, label }) => (
-              <button key={code} className="language-option" type="button" lang={code}
+              <button data-btn={code === 'th' ? 'lang_th' : 'lang_zh'} key={code} className="language-option" type="button" lang={code}
                 aria-pressed={language === code} onClick={() => changeLanguage(code)}>
                 {label}
               </button>
             ))}
-          </div>
+          </div>}
         </header>
 
         <main id="main-content">
+          {visiblePage === 'generating_full' && remote.reading ?
+            <FullReportGeneration language={reportLanguage} reading={remote.reading} offline={remote.failed} onRetry={remote.retry} />
+          : bookReport && book && remote.reading ?
+            <RelationshipBookReading key={remote.reading.id} report={bookReport} book={book} reportId={remote.reading.id} onHome={goHome}>
+              {lineContact}
+            </RelationshipBookReading>
+          : returningReport && !returningView ? <section className="mx-auto mt-8 w-full max-w-lg px-2 pb-8" aria-labelledby="page-title">
+            <h1 id="page-title" className="step-title text-center" tabIndex={-1}>{copy.report.titlePrefix}{copy.report.defaultName}{copy.report.titleSuffix}</h1>
+            {remote.reading && <div className="mt-5 rounded-2xl border border-white/15 bg-ink p-5">
+              {remote.reading.portrait && <h2 className="mb-2 text-lg font-bold text-cream">{remote.reading.portrait.title}</h2>}
+              <p className="reading-body">{remote.reading.portrait?.text || remote.reading.overview}</p>
+            </div>}
+            {!remote.reading && <p className="mt-4 text-center text-mist" role="status">{remote.failed ? paymentReturnCopy[language].unavailable : paymentReturnCopy[language].loading}</p>}
+            {remote.failed && <button data-btn="retry_return" className="button button--quiet mx-auto mt-4" type="button" onClick={remote.retry}>{paymentReturnCopy[language].retry}</button>}
+            {remote.reading?.full?.map(section => <section key={section.key} className="report-detail-section">
+              <h2 className="report-detail-title">{section.title}</h2>
+              {section.paragraphs.map((paragraph, i) => <p key={i} className="reading-body mt-3 whitespace-pre-line">{paragraph}</p>)}
+            </section>)}
+            {!paid && remote.reading?.payment && <ReportPayment key={remote.reading.id} ref={paymentRef} reportId={remote.reading.id}
+              language={language} offer={remote.reading.payment} onPaid={remote.onPaid} returning />}
+          </section> : !returningReport && <>
           {(currentStep >= 0 || visiblePage === 'reveal') && <div className="inner-trail">{trail}</div>}
 
           {page === 'home' && (
@@ -234,9 +361,7 @@ export function App() {
           {page === 'futureGoals' && <FutureGoalsStep language={language} value={futureGoals}
             onToggle={toggleFutureGoal} onBack={goBack} onNext={goForward} />}
           {page === 'sky' && <ColorStep language={language} value={favoriteColor} onBack={goBack}
-            onSelect={(color) => { setFavoriteColor(color); goForward(); }} />}
-          {page === 'focus' && <FocusStep language={language} value={favoriteElement}
-            onSelect={(element) => { setFavoriteElement(element); goForward(); }} onBack={goBack} />}
+            onSelect={(color) => { setFavoriteColor(color); setLegacyElement(undefined); goForward(); }} />}
           {visiblePage === 'reveal' && astrologyReading && sky && natal && gender && (
             <ReportReveal key={language} language={language} reading={astrologyReading} sky={sky} chart={natal}
               progress={remote.progress}
@@ -245,13 +370,17 @@ export function App() {
                 if (remote.failed) track('generating_preview', 'retry_generation');
                 remote.retry();
               }}
-              gender={gender} reportStatus={remote.reading ? 'ready' : remote.failed ? 'failed' : 'loading'} onContinue={() => setPage('report')} />
+              gender={gender} reportStatus={remote.reading ? 'ready' : remote.failed ? 'failed' : 'loading'} onContinue={openReport} />
           )}
-          {visiblePage === 'report' && remote.reading && astrologyReading && sky && (
-            <Report language={language} reading={astrologyReading} sky={sky} online={remote.reading}
+          </>}
+          {visiblePage === 'report' && remote.reading && reportReading && reportSky && (
+            <Report language={language} reading={reportReading} sky={reportSky} online={remote.reading}
+              paymentRef={paymentRef} onPaid={remote.onPaid} returning={!!returningReport}
               onRetryGuide={remote.highlightFailed ? remote.retry : undefined}
-              onBack={() => setPage('focus')} onReset={restart} />
+              onBack={returningReport ? goHome : () => leaveReport(() => setPage('sky'))}
+              onReset={returningReport ? goHome : restart} />
           )}
+          {visiblePage === 'report' && lineContact && <div className="py-8">{lineContact}</div>}
         </main>
 
       </div>

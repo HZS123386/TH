@@ -4,8 +4,6 @@ import { PLANET_IDS } from './reading';
 
 import { getCity, getRegionPath } from './regions';
 import type { City, CityId } from './regions';
-export { getCity, getRegionCatalog, getRegionPath, loadRegions, searchCities } from './regions';
-export type { City, CityId, RegionCountry } from './regions';
 
 export function formatBirthTime(minutes: number) {
   return [Math.floor(minutes / 60), minutes % 60].map((part) => String(part).padStart(2, '0')).join(':');
@@ -59,7 +57,7 @@ export const ASTRO_COPY = {
     resultCount: (count: number) => `พบ ${count.toLocaleString('th-TH')} พื้นที่`,
     moreRegions: 'แสดงเพิ่มอีก 40 พื้นที่',
     cityUnknown: 'ข้าม', skyTitle: 'คุณชอบสีไหนมากที่สุด?',
-    skyDescription: 'สีที่คุณชอบช่วยให้เราปรับรายงานให้เข้ากับคุณมากขึ้น',
+    skyDescription: 'เมื่อเลือกสี คุณยินยอมให้ใช้ข้อมูลเกิดและคำตอบเพื่อจัดทำรายงานดวงของคุณ',
     localSky: 'ท้องฟ้าเหนือเมืองเกิด', phase: 'ข้างขึ้นข้างแรม', approximatePhase: 'ข้างขึ้นข้างแรมโดยประมาณ',
     phaseNames: ['จันทร์ดับ', 'จันทร์เสี้ยวข้างขึ้น', 'จันทร์ครึ่งดวงข้างขึ้น', 'จันทร์นูนข้างขึ้น', 'จันทร์เต็มดวง', 'จันทร์นูนข้างแรม', 'จันทร์ครึ่งดวงข้างแรม', 'จันทร์เสี้ยวข้างแรม'],
     phaseObservations: [
@@ -75,9 +73,7 @@ export const ASTRO_COPY = {
     horizon: 'มุมเงยจากขอบฟ้า', azimuth: 'มุมทิศ',
     positionNote: 'เพิ่มเมืองและเวลาเกิดเพื่อดูมุมของดาวเหนือขอบฟ้า',
     noTime: 'ไม่ระบุเวลา', noCity: 'ไม่ระบุเมือง',
-    focusTitle: 'คุณชอบธาตุไหนในธรรมชาติมากที่สุด?',
-    focusDescription: 'ธาตุธรรมชาติที่คุณชอบเป็นส่วนสำคัญในการปรับรายงานให้เหมาะกับคุณ',
-    focusReturn: 'กลับไปเลือกธาตุ',
+    colorReturn: 'กลับไปเลือกสี',
     reportSky: 'ข้อมูลท้องฟ้า ณ วันเกิด',
   },
   'zh-CN': {
@@ -93,7 +89,7 @@ export const ASTRO_COPY = {
     resultCount: (count: number) => `找到 ${count.toLocaleString('zh-CN')} 个地区`,
     moreRegions: '再显示 40 个地区',
     cityUnknown: '跳过', skyTitle: '你更喜欢以下哪种颜色？',
-    skyDescription: '颜色对于更好的个性化很重要。',
+    skyDescription: '选择颜色即同意使用出生资料和问卷答案生成星盘报告。',
     localSky: '出生地上空', phase: '出生月相', approximatePhase: '出生月相 · 约',
     phaseNames: ['新月', '蛾眉月', '上弦月', '盈凸月', '满月', '亏凸月', '下弦月', '残月'],
     phaseObservations: [
@@ -109,9 +105,7 @@ export const ASTRO_COPY = {
     horizon: '距地平线高度', azimuth: '方位角',
     positionNote: '填写出生城市和时刻后，可以查看星球的地平坐标。',
     noTime: '时刻未填写', noCity: '城市未填写',
-    focusTitle: '你最喜欢大自然的哪个元素？',
-    focusDescription: '自然元素对于更好的个性化至关重要',
-    focusReturn: '返回选择元素',
+    colorReturn: '返回选择颜色',
     reportSky: '出生天空数据',
   },
 } satisfies Localized<Record<string, string | string[] | ((count: number) => string)>>;

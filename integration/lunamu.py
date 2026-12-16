@@ -17,7 +17,8 @@ class LunamuPreferences(Input):
     relationship: Literal["partnered", "recentlySeparated", "engaged", "married", "seeking", "single", "complicated"]
     goals: list[Goal] = Field(min_length=1, max_length=3)
     color: Literal["red", "yellow", "blue", "orange", "green", "violet"]
-    element: Literal["earth", "water", "fire", "air"]
+    # Older clients submitted a preference. Never invent a survey answer for newer submissions.
+    element: Literal["earth", "water", "fire", "air"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("goals")
     @classmethod
@@ -58,6 +59,12 @@ ELEMENTS = {
     "fire": ("火", "ไฟ", "mars"), "air": ("风", "ลม", "mercury"),
 }
 LENSES = {"female": ("moon", "venus"), "male": ("sun", "mars"), "nonbinary": ("sun", "moon")}
+
+
+def reading_element(answers, sun):
+    # The chart numbers the signs from Aries (0) through Pisces (11).
+    return answers.get("element") or ("fire", "earth", "air", "water")[sun["sign_index"] % 4]
+
 
 GOAL_ACTIONS = {
     "family": ("邀请家人一起决定这周留给彼此的半个小时怎么过。", "ชวนคนในบ้านเลือกว่าจะใช้เวลาครึ่งชั่วโมงด้วยกันแบบไหนในสัปดาห์นี้"),

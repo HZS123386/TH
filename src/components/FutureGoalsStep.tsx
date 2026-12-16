@@ -123,7 +123,7 @@ export function FutureGoalsStep({ language, value, onToggle, onBack, onNext }: P
             return (
               <label key={goal} className="future-goal-chip relative inline-flex cursor-pointer items-center justify-center rounded-full"
                 data-selected={checked} data-disabled={!checked && value.length >= MAX_FUTURE_GOALS} style={{ '--goal-tint': tint } as CSSProperties}>
-                <input type="checkbox" name="futureGoal" className="sr-only" value={goal} checked={checked}
+                <input data-btn={`goal_${goal}`} type="checkbox" name="futureGoal" className="sr-only" value={goal} checked={checked}
                   disabled={!checked && value.length >= MAX_FUTURE_GOALS} onChange={() => onToggle(goal)} />
                 <Icon size={20} strokeWidth={1.65} className="future-goal-icon shrink-0" aria-hidden="true" />
                 <span>{copy.options[goal].label}</span>
@@ -135,8 +135,8 @@ export function FutureGoalsStep({ language, value, onToggle, onBack, onNext }: P
       </fieldset>
       <GoalConstellation language={language} value={value} />
       <div className="future-goals-actions journey-actions justify-center">
-        <button type="button" className="button button--quiet" onClick={onBack}>{common.back}</button>
-        <button type="button" className="button button--primary" disabled={value.length === 0 || value.length > MAX_FUTURE_GOALS}
+        <button data-btn="back" type="button" className="button button--quiet" onClick={onBack}>{common.back}</button>
+        <button data-btn="next" type="button" className="button button--primary" disabled={value.length === 0 || value.length > MAX_FUTURE_GOALS}
           onClick={onNext}>{common.next}</button>
       </div>
     </section>

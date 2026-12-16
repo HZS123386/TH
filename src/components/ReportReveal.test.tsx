@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { getSkyPreview } from '../astrology';
 import { getBirthChart } from '../birthChart';
+import { COLOR_PLANETS } from '../colorPlanets';
 import { COPY } from '../language';
 import { createReading } from '../reading';
 import { deliveryCopy } from '../reportService';
@@ -11,7 +12,7 @@ it.each(['zh-CN', 'th'] as const)('opens only a finished free report in %s', (la
   const birthDate = new Date('1990-06-15T00:00:00Z');
   const chart = getBirthChart(birthDate, null, null);
   const sky = getSkyPreview(birthDate, null, null);
-  const reading = createReading({ mode: 'astrology', birthDate, chart, planetId: 'moon', favoriteElement: 'air',
+  const reading = createReading({ birthDate, chart, color: COLOR_PLANETS[2], favoriteElement: 'air',
     gender: 'male', relationship: 'married', futureGoals: ['travel'] }, language);
   const copy = COPY[language].reveal;
   const render = (status: 'loading' | 'failed' | 'ready') => renderToStaticMarkup(

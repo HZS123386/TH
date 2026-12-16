@@ -1,4 +1,4 @@
-"""Package the staged ZX application for the dedicated fateluma.top service."""
+"""Package the staged ZX application for its dedicated service."""
 
 import argparse
 import tarfile
@@ -10,8 +10,9 @@ def package(staging: Path, destination: Path) -> None:
     app = staging / "TH"
     dist = root / "dist"
     site = app / "backend/lunamu_web"
-    required = [dist / "index.html", site / "index.html", app / "backend/app/lunamu_report.py",
-                app / "backend/app/lunamu-line.mjs", app / "backend/migrations/versions/20261202_lunamu_click.py"]
+    required = [dist / "index.html", site / "index.html", app / "backend/app/lunamu_report.py", app / "h5_admin/lunamu_admin.py",
+                app / "backend/app/lunamu-line.mjs", app / "backend/migrations/versions/20261202_lunamu_click.py",
+                app / "backend/migrations/versions/20261216_lunamu_pay_click.py"]
     for source in required:
         if not source.is_file():
             raise SystemExit(f"Missing {source}. Run the ZX build and staging steps first.")

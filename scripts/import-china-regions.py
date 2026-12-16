@@ -3,7 +3,7 @@
 Usage: python scripts/import-china-regions.py SOURCE_DIRECTORY
 Source directory: extracted ok_data_level3.csv / ok_geo.csv, mumuy-list.json,
 and taiwan-post.xml. The OSM supplement is frozen in scripts/data. Build-time only:
-pip install opencc-python-reimplemented==0.1.7 pypinyin==0.55.0
+pip install opencc-python-reimplemented==0.1.7 pypinyin==0.55.0 wunsen==0.0.3 khanaa==0.1.1
 """
 import csv
 import hashlib
@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 
 from opencc import OpenCC
 from pypinyin import lazy_pinyin
+
+from china_region_thai import thai_region_name
 
 SOURCE = Path(sys.argv[1])
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,7 +58,7 @@ def romanize(text):
 
 
 def record(code, name, lon, lat, level, parent=None, english=None, aliases=(), accuracy='region-center'):
-    region = {'id': code, 'name': {'zh-CN': name, 'th': name}, 'english': english or romanize(name),
+    region = {'id': code, 'name': {'zh-CN': name, 'th': thai_region_name(name, aliases)}, 'english': english or romanize(name),
               'latitude': round(lat, 5), 'longitude': round(lon, 5),
               'zone': 'Asia/Hong_Kong' if code.startswith('cn-81') else 'Asia/Macau' if code.startswith('cn-82') else 'Asia/Taipei' if code.startswith(('cn-83', 'cn-tw')) else 'Asia/Shanghai',
               'country': 'CN', 'level': level, 'coordinateAccuracy': accuracy}

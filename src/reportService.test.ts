@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { publishedReading, reportChart, reportInput, type Answers } from './reportService';
+import { fullGenerationFailed, publishedReading, reportChart, reportInput, type Answers } from './reportService';
 import { getBirthChart } from './birthChart';
 import { getCity } from './regions';
 
@@ -34,6 +34,39 @@ describe('shared report contract', () => {
     const gemini = { ...response, method: { name: 'Gemini 4 Hydrogen' } };
     expect(publishedReading(gemini, 'zh').full).toBeNull();
     expect(publishedReading({ ...gemini, access: 'full', full_state: 'ready' }, 'zh').full).toEqual(preview);
+  });
+  it('reads a locked preview without a claim code and keeps the paid receipt while waiting', () => {
+    const waiting = publishedReading({ ...response, claim_code: undefined, line_delivery: 'payment_required',
+      payment_prepare_enabled: true, price: { display: '฿32' } }, 'zh');
+    expect(waiting.claim).toBeUndefined();
+    expect(waiting.payment).toEqual({ state: 'payment_required', prepare: true, price: '฿32' });
+    const paid = publishedReading({ ...response, line_delivery: 'paid', price: { display: '฿32' } }, 'zh');
+    expect(paid.claim).toBe('Z10345');
+    expect(paid.payment?.state).toBe('paid');
+    expect(paid.full).toBeNull();
+  });
+  it.each(['Z10345', 'z10345', '10345'])('shows one Z prefix for a paid receipt %s on reload', (claim_code) => {
+    const record = { ...response, claim_code, line_delivery: 'paid' as const, access: 'full', full_state: 'ready' };
+    expect(publishedReading(record, 'zh').claim).toBe('Z10345');
+    expect(publishedReading({...record, line_delivery:'payment_required'}, 'zh').claim).toBeUndefined();
+  });
+  it('keeps drafts private, caps progress below 100 and opens only an authorized, finished report', () => {
+    const report = { ...response, line_delivery: 'paid' as const, access: 'full', full_state: 'generating',
+      generation_progress: { percent: 54 } };
+    const pending = publishedReading(report, 'zh');
+    expect(pending.generation).toEqual({state: 'generating', percent: 54});
+    expect(pending.full).toBeNull();
+    expect(fullGenerationFailed(pending)).toBe(false);
+    expect(publishedReading({...report, generation_progress: {percent: 100}}, 'zh').generation?.percent).toBe(99);
+    const interrupted = publishedReading({...report, full_state: 'unavailable'}, 'zh');
+    expect(fullGenerationFailed(interrupted)).toBe(true);
+    const complete = publishedReading({...report, full_state: 'ready'}, 'zh');
+    expect(complete.generation?.percent).toBe(100);
+    expect(complete.full).toEqual(preview);
+    const locked = publishedReading({...report, line_delivery: 'payment_required', full_state: 'ready'}, 'zh');
+    expect(locked.generation).toBeUndefined();
+    expect(locked.full).toBeNull();
+    expect(locked.claim).toBeUndefined();
   });
   it('reads a short preview and switches to expanded passages only for a delivered report', () => {
     const portrait = { lead: '在你出生的那天，太阳落在巨蟹座。', title: '月亮的呼应', text: '你的星盘把目光拉回到亲密关系。' };

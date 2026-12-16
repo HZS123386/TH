@@ -195,7 +195,7 @@ export function BirthChartStep({ language, chart, complete, onComplete, onBack, 
             const placement = chart[id];
             const sign = placement ? getZodiacByIndex(placement.signIndex, language) : null;
             const Icon = RESULT_ICONS[id];
-            return <button key={id} type="button" className="natal-result" data-result={id} aria-pressed={selected === id}
+            return <button data-btn={`chart_${id}`} key={id} type="button" className="natal-result" data-result={id} aria-pressed={selected === id}
               style={{ '--result-delay': `${index * 90}ms` } as CSSProperties} onClick={() => setSelected(id)}>
               <span className="natal-result-symbol" aria-hidden="true">{sign ? sign.glyph : <Orbit size={27} />}</span>
               <span className="natal-result-label"><Icon size={11} aria-hidden="true" />{copy.resultLabels[id]}</span>
@@ -203,12 +203,12 @@ export function BirthChartStep({ language, chart, complete, onComplete, onBack, 
             </button>;
           })}
         </div>
-        {!chart.ascendant && <button className="natal-edit" type="button" onClick={onBack}>{copy.editBirth}</button>}
+        {!chart.ascendant && <button data-btn="edit_birth" className="natal-edit" type="button" onClick={onBack}>{copy.editBirth}</button>}
       </div>}
 
       <div className="natal-actions journey-actions">
-        <button className="button button--quiet" type="button" onClick={onBack}>{common.back}</button>
-        <button className="button button--primary" type="button" disabled={!complete} onClick={onNext}>
+        <button data-btn="back" className="button button--quiet" type="button" onClick={onBack}>{common.back}</button>
+        <button data-btn="next" className="button button--primary" type="button" disabled={!complete} onClick={onNext}>
           {complete ? common.next : copy.creating}
         </button>
       </div>

@@ -15,7 +15,7 @@ type NatureReading = {
 
 const NATURE_ELEMENTS = {
   earth: {
-    tint: '#d4e5a1', hue: 150,
+    tint: '#d4e5a1',
     text: {
       th: {
         label: 'ดิน', headline: 'กลับมาหาสิ่งที่จับต้องได้',
@@ -36,7 +36,7 @@ const NATURE_ELEMENTS = {
     },
   },
   water: {
-    tint: '#94dafa', hue: -57,
+    tint: '#94dafa',
     text: {
       th: {
         label: 'น้ำ', headline: 'ฟังความรู้สึกที่ค่อย ๆ เปลี่ยนไป',
@@ -57,7 +57,7 @@ const NATURE_ELEMENTS = {
     },
   },
   fire: {
-    tint: '#ffa783', hue: 75,
+    tint: '#ffa783',
     text: {
       th: {
         label: 'ไฟ', headline: 'เริ่มจากประกายเล็ก ๆ',
@@ -78,7 +78,7 @@ const NATURE_ELEMENTS = {
     },
   },
   air: {
-    tint: '#cebaff', hue: -8,
+    tint: '#cebaff',
     text: {
       th: {
         label: 'ลม', headline: 'เปิดรับมุมมองอีกด้าน',
@@ -98,9 +98,9 @@ const NATURE_ELEMENTS = {
       },
     },
   },
-} satisfies Record<ElementId, { tint: string; hue: number; text: Localized<NatureReading> }>;
+} satisfies Record<ElementId, { tint: string; text: Localized<NatureReading> }>;
 
 export function getNatureElement(id: ElementId, language: Language) {
-  const { tint, hue, text } = NATURE_ELEMENTS[id];
-  return { id, tint, hue, ...text[language] };
+  const { tint, text } = NATURE_ELEMENTS[id];
+  return { id, tint, ...text[language] };
 }

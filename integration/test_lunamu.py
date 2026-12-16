@@ -24,9 +24,15 @@ from backend.tests.test_roxy_astrology import GOLDEN, HEADERS, PROFILE, settings
 
 ANSWERS = {"gender": "nonbinary", "relationship": "engaged", "goals": ["education", "travel"],
            "color": "green", "element": "water"}
+COLOR_ONLY = {key: value for key, value in ANSWERS.items() if key != "element"}
 
 
-def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url, transport, monkeypatch):
+@pytest.mark.parametrize("answers", [COLOR_ONLY, ANSWERS], ids=["color-submit", "legacy-element"])
+def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url, transport, monkeypatch, answers):
+    create_complete_book(postgres_url, transport, monkeypatch, answers)
+
+
+def create_complete_book(postgres_url, transport, monkeypatch, answers=COLOR_ONLY):
     config = settings(postgres_url)
     # ZX selects its own calculator even when another landing page uses the Thai engine.
     config.life_astrology_provider = "thai"
@@ -81,7 +87,7 @@ def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url
 
     encoded, decode = json.dumps, json.loads
     monkeypatch.setattr(AsyncClient, "stream", stream)
-    payload = {"report_kind": "fortune", "year": 2026, "profile": {**PROFILE, "language": "zh"}, "lunamu": ANSWERS}
+    payload = {"report_kind": "fortune", "year": 2026, "profile": {**PROFILE, "language": "zh"}, "lunamu": answers}
     headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
     with TestClient(create_app(config)) as http:
         route = "/api/life-reports"
@@ -127,6 +133,12 @@ def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url
         assert [entry["key"] for entry in core["lunamu"]] == ["current_focus"]
         assert set(calls[1]["response_format"]["json_schema"]["schema"]["properties"]) == {"portrait", "highlight", "current_focus"}
         context = json.loads(calls[1]["messages"][1]["content"])
+        assert fresh["input"]["lunamu"] == answers
+        if "element" in answers:
+            assert context["answers"]["element"] == "水"
+        else:
+            assert "element" not in context["answers"]
+            assert context["chart"]["sun_element"] == "火"
         assert set(context["answers"]["goals"]) == set(ANSWERS["goals"]) and "7点15分" in context["birth"]["date_time"]
         assert context["chart"]["source"] == "RoxyAPI Western Astrology" and "timing" not in context
         sun = next(p for p in context["chart"]["planets"] if p["id"] == "sun")
@@ -172,6 +184,43 @@ def test_roxy_chart_with_openai_preview_highlight_and_line_delivery(postgres_url
         assert admin.report_content(fresh["id"], "full")["natal"]["book"] == book
         assert "book" not in admin.report_content(fresh["id"], "preview")["natal"]
         assert "book" not in http.get(route + "/" + fresh["id"], headers=headers).json()["natal"]
+        assert json.loads(admin.report(fresh["id"])["generation_progress"])["lunamu_full"] == 100
+
+
+def test_paid_owner_reads_saved_book_without_line_confirmation(postgres_url, transport, monkeypatch):
+    create_complete_book(postgres_url, transport, monkeypatch)
+    config = settings(postgres_url)
+    config.sunlands_order_only = True
+    app = create_app(config)
+    admin = app.state.h5_admin
+    with TestClient(app) as http:
+        with admin.store.connect() as db:
+            row = db.execute("SELECT * FROM life_reports WHERE full_state='ready'").fetchone()
+            rid = row["id"]
+            sections = json.loads(row["chapters"])
+            db.execute("""UPDATE life_reports SET unlocked=1, line_contact_at=NULL, line_confirmed_at=NULL,
+                       full_state='generating', generation_progress='{"lunamu_full":52}',lease='qa',lease_until=%s
+                       WHERE id=%s""", (time.time()+600, rid))
+            db.execute("""INSERT INTO life_card_payments(reference,report_id,network,merchant,amount,provider_order,
+                         sunlands_gateway,sunlands_order_number,sunlands_order,landing_visit_id)
+                         VALUES(%s,%s,'test','sunlands:sample',3200,'unverified',%s,'book-test',%s,NULL)""",
+                       (rid,rid,config.sunlands_base_url,json.dumps({"paymentStatus":"PAID","delivery":"line"})))
+        path = "/api/life-reports/" + rid
+        assert http.get(path,headers=HEADERS).json()["access"] == "preview"
+        with admin.store.connect() as db:
+            db.execute("UPDATE life_card_payments SET provider_order=sunlands_gateway||'/'||sunlands_order_number WHERE report_id=%s",(rid,))
+        pending = http.get(path,headers=HEADERS).json()
+        assert pending["access"] == "full" and pending["full_state"] == "generating"
+        assert pending["generation_progress"]["percent"] == 52
+        assert not pending["natal"]["full"] and "book" not in pending["natal"]
+        with admin.store.connect() as db:
+            db.execute("UPDATE life_reports SET full_state='ready',lease='',lease_until=0 WHERE id=%s",(rid,))
+        published = http.get(path,headers=HEADERS).json()
+        assert published["natal"]["book"] == sections["relationship_book"] == admin.report_content(rid, "full")["natal"]["book"]
+        assert published["generation_progress"]["percent"] == 100
+        assert http.get(path,headers={"X-Report-Key":"wrong-owner-" + uuid4().hex}).status_code == 404
+        assert "book" not in admin.report_content(rid, "preview")["natal"]
+        assert admin.report(rid)["line_confirmed_at"] is None
 
 
 @pytest.mark.parametrize("missing", ["time", "place"])
@@ -289,8 +338,10 @@ def test_saved_free_openings_return_to_the_birth_chart_order(lang, scene, sky, t
     assert preview_sections([first, second], lang) == [first, second]
 
 
-@pytest.mark.parametrize("language, known", [("zh", True), ("th", False)])
-def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language, known):
+@pytest.mark.parametrize("language, known, answers", [
+    ("zh", True, ANSWERS), ("zh", True, COLOR_ONLY), ("th", False, COLOR_ONLY),
+])
+def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language, known, answers):
     calls = []
     async def write(self, bundle, owner, network, **kwargs):
         calls.append(bundle)
@@ -304,7 +355,7 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
     profile = {**PROFILE, "gender": None, "language": language}
     if not known:
         profile.update(birth_date="1900-06-15", birth_time=None, latitude=None, longitude=None, country_code=None, birthplace="")
-    payload = {"year": 2026, "report_kind": "fortune", "profile": profile, "lunamu": ANSWERS, "landing_visit": visit}
+    payload = {"year": 2026, "report_kind": "fortune", "profile": profile, "lunamu": answers, "landing_visit": visit}
     headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
     config = settings(postgres_url)
     config.lunamu_report_provider = "roxy"
@@ -314,7 +365,7 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
         assert response.status_code == 200, response.text
         report = response.json()
         assert report["format"] == "roxy-natal" and report["preview_state"] == "ready"
-        assert report["input"]["lunamu"] == ANSWERS and report["claim_code"].isdigit()
+        assert report["input"]["lunamu"] == answers and report["claim_code"].isdigit()
         assert report["input"]["profile"]["birthplace"] == profile["birthplace"]
         assert report["time_accuracy"]["mode"] == ("exact" if known else "estimated")
         if not known:
@@ -339,6 +390,8 @@ def test_lunamu_reading_and_claim(postgres_url, transport, monkeypatch, language
         assert portrait["title"] == report["natal"]["preview"][0]["title"]
         assert ("timing" in passages) == known
         assert {"relationship", "color", "element", "lens_sun", "goal_education", "goal_travel"} <= passages.keys()
+        if "element" not in answers:
+            assert not any(text in passages["element"] for text in ("你选了", "选中大地", "คุณเลือกธาตุ"))
         assert all(p in "\n".join(core["paragraphs"]) for p in passages.values())
         guide = route + "/" + report["id"] + "/lunamu-highlight"
         # An existing claim can contain the previous edition's behavioral message and opening.

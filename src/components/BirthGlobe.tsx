@@ -1,7 +1,7 @@
-import { useId } from 'react';
+import { memo, useId } from 'react';
 import type { CSSProperties } from 'react';
 import { ASTRO_COPY } from '../astrology';
-import type { getCity } from '../astrology';
+import type { City } from '../regions';
 import type { Language } from '../language';
 import landMap from '../assets/birth-globe-land.svg';
 import americasMap from '../assets/birth-globe-americas.svg';
@@ -39,7 +39,7 @@ const GRATICULES = [false, true].map((western) => [
 ].join(''));
 const STARS = Array.from({ length: 17 }, (_, index) => ({ x: 22 + (index * 113) % 432, y: 30 + (index * 73) % 360 }));
 
-export function BirthGlobe({ city, language }: { city: ReturnType<typeof getCity>; language: Language }) {
+export const BirthGlobe = memo(function BirthGlobe({ city, language }: { city: City | undefined; language: Language }) {
   const id = useId().replace(/:/g, '');
   const latitude = city?.latitude ?? 13.7563;
   const longitude = city?.longitude ?? 100.5018;
@@ -123,4 +123,4 @@ export function BirthGlobe({ city, language }: { city: ReturnType<typeof getCity
       </figcaption>
     </figure>
   );
-}
+});

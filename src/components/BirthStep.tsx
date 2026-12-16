@@ -67,14 +67,14 @@ export function BirthStep({ language, birth, today, onBirth, onBack, onNext }: P
           </div>
           <div className="date-wheels" role="group" aria-labelledby="birth-date-label" aria-describedby="birth-date-hint">
             {fields.map(({ field, label, options }) => (
-              <DateWheel key={field} label={label} options={options} value={date[field]}
+              <DateWheel metric={`date_${field}`} key={field} label={label} options={options} value={date[field]}
                 onChange={(value) => changeField(field, value)} />
             ))}
           </div>
 
           <div className="journey-actions">
-            <button type="button" onClick={onBack} className="button button--quiet">{copy.back}</button>
-            <button type="submit" className="button button--primary">{copy.next}</button>
+            <button data-btn="back" type="button" onClick={onBack} className="button button--quiet">{copy.back}</button>
+            <button data-btn="date_submit" type="submit" className="button button--primary">{copy.next}</button>
           </div>
         </form>
       </div>

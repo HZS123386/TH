@@ -199,35 +199,26 @@ export function getZodiacByIndex(index: number, language: Language = DEFAULT_LAN
   return { from: sign.from, glyph: sign.glyph, element: sign.element, ...sign.text[language] };
 }
 
-export const FOCUS_IDS = ['love', 'work', 'money', 'self'] as const;
+const FOCUS_IDS = ['love', 'work', 'money', 'self'] as const;
 export type FocusId = (typeof FOCUS_IDS)[number];
 
-type FocusText = ReadingText & {
-  caption: string;
+type FocusText = Pick<ReadingText, 'headline' | 'reading'> & {
   prompt: string;
-  actionPrompt: string;
-  weekStep: string;
   next: Record<ElementId, string>;
 };
 
 const FOCUS = {
   love: {
-    tint: '#f6abdb', hue: -18,
+    tint: '#f6abdb',
     text: {
       th: {
-        label: 'ความรัก', caption: 'เรื่องของหัวใจ',
         prompt: 'ความสัมพันธ์แบบไหนที่ทำให้คุณเป็นตัวเองได้เต็มที่?',
-        actionPrompt: 'คุณอยากเริ่มบทสนทนาเรื่องไหนกับคนสำคัญ?',
-        weekStep: 'หาเวลาคุยสบาย ๆ สิบนาทีกับคนสำคัญ เล่าเรื่องหนึ่งที่คุณรู้สึกขอบคุณ แล้วถามว่าช่วงนี้เขาอยากให้คุณรับฟังเรื่องไหน',
         headline: 'เมื่ออยู่กับใครแล้วคุณกล้าพูดจนจบประโยค',
         reading: 'ลองสังเกตว่าคุณรู้สึกอย่างไรหลังได้ใช้เวลากับใครสักคน ความสบายใจที่เกิดขึ้นซ้ำ ๆ บอกอะไรได้มากกว่าการพยายามเดาว่าอีกฝ่ายคิดอะไรอยู่',
         next: { fire: 'ลองชวนคุยจากความรู้สึกของตัวเอง แล้วเว้นเวลาให้อีกฝ่ายได้ตอบ', earth: 'ดูว่าการกระทำเล็ก ๆ ที่สม่ำเสมอแบบไหนทำให้คุณรู้สึกว่าได้รับการใส่ใจ', air: 'ลองถามคำถามหนึ่งที่ช่วยให้เข้าใจกันมากขึ้น แล้วตั้งใจฟังคำตอบ', water: 'เลือกความรู้สึกหนึ่งอย่างที่อยากบอกกับคนที่ไว้ใจ' },
       },
       'zh-CN': {
-        label: '感情', caption: '看见内心的需要',
         prompt: '在怎样的关系里，你最能自在地做自己？',
-        actionPrompt: '你想和在乎的人聊起哪一件事？',
-        weekStep: '找一个都不赶时间的时刻，和在乎的人聊十分钟。说一件你感激的小事，再问问对方最近想和你聊什么。',
         headline: '在谁身边，你愿意把话说完？',
         reading: '试着留意和一个人相处之后的感受。如果每次相处都觉得自在，这比反复猜对方在想什么更能说明问题。',
         next: {
@@ -240,22 +231,16 @@ const FOCUS = {
     },
   },
   work: {
-    tint: '#d4beff', hue: 28,
+    tint: '#d4beff',
     text: {
       th: {
-        label: 'การงาน', caption: 'ก้าวต่อไปของคุณ',
         prompt: 'ถ้าเลือกพัฒนาทักษะได้หนึ่งอย่าง คุณจะเลือกอะไร?',
-        actionPrompt: 'คุณอยากลงมือทำอะไรให้เห็นความคืบหน้าในสัปดาห์นี้?',
-        weekStep: 'กันเวลา 25 นาทีให้เรื่องเดียว แล้วกำหนดผลลัพธ์เล็ก ๆ ไว้ก่อน เช่น ส่งอีเมลหนึ่งฉบับ หรือทำโครงร่างหนึ่งหน้า',
         headline: 'ผลงานชิ้นไหนเล่าแทนคุณได้',
         reading: 'บางวันคุณสะสางเรื่องให้คนอื่นจนหมดวัน พอมีคนถามว่าทำอะไรไปบ้างกลับนึกไม่ออก ลองเก็บงานก่อนและหลังที่คุณลงมือไว้สักชิ้น ครั้งหน้าที่คุยเรื่องงาน คุณจะชี้ให้เห็นได้ว่าอะไรดีขึ้นเพราะฝีมือคุณ',
         next: { fire: 'ใช้แรงฮึดกับงานที่อยากปิดให้จบหนึ่งชิ้น ก่อนเริ่มสิ่งใหม่', earth: 'แตกงานที่อยากทำให้เป็นขั้นเล็ก ๆ แล้วเลือกขั้นแรกที่ทำได้ในวันนี้', air: 'เอาไอเดียที่คิดไว้มาลองทำตัวอย่างเล็ก ๆ ให้คนอื่นช่วยสะท้อนมุมมอง', water: 'เทียบงานที่ให้พลังกับงานที่ดูดพลัง แล้วจัดเวลาให้สิ่งสำคัญในช่วงที่คุณพร้อมที่สุด' },
       },
       'zh-CN': {
-        label: '事业', caption: '看看下一步怎么走',
         prompt: '如果只能提升一项技能，你会选什么？',
-        actionPrompt: '这周你最想先推进哪一件事？',
-        weekStep: '腾出 25 分钟只做一件事。开始前写下这段时间要完成什么，比如发出一封邮件，或者列出一页提纲。',
         headline: '哪一个结果，能替你把做过的事说清？',
         reading: '有些日子，你替人理顺了好几件事，收工时却说不清自己的时间去了哪里。留一份经你改过的前后对照，下次聊起工作，你就能指给别人看，事情具体在哪一步变好了。',
         next: {
@@ -268,22 +253,16 @@ const FOCUS = {
     },
   },
   money: {
-    tint: '#f9d38a', hue: 12,
+    tint: '#f9d38a',
     text: {
       th: {
-        label: 'การเงิน', caption: 'ความสบายใจกับเงิน',
         prompt: 'การใช้เงินเรื่องไหนที่ทำให้คุณรู้สึกคุ้มค่าที่สุด?',
-        actionPrompt: 'นิสัยเรื่องเงินข้อไหนที่คุณอยากลองปรับในสัปดาห์นี้?',
-        weekStep: 'ใช้เวลาสิบนาทีดูรายจ่ายประจำหนึ่งรายการ แล้วถามตัวเองว่ายังได้ใช้และอยากเก็บไว้ไหม',
         headline: 'รายจ่ายไหนที่คุณยังยิ้มได้เมื่อนึกถึง',
         reading: 'เปิดดูรายการใช้จ่ายล่าสุด คุณอาจจำอาหารมื้อหนึ่งหรือเวลาที่ได้อยู่กับใครบางคนได้ชัดกว่าราคาบนบิล เลือกรายการที่อยากจ่ายให้อีกครั้ง สิ่งที่คุณอยากเก็บไว้ในชีวิตจะเริ่มชัดขึ้น',
         next: { fire: 'ก่อนซื้อของที่เพิ่งสะดุดตา ลองพักไว้หนึ่งคืนแล้วดูว่ายังอยากได้อยู่ไหม', earth: 'ตั้งเป้าเก็บเงินเล็ก ๆ สำหรับเรื่องที่มีความหมายกับคุณ', air: 'ลองจดค่าใช้จ่ายหนึ่งสัปดาห์เพื่อดูว่ามีรูปแบบไหนที่ไม่เคยสังเกต', water: 'สังเกตว่าอารมณ์แบบไหนทำให้คุณอยากใช้เงิน แล้วหาอย่างอื่นที่ช่วยให้รู้สึกดีได้' },
       },
       'zh-CN': {
-        label: '财务', caption: '花得明白，心里踏实',
         prompt: '哪一笔花费让你觉得最值得？',
-        actionPrompt: '这周你想先调整哪个花钱习惯？',
-        weekStep: '用十分钟回看一项固定支出，例如订阅或每周的固定花费。想想自己上次用到它是什么时候，再决定是否继续。',
         headline: '哪一笔花费，回想起来你还会再选？',
         reading: '翻开最近的账单，你可能已经忘了价钱，却还记得那顿饭和谁一起吃、那本书让你想通了什么。圈出一笔你愿意再花的钱，你想为怎样的日子留下余地，就会清楚一点。',
         next: {
@@ -296,22 +275,16 @@ const FOCUS = {
     },
   },
   self: {
-    tint: '#e1f598', hue: -50,
+    tint: '#e1f598',
     text: {
       th: {
-        label: 'ตัวฉัน', caption: 'กลับมาฟังใจตัวเอง',
         prompt: 'ช่วงไหนของวันที่คุณรู้สึกเป็นตัวเองที่สุด?',
-        actionPrompt: 'สัปดาห์นี้คุณอยากกันเวลาไว้ทำอะไรเพื่อตัวเอง?',
-        weekStep: 'เลือกกิจกรรมที่ทำให้ใจโล่งขึ้น แล้วกันเวลา 15 นาทีแบบไม่ถูกรบกวน สังเกตว่าก่อนและหลังทำ ความรู้สึกต่างกันอย่างไร',
         headline: 'พอไม่มีใครรอคำตอบ คุณอยากกลับไปทำอะไร',
         reading: 'ลองนึกถึงสิบนาทีที่ว่างขึ้นมาโดยไม่มีใครนัด คุณเอื้อมมือไปหยิบอะไร หรืออยากกลับไปทำเรื่องไหนที่ค้างอยู่ ความสนใจที่ผุดขึ้นมาเองแบบนั้นอาจสมควรมีที่ประจำในตารางของคุณ',
         next: { fire: 'เลือกเรื่องที่อยากลองสักอย่าง แล้วให้ตัวเองสนุกกับการเริ่มต้น', earth: 'สร้างกิจวัตรสั้น ๆ ที่ทำเพื่อตัวเองจริง ๆ สักหนึ่งอย่าง', air: 'หาเวลาว่างสั้น ๆ ไว้จดความคิดโดยไม่ต้องเรียบเรียงให้ดี', water: 'ลองเช็กอินกับตัวเองตอนท้ายวันว่าอะไรทำให้ใจเบาหรือหนักขึ้น' },
       },
       'zh-CN': {
-        label: '自我', caption: '听听自己的心声',
         prompt: '一天里，哪个时刻你最像自己？',
-        actionPrompt: '这周你想留一点时间为自己做什么？',
-        weekStep: '留出不被打扰的 15 分钟，做一件能让你放松的小事。开始和结束时各记下一个词，看看心情有什么变化。',
         headline: '没人等你回复时，你最想回到哪件事？',
         reading: '回想突然空出来的十分钟，你的手先伸向了什么，又想起了哪件做到一半的事？那点自发的兴趣，也值得在你的日历里有一个固定的位置。',
         next: {
@@ -323,71 +296,46 @@ const FOCUS = {
       },
     },
   },
-} satisfies Record<FocusId, { tint: string; hue: number; text: Localized<FocusText> }>;
-
-export function getFocus(id: FocusId, language: Language, relationship?: RelationshipStatus | null) {
-  const { tint, hue, text } = FOCUS[id];
-  const localized = text[language];
-  const reading = id === 'love' && relationship ? RELATIONSHIP_COPY[language].options[relationship].reading : localized.reading;
-  return { id, tint, hue, ...localized, reading };
-}
+} satisfies Record<FocusId, { tint: string; text: Localized<FocusText> }>;
 
 export const PLANET_IDS = ['moon', 'mars', 'saturn'] as const;
 export type PlanetId = (typeof PLANET_IDS)[number];
 
-type PlanetText = { label: string; energy: string; hint: string; reading: string; weekObservation: string };
-const PLANETS: Record<PlanetId, { tint: string; text: Localized<PlanetText> }> = {
+type PlanetText = { label: string; energy: string };
+const PLANETS: Record<PlanetId, Localized<PlanetText>> = {
   moon: {
-    tint: '#d5c0ff',
-    text: {
-      th: { label: 'ดวงจันทร์', energy: 'ความสงบ', hint: 'พักสักนิด แล้วฟังความรู้สึกของตัวเอง', reading: 'ลองให้เวลาตัวเองสักสามนาทีโดยวางหน้าจอลง หายใจช้า ๆ แล้วเขียนหนึ่งประโยคว่าตอนนี้คุณต้องการอะไรจริง ๆ', weekObservation: 'ก่อนนอนสองคืนติดกัน จดคำหนึ่งคำที่อธิบายอารมณ์ของวันนี้ และนึกถึงช่วงเวลาที่ทำให้รู้สึกอย่างนั้น' },
-      'zh-CN': { label: '月亮', energy: '平静', hint: '慢一点，听听自己的感受。', reading: '放下屏幕三分钟，慢慢呼吸，然后用一句话写下此刻真正需要什么。', weekObservation: '连续两个晚上，各用一个词形容当天的情绪，再记下一个让你产生这种感受的时刻。' },
-    },
+    th: { label: 'ดวงจันทร์', energy: 'ความสงบ' },
+    'zh-CN': { label: '月亮', energy: '平静' },
   },
   mars: {
-    tint: '#ffad94',
-    text: {
-      th: { label: 'ดาวอังคาร', energy: 'ความกล้า', hint: 'ให้ตัวเองได้ลองก้าวแรก', reading: 'เลือกเรื่องหนึ่งที่อยากขยับไปข้างหน้า แล้วทำส่วนที่ใช้เวลาไม่ถึงสิบนาที เก็บความรู้สึกหลังลงมือไว้เป็นคำตอบประกอบการอ่านครั้งนี้', weekObservation: 'สังเกตว่าเรื่องไหนที่คุณอยากเริ่มแต่ผัดไว้บ่อย ๆ จดสิ่งที่ทำให้ลังเลหนึ่งอย่างเพื่อหาวิธีเริ่มที่ง่ายขึ้น' },
-      'zh-CN': { label: '火星', energy: '勇气', hint: '给自己一次迈出第一步的机会。', reading: '挑一件想推进的事，只做十分钟内能完成的部分。做完后，留意事情变了多少，也留意自己的感受。', weekObservation: '留意一件想开始却总往后拖的事，写下让你迟迟没开始的具体原因。' },
-    },
+    th: { label: 'ดาวอังคาร', energy: 'ความกล้า' },
+    'zh-CN': { label: '火星', energy: '勇气' },
   },
   saturn: {
-    tint: '#f5cc91',
-    text: {
-      th: { label: 'ดาวเสาร์', energy: 'ความมั่นคง', hint: 'จัดสิ่งสำคัญให้เห็นชัดขึ้น', reading: 'เขียนสามเรื่องที่อยู่ในใจ แล้วเลือกหนึ่งเรื่องที่อยู่ในมือคุณจริง ๆ จัดเวลาให้มันก่อนเรื่องอื่นในวันพรุ่งนี้', weekObservation: 'สังเกตช่วงเวลาที่กิจวัตรสะดุดง่ายที่สุด แล้วจดว่าอะไรเกิดขึ้นก่อนหน้านั้นหนึ่งอย่าง' },
-      'zh-CN': { label: '土星', energy: '稳定', hint: '理一理什么对你最重要。', reading: '写下三件正在占据注意力的事，挑出一件你确实能影响的。明天先给它留一小段时间。', weekObservation: '找出日常节奏最容易乱掉的一个时段，记下每次被打断前正在发生什么。' },
-    },
+    th: { label: 'ดาวเสาร์', energy: 'ความมั่นคง' },
+    'zh-CN': { label: '土星', energy: '稳定' },
   },
 };
 
 export function getPlanet(id: PlanetId, language: Language) {
-  const { tint, text } = PLANETS[id];
-  return { id, tint, ...text[language] };
+  return { id, ...PLANETS[id][language] };
 }
 
-type QuestionId = 'reflect' | 'act';
-
-const QUESTIONS: Record<QuestionId, Localized<{ label: string; guidance: string; weekReview: string }>> = {
-  reflect: {
-    th: { label: 'เข้าใจตัวเอง', guidance: 'ลองเขียนคำตอบแรกที่ผุดขึ้นมา แล้วอ่านอีกครั้งเมื่อผ่านไปหนึ่งวัน คุณอาจเห็นความรู้สึกบางอย่างชัดขึ้น', weekReview: 'กลับมาอ่านคำถามของคุณอีกครั้ง แล้วเขียนว่าตอนนี้เข้าใจความรู้สึกหรือความต้องการของตัวเองเพิ่มขึ้นตรงไหน' },
-    'zh-CN': { label: '理解此刻', guidance: '写下第一个浮现的答案，隔一天再看。留意哪些感受一直在，哪些已经悄悄变化。', weekReview: '重新读一遍给自己的问题。和最初的答案相比，你对自己哪一种感受或需要有了更清楚的认识？' },
-  },
-  act: {
-    th: { label: 'หาก้าวต่อไป', guidance: 'เปลี่ยนคำตอบของคุณเป็นสิ่งเล็ก ๆ ที่ลงมือได้ แล้วเลือกเวลาที่จะลองทำในสัปดาห์นี้', weekReview: 'ทบทวนว่าก้าวเล็ก ๆ ไหนที่คุณทำได้จริง แล้วเลือกว่าจะทำซ้ำหรือปรับตรงไหนให้เริ่มง่ายขึ้นครั้งหน้า' },
-    'zh-CN': { label: '找到下一步', guidance: '把答案缩成一个小行动，再定下这周可以尝试的时间。', weekReview: '回顾哪一步真的做到了。下次想重复它，还是需要把它拆得更小、更容易开始？' },
-  },
+const REFLECTION: Localized<{ guidance: string; weekReview: string }> = {
+  th: { guidance: 'ลองเขียนคำตอบแรกที่ผุดขึ้นมา แล้วอ่านอีกครั้งเมื่อผ่านไปหนึ่งวัน คุณอาจเห็นความรู้สึกบางอย่างชัดขึ้น', weekReview: 'กลับมาอ่านคำถามของคุณอีกครั้ง แล้วเขียนว่าตอนนี้เข้าใจความรู้สึกหรือความต้องการของตัวเองเพิ่มขึ้นตรงไหน' },
+  'zh-CN': { guidance: '写下第一个浮现的答案，隔一天再看。留意哪些感受一直在，哪些已经悄悄变化。', weekReview: '重新读一遍给自己的问题。和最初的答案相比，你对自己哪一种感受或需要有了更清楚的认识？' },
 };
 
 type ReadingSelection = {
-  mode: 'astrology';
   birthDate: Date;
   sunSignIndex?: number;
   chart?: BirthChartSnapshot;
   gender?: GenderId;
   relationship?: RelationshipStatus | null;
   futureGoals?: readonly FutureGoalId[];
-} & ({ color: ColorPlanet; planetId?: never } | { planetId: PlanetId; color?: never })
-  & ({ favoriteElement: ElementId } | { focusId: FocusId; questionId: QuestionId });
+  color: ColorPlanet;
+  favoriteElement?: ElementId | null;
+};
 
 const LENS_BODIES = { female: ['moon', 'venus'], male: ['sun', 'mars'], nonbinary: ['sun', 'moon'] } as const;
 
@@ -413,22 +361,6 @@ function readNatalChart(chart: BirthChartSnapshot, gender: GenderId, language: L
   };
 }
 
-function getFocusReading(selection: ReadingSelection, birthElement: ElementId, language: Language, exampleGoal?: string) {
-  if ('favoriteElement' in selection) {
-    const focus = getNatureElement(selection.favoriteElement, language);
-    return {
-      favoriteElement: selection.favoriteElement, focus, focusAdvice: exampleGoal ? focus.adviceForGoal(exampleGoal) : focus.advice,
-      question: { ...QUESTIONS.reflect[language], prompt: focus.prompt },
-    };
-  }
-  const focus = getFocus(selection.focusId, language, selection.relationship);
-  const prompt = selection.questionId === 'reflect' ? focus.prompt : focus.actionPrompt;
-  return {
-    favoriteElement: null, focus, focusAdvice: focus.next[birthElement],
-    question: { ...QUESTIONS[selection.questionId][language], prompt },
-  };
-}
-
 export function createReading(selection: ReadingSelection, language: Language = DEFAULT_LANGUAGE) {
   const sunIndex = selection.chart?.sun.signIndex ?? selection.sunSignIndex;
   const zodiac = sunIndex === undefined
@@ -440,24 +372,28 @@ export function createReading(selection: ReadingSelection, language: Language = 
   const goalList = typeof Intl.ListFormat === 'function' ? new Intl.ListFormat(language).format(goalNames)
     : goalNames.join(language === 'th' ? ' และ ' : '、');
   const status = selection.relationship ? RELATIONSHIP_COPY[language].options[selection.relationship] : null;
-  const { color } = selection;
-  const planet = getPlanet(color ? color.readingPlanet : selection.planetId, language);
+  const { color, favoriteElement } = selection;
+  const focus = getNatureElement(favoriteElement ?? zodiac.element, language);
+  const firstGoal = futureGoals[0]?.label;
+  const planet = getPlanet(color.readingPlanet, language);
   const areas = FOCUS_IDS.map((id) => {
-    const area = getFocus(id, language, selection.relationship);
+    const { tint, text } = FOCUS[id];
+    const area = text[language];
     return {
-      id, headline: area.headline, text: area.reading, tint: area.tint,
+      id, headline: area.headline, text: id === 'love' && status ? status.reading : area.reading, tint,
       prompt: area.prompt, advice: area.next[zodiac.element],
       goalQuestions: futureGoals.filter((goal) => GOAL_REFLECTIONS[goal.id].area === id)
         .map((goal) => ({ id: goal.id, label: goal.label, text: GOAL_REFLECTIONS[goal.id][language] })),
     };
   });
   return {
-    ...getFocusReading(selection, zodiac.element, language, futureGoals[0]?.label),
-    planet: color ? { ...planet, reading: COLOR_READINGS[color.id][language] } : planet,
-    color: color ?? null,
+    focus, hasElementPreference: favoriteElement != null,
+    focusAdvice: firstGoal ? focus.adviceForGoal(firstGoal) : focus.advice,
+    question: { ...REFLECTION[language], prompt: focus.prompt },
+    planet: { ...planet, reading: COLOR_READINGS[color.id][language] },
+    color,
     natal: selection.chart ? readNatalChart(selection.chart, selection.gender ?? 'nonbinary', language) : null,
     relationship: status ? { label: status.label, reading: goalList ? status.withGoals(goalList) : status.reading } : null,
-    mode: selection.mode,
     birthLabel: birthDateFormatters[language].format(selection.birthDate),
     zodiac,
     element: getElement(zodiac.element, language),

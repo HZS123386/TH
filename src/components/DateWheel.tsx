@@ -1,15 +1,18 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent, PointerEvent, UIEvent } from 'react';
 
+import { trackUi } from '../campaign';
+
 type Option = { value: number; label: string };
-type Props = { label: string; value: number; options: Option[]; onChange: (value: number) => void };
+type Props = { metric: 'date_year' | 'date_month' | 'date_day' | 'time_hour' | 'time_minute' | 'time_period'; label: string; value: number; options: Option[]; onChange: (value: number) => void };
 type MouseDrag = { startY: number; startTop: number; moved: boolean };
 
 function rowHeight(wheel: HTMLDivElement) {
   return wheel.clientHeight / 3;
 }
 
-export function DateWheel({ label, value, options, onChange }: Props) {
+export function DateWheel({ metric, label, value, options, onChange }: Props) {
+  const lastMove = useRef(0);
   const wheelRef = useRef<HTMLDivElement>(null);
   const indexAtCenter = useRef(-1);
   const snapRequested = useRef(false);
@@ -48,6 +51,10 @@ export function DateWheel({ label, value, options, onChange }: Props) {
   function updateSelection(index: number) {
     if (index === indexAtCenter.current) return;
     indexAtCenter.current = index;
+    // A swipe can cross dozens of rows. Count the gesture, never the selected value.
+    const now = Date.now();
+    if (now - lastMove.current > 350) trackUi(metric);
+    lastMove.current = now;
     onChange(options[index].value);
   }
 

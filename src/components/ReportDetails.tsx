@@ -34,7 +34,7 @@ export function ReportDetails({ language, reading, sky, generated }: Props) {
               <div className="report-area" key={area.id} data-expanded={open}
                 style={{ '--area-tint': area.tint } as CSSProperties}>
                 <h3>
-                  <button className="report-area-toggle" type="button" aria-expanded={open} aria-controls={panelId}
+                  <button data-btn={`${open ? 'close' : 'open'}_${area.id}`} className="report-area-toggle" type="button" aria-expanded={open} aria-controls={panelId}
                     onClick={() => setActiveArea((current) => current === area.id ? null : area.id)}>
                     <span>
                       <span className="report-area-label">{labels.areaLabels[area.id]}</span>

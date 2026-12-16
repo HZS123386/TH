@@ -52,7 +52,7 @@ export function GenderSelect({ language, value, onSelect }: Props) {
       <h2 id={headingId} className="gender-heading mb-6">{copy.heading}</h2>
       <div className="gender-options grid grid-cols-3 gap-2 sm:gap-3">
         {GENDERS.map((gender) => (
-          <button key={gender} className="gender-option relative flex min-w-0 flex-col items-center justify-start"
+          <button data-btn={`gender_${gender}`} key={gender} className="gender-option relative flex min-w-0 flex-col items-center justify-start"
             type="button" data-gender={gender} aria-pressed={value === gender} onClick={() => onSelect(gender)}>
             <span className="gender-aura" aria-hidden="true" />
             <GenderSymbol gender={gender} />

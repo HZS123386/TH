@@ -10,6 +10,36 @@ beforeAll(async () => {
 });
 
 describe('birthplace directory', () => {
+  it('narrows Bangkok as the user types, and searches the full directory again after editing', () => {
+    const expected = searchCities('กรุงเทพ').map(({ id }) => id);
+    expect(expected[0]).toBe('bangkok');
+    for (const query of ['ก', 'กร', 'กรุ', 'กรุง', 'กรุงเท']) {
+      expect(searchCities(query).some(({ id }) => id === 'bangkok')).toBe(true);
+    }
+    expect(searchCities('กรุงเทพ').map(({ id }) => id)).toEqual(expected);
+    expect(searchCities('ภูเก็ต')[0].id).toBe('phuket');
+    expect(searchCities('กรุงเทพ').map(({ id }) => id)).toEqual(expected);
+  });
+
+  it('loads Thai districts independently and reuses them without fetching the US directory', async () => {
+    vi.resetModules();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('US unavailable'));
+    try {
+      const directory = await import('./regions');
+      await directory.loadBirthplaceDirectory('th-1001');
+      expect(directory.getCity('th-1001')?.parentId).toBe('bangkok');
+      expect(directory.getCity('cn-110108')).toBeUndefined();
+      expect(directory.searchCities('กรุงเทพ')[0].id).toBe('bangkok');
+      const firstDistrict = directory.getCity('th-1001');
+      await directory.loadRegions(undefined, { includeUS: false });
+      expect(directory.getCity('cn-110108')?.name.th).toBe('เขตไห่เตี้ยน');
+      expect(directory.getCity('th-1001')).toBe(firstDistrict);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('loads every Thai administrative level and all Chinese province-level regions without duplicate entries', () => {
     const all = getRegionCatalog();
     expect(new Set(all.map((city) => city.id)).size).toBe(all.length);
@@ -36,6 +66,20 @@ describe('birthplace directory', () => {
     expect(searchCities('Chiang Mai')[0].id).toBe('chiang-mai');
     expect(searchCities('北京')[0].id).toBe('beijing');
     expect(getCity('tokyo')?.zone).toBe('Asia/Tokyo');
+  });
+
+  it('displays Chinese provinces, cities and districts in Thai and keeps all three search languages', () => {
+    const china = getRegionCatalog().filter((city) => city.country === 'CN');
+    const thaiLabel = /^[\p{Script=Thai}\s·]+$/u;
+    expect(china.find((city) => !thaiLabel.test(`${getRegionPath(city, 'th')} · ${city.name.th}`))).toBeUndefined();
+    expect(getRegionPath(getCity('cn-110108')!, 'th')).toBe('จีน · ปักกิ่ง');
+    expect(getCity('cn-110108')?.name.th).toBe('เขตไห่เตี้ยน');
+    expect(getCity('cn-110116')?.name.th).toBe('เขตหวยโหรว');
+    expect(getRegionPath(getCity('cn-120101')!, 'th')).toBe('จีน · นครเทียนจิน');
+    expect(getCity('cn-120101')?.name.th).toBe('เขตเหอผิง');
+    expect(getCity('cn-120102')?.name.th).toBe('เขตเหอตง');
+    for (const query of ['ไห่เตี้ยน', '海淀区', 'Hai Dian']) expect(searchCities(query, 'CN')[0]?.id).toBe('cn-110108');
+    expect(searchCities('กวางตุ้ง เซินเจิ้น หนานซาน', 'CN').some((city) => city.id === 'cn-440305')).toBe(true);
   });
 
   it('disambiguates districts with parent names and ranks an exact own-name match ahead of descendants', () => {

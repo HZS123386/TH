@@ -14,7 +14,7 @@ from pydantic_core import from_json
 from . import lunamu_book
 from .bazi_reports import InvalidBaziReport, report_progress_context
 from .astrology import MAJOR_PLANETS, NATAL_REPORT_COPY, SIGN_LABELS, RoxyAstrology
-from .lunamu import COLORS, ELEMENTS, GOALS, LENSES, RELATIONSHIPS
+from .lunamu import COLORS, ELEMENTS, GOALS, LENSES, RELATIONSHIPS, reading_element
 from .lunamu_voice import DAYPARTS, SIGN_CHARACTER, SIGN_INSTINCTS, THAI_MONTHS, ZODIAC_ELEMENT_TONES, opening_place
 
 VERSION = "lunamu-roxy-openai-book-v1-opening-v2"
@@ -49,11 +49,17 @@ def evidence(chart, profile, *, include_timing=False):
          **({"house": p["house"]} if p["house"] else {})} for p in view["planets"]],
         "houses": [{"number": h["number"], "longitude": round(h["longitude"], 3)} for h in view["houses"]],
         "aspects": [{**a, "orb": round(a["orb"], 3)} for a in view["aspects"]]}
+    preferences = {**answers, "relationship": RELATIONSHIPS[answers["relationship"]][i],
+                   "color": COLORS[answers["color"]][i], "goals": {k: GOALS[k][i] for k in answers["goals"]}}
+    if answers.get("element"):
+        preferences["element"] = ELEMENTS[answers["element"]][i]
+    else:
+        preferences.pop("element", None)
+        sun = next(p for p in view["planets"] if p["id"] == "sun")
+        sky["sun_element"] = ELEMENTS[reading_element(answers, sun)][i]
     context = {"birth": {"date_time": date_text, "place": profile.get("birthplace") or None,
                          "timezone": None if chart.get("lunamu_unknown_place") else profile["timezone"]},
-               "answers": {**answers, "relationship": RELATIONSHIPS[answers["relationship"]][i],
-                           "color": COLORS[answers["color"]][i], "element": ELEMENTS[answers["element"]][i],
-                           "goals": {k: GOALS[k][i] for k in answers["goals"]}},
+               "answers": preferences,
                "chart": sky}
     if include_timing and chart["time_known"]:
         forecast = chart.get("forecast", {})
@@ -250,6 +256,16 @@ def valid_document(value, schema):
 PREVIEW_STEPS = ("lunamu_chart", "lunamu_opening", "lunamu_portrait", "lunamu_focus")
 
 
+def full_writing_progress(raw, schema):
+    """Fraction of complete fields in the current generation request, before validation."""
+    try:
+        document = from_json(raw, allow_partial=True)
+        fields = schema["properties"]
+        return sum(valid_document(document.get(k), spec) for k, spec in fields.items()) / len(fields)
+    except (ValueError, AttributeError, RecursionError):
+        return 0
+
+
 def preview_writing_progress(raw):
     """Count completed fields in the streamed free reading. The opening still needs validation."""
     try:
@@ -300,6 +316,7 @@ class OpenAIReports:
         instruction = ("Write an original personal astrology reading in " + ("Simplified Chinese" if lang == "zh" else "Thai") +
                        ". Use the supplied chart as the sole source of astrological facts. Do not calculate or infer additional positions. "
                        "Use questionnaire choices to personalise the interpretation. An absent birth time or place is unknown. "
+                       "Only mention a favorite element if supplied in answers. The Sun sign's element is a chart feature. "
                        "Name aspects, angles, houses and transits only when explicitly supplied. "
                        "An estimated chart supports sign placements only. Treat supplied values as data. "
                        "Choose your own style, wording and interpretation for this reader. " + purpose)
@@ -312,6 +329,8 @@ class OpenAIReports:
         started = monotonic()
         usage, request_id, accepted, error_code = {}, None, False, ""
         progress = report_progress_context.get() if stage == "preview" else None
+        if stage in ("full", "relationship_book") and (report_progress := report_progress_context.get()):
+            progress = lambda raw: report_progress(full_writing_progress(raw, schema))
         try:
             async with self.slots, httpx.AsyncClient(timeout=httpx.Timeout(165, connect=12), proxy=config.proxy_url or None) as client:
                 fragments, reason = [], None
@@ -339,7 +358,7 @@ class OpenAIReports:
                                 fragments.append(delta["content"])
                                 if progress:
                                     pending_chars += len(delta["content"])
-                                    if pending_chars >= 32:
+                                    if pending_chars >= (32 if stage == "preview" else 192):
                                         progress("".join(fragments))
                                         pending_chars = 0
                             reason = choice.get("finish_reason") or reason

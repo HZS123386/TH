@@ -14,13 +14,11 @@ import { readEntry, reportOwner, saveEntry, uuid } from './session';
 export const LINE_CONTACT = 'https://line.me/R/ti/p/TrGGcMWmuV';
 export const deliveryCopy = {
   'zh-CN': {
-    consent: '选择元素即同意使用出生资料和问卷选择计算并解读星盘。', policy: '隐私政策',
     failed: '专属解读暂时未能载入，你的选择已保留。', retry: '重新生成',
     claim: 'LINE 领取码', copy: '复制', copied: '已复制', select: '长按领取码可复制', qr: '二维码', scan: '用 LINE 扫码添加好友，将领取码发给对方。',
     chartSignal: '星盘中最鲜明的信号', currentFocus: '与你当下的关联',
   },
   th: {
-    consent: 'เมื่อเลือกธาตุ คุณยินยอมให้ใช้ข้อมูลเกิดและคำตอบเพื่อคำนวณและอ่านดวงของคุณ', policy: 'นโยบายความเป็นส่วนตัว',
     failed: 'ยังโหลดคำอ่านไม่ได้ เราเก็บคำตอบของคุณไว้แล้ว', retry: 'ลองอีกครั้ง',
     claim: 'รหัสรับรายงานทาง LINE', copy: 'คัดลอก', copied: 'คัดลอกแล้ว', select: 'แตะรหัสค้างไว้เพื่อคัดลอก',
     qr: 'QR', scan: 'สแกนด้วย LINE เพื่อเพิ่มเพื่อน แล้วส่งรหัสรับรายงานในแชต',
@@ -29,7 +27,7 @@ export const deliveryCopy = {
 };
 
 export type Answers = { gender: GenderId; relationship: RelationshipStatus; goals: readonly FutureGoalId[];
-  color: ColorPlanet['id']; element: ElementId };
+  color: ColorPlanet['id']; element?: ElementId | null };
 export function reportInput(birth: Date, minutes: number | null, city: City | null,
   answers: Answers, language: Language, year: number) {
   const place = city ? [...getRegionPath(city, language).split(' · '), city.name[language]] : [];
@@ -56,25 +54,44 @@ type Section = { key: string; title: string; paragraphs: string[]; planet_paragr
   lunamu_voice?: Portrait;
   lunamu?: { key: string; title: string; text: string }[] };
 type ProviderPoint = { id: string; sign_index: number; longitude: number };
+type SavedReportInput = {
+  profile?: Partial<BookReport['input']['profile'] & Pick<Payload['profile'], 'timezone' | 'latitude' | 'longitude' | 'country_code'>>;
+  lunamu?: Answers;
+};
 type ResponseReport = {
-  id: string; claim_code: string; preview_state: string; full_state: string; access: string;
+  id: string; claim_code?: string; preview_state: string; full_state: string; access: string;
+  line_delivery?: 'payment_required' | 'paid'; price?: { display: string }; payment_prepare_enabled?: boolean;
   preview_generation_progress?: { percent: number };
-  format: string; method?: { name: string; house_system?: string }; input?: { profile?: Partial<BookReport['input']['profile']> };
+  generation_progress?: { percent: number };
+  format: string; method?: { name: string; house_system?: string }; input?: SavedReportInput;
   natal?: { preview: Section[] | null; full: Section[] | null; highlight?: string; book?: RelationshipBook };
   chart?: { planets: ProviderPoint[]; precision: string; aspects?: NonNullable<BookReport['chart']>['aspects'] };
 };
-export type OnlineReading = { id: string; claim: string; brief: boolean; overview: string; passages: Record<string, string>;
+export type ReportPaymentOffer = { state: 'payment_required' | 'paid'; price: string; prepare: boolean };
+export type OnlineReading = { id: string; claim?: string; payment?: ReportPaymentOffer; brief: boolean; overview: string; passages: Record<string, string>;
+  generation?: { state: string; percent: number };
   portrait?: Portrait; highlight?: string; headings: Record<string, string>;
-  points: ProviderPoint[]; full: Section[] | null; bookReport?: BookReport };
+  points: ProviderPoint[]; full: Section[] | null; bookReport?: BookReport; returnInput?: SavedReportInput };
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]{8,128}$/.test(id);
+
+// A stored receipt may still contain the five digits used before the paid site added its prefix.
+export function paidClaimCode(code: string) {
+  return code.replace(/^z?(?=\d)/i, 'Z');
+}
 
 export function publishedReading(record: ResponseReport, language: string): OnlineReading {
   const supported = record.method?.name === 'RoxyAPI Western Astrology' || record.method?.name === 'Gemini 4 Hydrogen';
+  const requiresPayment = record.line_delivery === 'payment_required';
+  const paid = record.line_delivery === 'paid';
+  const code = record.claim_code ?? '';
+  const claim = requiresPayment ? undefined : paid && /^Z?\d+$/i.test(code) ? paidClaimCode(code)
+    : /^\d+$/.test(code) ? code : undefined;
   if (!validId(record.id) || !supported || record.format !== 'roxy-natal' ||
-      record.preview_state !== 'ready' || record.input?.profile?.language !== language || !/^\d+$/.test(record.claim_code)) {
+      record.preview_state !== 'ready' || record.input?.profile?.language !== language || (!requiresPayment && !claim)) {
     throw Error('invalid_report');
   }
-  const full = record.access === 'full' && record.full_state === 'ready' && Array.isArray(record.natal?.full) ? record.natal.full : null;
+  const full = !requiresPayment && record.access === 'full' && record.full_state === 'ready' &&
+    Array.isArray(record.natal?.full) && record.natal.full.length ? record.natal.full : null;
   const opening = full?.find((s) => s.key === 'chart_overview') ?? record.natal?.preview?.find((s) => s.key === 'chart_overview');
   const overview = opening?.paragraphs;
   const items = full?.find((s) => s.key === 'core_configurations')?.lunamu
@@ -101,7 +118,16 @@ export function publishedReading(record: ResponseReport, language: string): Onli
     input: {profile: {...profile, birth_date: profile.birth_date, language}}, natal: {book},
   } : undefined;
   const otherParagraphs = hasPortrait ? overview.filter((p) => p !== lead && p !== portrait.text) : overview;
-  return { id: record.id, claim: record.claim_code, brief, overview: otherParagraphs.join(' '), points,
+  const payment = requiresPayment || record.line_delivery === 'paid' ? {
+    state: requiresPayment ? 'payment_required' as const : 'paid' as const,
+    price: record.price?.display ?? '', prepare: record.payment_prepare_enabled === true,
+  } : undefined;
+  const progress = record.generation_progress?.percent;
+  const generation = record.line_delivery === 'paid' ? {
+    state: record.full_state,
+    percent: full ? 100 : typeof progress === 'number' && Number.isFinite(progress) ? Math.min(99, Math.max(0, Math.floor(progress))) : 0,
+  } : undefined;
+  return { id: record.id, claim, payment, generation, brief, overview: otherParagraphs.join(' '), points,
     portrait: hasPortrait ? { title: portrait.title, text: portrait.text, ...(lead && { lead }) } : undefined,
     highlight: typeof highlight === 'string' && highlight.trim() ? highlight.trim() : undefined,
     headings: Object.fromEntries(items.map((p) => [p.key, p.title])),
@@ -120,10 +146,11 @@ export function reportChart(local: BirthChartSnapshot, points: ProviderPoint[]):
 class RequestError extends Error {
   constructor(readonly status: number) { super('report_request'); }
 }
-async function request<T>(path: string, signal: AbortSignal, language: string, body?: unknown, key?: string, timeoutMs = 15000): Promise<T> {
+async function request<T>(path: string, signal: AbortSignal, language: string, body?: unknown, key?: string, timeoutMs = 15000, visitId?: string): Promise<T> {
   const headers: Record<string, string> = { 'X-Report-Key': reportOwner(), 'Accept-Language': language };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (key) headers['Idempotency-Key'] = key;
+  if (visitId) headers['X-Visit-Id'] = visitId;
   const controller = new AbortController();
   const abort = () => controller.abort();
   if (signal.aborted) abort();
@@ -136,6 +163,41 @@ async function request<T>(path: string, signal: AbortSignal, language: string, b
     if (!response.ok) throw new RequestError(response.status);
     return await response.json() as T;
   } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+}
+
+const reportPath = (id: string) => '/api/life-reports/' + encodeURIComponent(id);
+type PaymentStatus = { paid?: boolean; claim_code?: string };
+
+export function paymentReturnReport() {
+  const query = new URLSearchParams(location.search);
+  const id = query.get('id');
+  return query.get('payment_return') === '1' && validId(id) ? id : null;
+}
+
+export async function getPaymentReport(id: string, language: string, signal: AbortSignal, retryFull = false) {
+  // Only an explicit generation retry requeues the already unlocked report.
+  const record = retryFull
+    ? await request<ResponseReport>(reportPath(id) + '/unlock', signal, language, {})
+    : await request<ResponseReport>(reportPath(id), signal, language);
+  if (record.id !== id) throw Error('bad_id');
+  return { ...publishedReading(record, record.input?.profile?.language ?? language), returnInput: record.input };
+}
+
+export function fullGenerationFailed(reading: OnlineReading) {
+  return !reading.full && !!reading.generation && !['queued', 'pending', 'generating', 'not_started'].includes(reading.generation.state);
+}
+
+export function prepareReportPayment(id: string, language: Language, signal: AbortSignal) {
+  return request<void>(reportPath(id) + '/payment?prepare=true', signal, language, {}, undefined, 15000, campaignVisit()?.id);
+}
+
+export function startReportPayment(id: string, language: Language, signal: AbortSignal) {
+  return request<PaymentStatus & {redirect_url: string | null}>(reportPath(id) + '/payment/start', signal, language,
+    { method: 'FM_ANTOM_TRUEMONEY', checkout: 'pay' }, undefined, 45000, campaignVisit()?.id);
+}
+
+export function checkReportPayment(id: string, language: Language, signal: AbortSignal) {
+  return request<PaymentStatus>(reportPath(id) + '/payment/check', signal, language, {});
 }
 
 export async function requestHighlight(id: string, language: string, signal: AbortSignal): Promise<string> {
@@ -165,7 +227,7 @@ export async function generateReading(payload: Payload, signal: AbortSignal, ret
   keep();
   const language = payload.profile.language;
   if (!current.consent) {
-    // This is the notice displayed at the element the user chose to submit the report.
+    // The final color choice submits the survey under the displayed data-use notice.
     const version = 'h5-data-use-3';
     const config = await request<{ notice_version: string }>('/api/landing/config', signal, language);
     if (config.notice_version !== version) throw Error('notice_changed');
