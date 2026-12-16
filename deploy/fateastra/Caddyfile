@@ -1,0 +1,14 @@
+# BEGIN FATEASTRA H5
+fateastra.top {
+	header {
+		Referrer-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+	}
+	@static not path /api/*
+	encode @static zstd gzip
+	reverse_proxy fateastra-h5:8080 {
+		header_up X-Real-IP {remote_host}
+		flush_interval -1
+	}
+}
+# END FATEASTRA H5

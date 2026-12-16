@@ -1,0 +1,56 @@
+name: fateastra
+services:
+  web:
+    image: caddy:2-alpine
+    container_name: fateastra-h5
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./Sitefile:/etc/caddy/Caddyfile:ro
+      - ./dist:/srv/lingqian:ro
+    networks: [ingress]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      start_period: 5s
+      start_interval: 1s
+      interval: 25s
+      timeout: 5s
+      retries: 3
+  api:
+    image: node:24-bookworm-slim
+    container_name: fateastra-api
+    command: ["node", "dist-server/main.js", "--production"]
+    working_dir: /srv/lingqian
+    restart: unless-stopped
+    init: true
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [web]
+    network_mode: service:web
+    env_file:
+      - path: /opt/fateastra/shared/runtime.env
+        format: raw
+    environment:
+      PORT: "8787"
+    volumes:
+      - ./dist-server:/srv/lingqian/dist-server:ro
+      - ./scripts:/srv/lingqian/scripts:ro
+      - ./package.json:/srv/lingqian/package.json:ro
+      - /opt/fateastra/shared/orders:/home/node/.huangdaxian-h5
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1))"]
+      start_period: 5s
+      start_interval: 1s
+      interval: 25s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 110s
+networks:
+  ingress:
+    external: true
+    name: ipplay_default
