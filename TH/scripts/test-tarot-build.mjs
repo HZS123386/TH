@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +12,15 @@ assert.match(html, /tarot-app-[^"']+\.css/);
 assert.doesNotMatch(html, /(?:content|core|motion|app)\.js/);
 
 const runtime = await readFile(path.join(root, 'tarot-domain.js'), 'utf8');
+const entry = html.match(/src="\/tarot\/(assets\/tarot-app-[^"]+\.js)"/)?.[1];
+assert.ok(entry, 'missing hashed tarot entry');
+const version = createHash('sha256').update(runtime).update(entry).digest('hex').slice(0, 16);
+const integrity = createHash('sha256').update(runtime).digest('base64');
+const preload = html.match(/<link [^>]*id="tarot-domain"[^>]*>/g);
+assert.equal(preload?.length, 1);
+assert.ok(preload[0].includes(`href="/tarot/tarot-domain.js?v=${version}"`));
+assert.ok(preload[0].includes(`integrity="sha256-${integrity}"`));
+assert.doesNotMatch(html, /tarot-domain\.js["']/);
 for (const contract of ['TarotCore', 'TarotReading', 'TarotAnalytics', 'TarotLine']) {
   assert.ok(runtime.includes(contract), `missing ${contract} in bundled runtime`);
 }

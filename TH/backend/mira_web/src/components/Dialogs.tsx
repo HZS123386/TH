@@ -224,7 +224,7 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
             <div className="mn-checkout-actions grid">
               {link && !payment.busy ? (
                 <a className="mn-primary mn-pay-submit min-h-11 cursor-pointer rounded-[10px] px-3 py-1.5 no-underline"
-                  data-action="pay" href={link.url} target="_blank" rel="noopener noreferrer" draggable={false}
+                  data-action="pay" href={link.url} rel="noreferrer" draggable={false}
                   onAuxClick={e => e.preventDefault()}
                   onClick={e => {
                     if (e.defaultPrevented || !e.isTrusted || e.button !== 0 || e.ctrlKey || e.altKey || e.shiftKey || e.metaKey

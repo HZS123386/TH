@@ -10,24 +10,18 @@ const origin = 'http://127.0.0.1:' + Number(process.env.MIRA_WALLET_PORT)
 const button = (page: Page, name: string) => page.locator('[data-action="' + name + '"]')
 
 async function openTestWallet(page: Page) {
-  const popup = page.context().waitForEvent('page')
-  await button(page, 'pay').click()
-  const wallet = await popup
-  await expect(wallet.getByRole('button', { name: '模拟支付成功' })).toBeVisible()
-  expect(await wallet.evaluate(() => window.opener === null)).toBe(true)
-  expect(page.url()).toContain('/tarot/mira/')
   await expect(page.locator('#mn-checkout-sheet[open]')).toBeVisible()
-  return wallet
+  await button(page, 'pay').click()
+  await expect(page.getByRole('button', { name: '模拟支付成功' })).toBeVisible()
+  expect(page.url()).toContain('/api/tarot/payment/test-wallet/')
+  expect(page.context().pages()).toHaveLength(1)
 }
 
-async function returnToChat(page: Page, wallet: Page, paid: boolean) {
-  if (paid) await wallet.getByRole('button', { name: '模拟支付成功' }).click()
-  else await wallet.getByRole('link', { name: '返回报告（未付款）' }).click()
-  await wallet.waitForURL(url => url.pathname === '/tarot/mira/')
-  await wallet.close()
-  await page.bringToFront()
-  // Headless browsers can keep all tabs visible.
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+async function returnToChat(page: Page, paid: boolean) {
+  if (paid) await page.getByRole('button', { name: '模拟支付成功' }).click()
+  else await page.getByRole('link', { name: '返回报告（未付款）' }).click()
+  await page.waitForURL(url => url.pathname === '/tarot/mira/')
+  expect(page.context().pages()).toHaveLength(1)
 }
 
 // The guard, checkout and wallet returns share the payment endpoint's 30 requests/minute.
@@ -169,8 +163,8 @@ test('unpaid return, same TrueMoney order, verified unlock and cross-browser rec
   await expect(button(page, 'pay')).toContainText('฿32')
   const original = await page.locator('.mn-insight').textContent()
   expect(calls).toHaveLength(0)
-  const firstWallet = await openTestWallet(page)
-  await returnToChat(page, firstWallet, false)
+  await openTestWallet(page)
+  await returnToChat(page, false)
   await expect(button(page, 'pay')).toContainText(words.zh.resumePay)
   expect(page.url().includes('payment-return')).toBe(false)
   await expect(page.locator('[data-remainder]:visible')).toHaveCount(0)
@@ -179,8 +173,8 @@ test('unpaid return, same TrueMoney order, verified unlock and cross-browser rec
   expect(calls).toHaveLength(1)
   expect(resumes).toHaveLength(0)
   const single = await page.getByLabel('LINE Pay').count() === 0
-  const resumedWallet = await openTestWallet(page)
-  const returned = await resumedWallet.getByRole('link').getAttribute('href')
+  await openTestWallet(page)
+  const returned = await page.getByRole('link').getAttribute('href')
   if (single) {
     expect(calls).toHaveLength(1)
     expect(resumes).toEqual([{report_id:calls[0].report_id, request_key:calls[0].request_key}])
@@ -190,7 +184,7 @@ test('unpaid return, same TrueMoney order, verified unlock and cross-browser rec
     expect(resumes).toHaveLength(0)
   }
   expect(calls[0].method).toBe('FM_ANTOM_TRUEMONEY')
-  await returnToChat(page, resumedWallet, true)
+  await returnToChat(page, true)
   await expect(page.locator('[data-report-summary]')).toBeVisible()
   await expect(page.locator('[data-remainder]:visible')).toHaveCount(3)
   await expect(page.locator('.mn-insight')).toHaveText(original!)
@@ -253,9 +247,9 @@ test('two free replies then five paid AI pairs, including a lost response and a 
   try {
     await checkout(page, 'zh', free)
     await expect(page.getByText(words.zh.chatBenefit(limit))).toBeVisible()
-    const wallet = await openTestWallet(page)
-    const target = await wallet.getByRole('link').getAttribute('href')
-    await returnToChat(page, wallet, true)
+    await openTestWallet(page)
+    const target = await page.getByRole('link').getAttribute('href')
+    await returnToChat(page, true)
     const input = page.locator('#mn-own-question')
     const remaining = page.locator('[data-chat-remaining]')
     await expect(remaining).toHaveText(words.zh.chatLeft(limit))
@@ -310,9 +304,9 @@ test('Thai mobile checkout sends LINE Pay and verifies the saved report', async 
   await page.getByLabel('LINE Pay').check()
   expect(await page.locator('dialog[open]').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true)
   const submitted = page.waitForRequest(req=>req.url().endsWith('payment?entry=mira'))
-  const wallet = await openTestWallet(page)
+  await openTestWallet(page)
   expect((await submitted).postDataJSON().method).toBe('FM_ANTOM_LINEPAY')
-  await returnToChat(page, wallet, true)
+  await returnToChat(page, true)
   await expect(page.locator('[data-report-summary]')).toBeVisible()
   await expect(page.locator('[data-locale="th"]')).toHaveAttribute('aria-pressed','true')
   await expect(page.locator('[data-report-next-step]')).toBeVisible()
@@ -381,9 +375,9 @@ test('Mira separates status failures and counts each support link activation onc
   })
   await context.route('https://**/*', route => route.abort('blockedbyclient'))
   await checkout(page)
-  const wallet = await openTestWallet(page)
+  await openTestWallet(page)
   await page.route('**/api/tarot/payment/status?check=true', route => route.abort('failed'), {times: 2})
-  await returnToChat(page, wallet, false)
+  await returnToChat(page, false)
   await expect(button(page, 'line-support')).toBeVisible()
   await expect.poll(() => count('payment_auto_check_error')).toBe(1)
   expect(count('payment_check')).toBe(0)
@@ -445,7 +439,7 @@ for (const lang of ['zh', 'th'] as const) {
     expect(paths).toEqual(['?entry=mira','/status?check=true&resume_wallet=true'])
     if (lang === 'zh') {
       await expect(pay).toHaveAttribute('href',wallets[0])
-      await expect(pay).toHaveAttribute('target','_blank')
+      expect(await pay.getAttribute('target')).toBeNull()
       await openTestWallet(page)
       expect(wallets).toEqual([wallets[0],wallets[0]])
       expect(paths).toHaveLength(2)
@@ -526,13 +520,13 @@ test('single TrueMoney checks the original receipt without creating another orde
   expect(paths).toEqual(['?entry=mira','/status?check=true','/resume','/resume','/resume'])
 })
 
-test('Mira opens the wallet tab before the response and checks once when the chat returns', async ({page, context}) => {
+test('Mira waits in chat, navigates in place and checks once on Back', async ({page, context}) => {
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const paths: string[] = []
   const url = origin + '/api/tarot/payment/test-wallet/' + 'a'.repeat(32)
-  await context.route(url, route => route.fulfill({contentType:'text/html',body:'<h1>Test wallet</h1>'}))
   await page.route('**/api/tarot/payment**', async route => {
+    if (route.request().url() === url) return route.fulfill({contentType:'text/html',body:'<h1>Test wallet</h1>'})
     if (route.request().method() === 'GET') return route.continue()
     const path = route.request().url().split('/payment').pop()!
     paths.push(path)
@@ -542,23 +536,19 @@ test('Mira opens the wallet tab before the response and checks once when the cha
     return route.fulfill({json:{...order,state:'pending',wallet_state:'resume',wallet_method:'FM_ANTOM_TRUEMONEY',redirect_url:url}})
   })
   await checkout(page)
-  const popup = context.waitForEvent('page')
+  let popups = 0
+  context.on('page', () => popups++)
   await button(page,'pay').click()
-  const wallet = await popup
-  await expect(wallet.getByRole('status')).toContainText('正在打开钱包')
-  await page.evaluate(() => {
-    Object.defineProperty(document,'hidden',{configurable:true,value:true})
-    document.dispatchEvent(new Event('visibilitychange'))
-  })
+  await expect(button(page,'pay')).toBeDisabled()
+  await expect(button(page,'pay')).toContainText(words.zh.launch)
+  expect(page.url()).toContain('/tarot/mira/')
+  expect(context.pages()).toHaveLength(1)
   release()
-  await expect(wallet.getByRole('heading')).toHaveText('Test wallet')
+  await page.waitForURL(url)
+  await expect(page.getByRole('heading', {name:'Test wallet'})).toBeVisible()
+  expect(popups).toBe(0)
   expect(paths).toEqual(['?entry=mira'])
-  await wallet.close()
-  await page.evaluate(() => {
-    Reflect.deleteProperty(document,'hidden')
-    document.dispatchEvent(new Event('visibilitychange'))
-    window.dispatchEvent(new Event('focus'))
-  })
+  await page.goBack()
   await expect(page.getByText(words.zh.paidWaiting)).toBeVisible()
   expect(paths).toEqual(['?entry=mira','/status?check=true'])
 })
@@ -579,13 +569,9 @@ test('a double tap starts once, closing cancels late navigation and restoring ch
   await checkout(page)
   await button(page,'pay').dblclick({delay:30})
   await expect.poll(() => paths.length).toBe(1)
-  await expect.poll(() => page.context().pages().length).toBe(2)
-  const waiting = page.context().pages().find(tab => tab !== page)!
-  await expect(waiting.getByRole('status')).toContainText('正在打开钱包')
-  expect(await waiting.evaluate(() => window.opener === null)).toBe(true)
+  expect(page.context().pages()).toHaveLength(1)
   await expect(button(page,'pay')).toBeDisabled()
   await button(page,'checkout-return').click()
-  await expect.poll(() => waiting.isClosed()).toBe(true)
   finish()
   await button(page,'checkout').click()
   await expect(button(page,'pay')).toContainText(words.zh.resumePay)

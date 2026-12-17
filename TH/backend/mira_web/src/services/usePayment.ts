@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { openWalletTab, type WalletTab } from '../../../walletTab'
 import type { Turn } from '../components/Conversation'
 import type { Language } from '../content'
 import { checkCardProgress, checkedReports, localReports, usesAiReport, type LibraryReading, type Reports } from './reading'
@@ -28,7 +27,6 @@ export function usePayment(result?: LibraryReading) {
   const language = useRef(restored?.saved?.language)
   const operation = useRef<Operation>()
   const navigation = useRef(false)
-  const openingTab = useRef<WalletTab>(null)
   const handoff = useRef<number>()
   const returned = useRef(false)
   const [link, setLink] = useState<CheckedLink>()
@@ -125,8 +123,6 @@ export function usePayment(result?: LibraryReading) {
   }, [accept])
 
   const cancelNavigation = useCallback(() => {
-    openingTab.current?.cancel()
-    openingTab.current = null
     navigation.current = false
     setLink(undefined)
     if (handoff.current !== undefined) {
@@ -148,8 +144,6 @@ export function usePayment(result?: LibraryReading) {
   useEffect(() => {
     if (!id && !restored) return
     function resume() {
-      // Switching to our own waiting tab must not cancel the pending payment request.
-      if (openingTab.current?.waiting()) return
       if (document.hidden) return cancelNavigation()
       if (!proof.current) return
       cancelNavigation()
@@ -217,11 +211,7 @@ export function usePayment(result?: LibraryReading) {
     }
     handoff.current = window.setTimeout(verify, target.order.wallet_method === 'FM_ANTOM_TRUEMONEY' ? 5000 : 8000)
     if (native) return
-    try {
-      const tab = openingTab.current
-      if (!tab) location.assign(target.url)
-      else if (!tab.navigate(target.url)) cancelNavigation()
-    }
+    try { location.assign(target.url) }
     catch {
       window.clearTimeout(handoff.current)
       handoff.current = window.setTimeout(verify, 0)
@@ -249,9 +239,7 @@ export function usePayment(result?: LibraryReading) {
     proof.current = key
     operation.current = 'start'
     navigation.current = true
-    const tab = openWalletTab(lang)
-    openingTab.current = tab
-    const active = () => navigation.current && (tab ? tab.waiting() : !document.hidden)
+    const active = () => navigation.current && !document.hidden
     setLink(undefined)
     deadline.current = Date.now() + 300000
     setBusy('start')
@@ -299,8 +287,6 @@ export function usePayment(result?: LibraryReading) {
       failed = true
     }
     finally {
-      tab?.cancel()
-      if (openingTab.current === tab) openingTab.current = null
       operation.current = undefined
       if (handoff.current === undefined) setBusy(undefined)
     }

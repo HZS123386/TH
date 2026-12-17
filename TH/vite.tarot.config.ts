@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const tarotRoot = path.join(projectRoot, 'backend', 'tarot_web');
 const reactRoot = path.join(tarotRoot, 'react');
 const buildRoot = path.join(tarotRoot, 'dist');
+const base = '/tarot/';
 const domainFiles = [
   'content.js',
   'card-images.js',
@@ -72,6 +73,21 @@ function tarotAssets(): Plugin {
         this.emitFile({ type: 'asset', fileName: file, source: sources[domainFiles.indexOf(file)] });
       }
     },
+    transformIndexHtml(_, { bundle, chunk }) {
+      const domain = bundle?.['tarot-domain.js'];
+      if (!domain || domain.type !== 'asset' || !chunk) throw new Error('Missing tarot runtime or entry');
+      // Preload and execute the same bytes, even when a cache ignores query parameters.
+      const digest = createHash('sha256').update(domain.source);
+      const version = digest.copy().update(chunk.fileName).digest('hex').slice(0, 16);
+      return [{
+        tag: 'link', injectTo: 'head-prepend',
+        attrs: {
+          id: 'tarot-domain', rel: 'preload', as: 'script',
+          href: `${base}tarot-domain.js?v=${version}`,
+          integrity: `sha256-${digest.digest('base64')}`,
+        },
+      }];
+    },
     async writeBundle({ dir = buildRoot }, bundle) {
       const assets = await assetFiles(path.join(tarotRoot, 'assets'));
       for (const asset of assets) {
@@ -112,7 +128,7 @@ function tarotAssets(): Plugin {
 
 export default defineConfig({
   root: reactRoot,
-  base: '/tarot/',
+  base,
   preview: { proxy: apiProxy ? { '/api': apiProxy, '/health': apiProxy, '/ready': apiProxy } : undefined },
   plugins: [react(), tarotAssets()],
   css: {

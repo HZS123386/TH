@@ -30,13 +30,16 @@
         request.onsuccess=()=>{
           receipt=request.result??candidate;
           if(!request.result&&candidate)receipts.add(candidate,reportId);
-          else if(candidate&&candidate.key===receipt?.key&&receipt.question===undefined&&candidate.question!==undefined){
-            // Complete the first-pick key once, including a deliberately empty question.
-            receipt={...receipt,question:candidate.question,language:candidate.language};
-            receipts.put(receipt,reportId);
-          }else if(candidate?.key===receipt?.key&&candidate?.orderAmount&&candidate.orderAmount!==receipt.orderAmount){
-            receipt={...receipt,orderAmount:candidate.orderAmount};
-            receipts.put(receipt,reportId);
+          else if(candidate&&candidate.key===receipt.key){
+            // A first pick or an older tab may have saved only part of this receipt.
+            const next={...receipt};
+            if(typeof receipt.question!=='string'&&typeof candidate.question==='string')next.question=candidate.question;
+            if(!['zh','th'].includes(receipt.language)&&['zh','th'].includes(candidate.language))next.language=candidate.language;
+            if(candidate.orderAmount)next.orderAmount=candidate.orderAmount;
+            if(next.question!==receipt.question||next.language!==receipt.language||next.orderAmount!==receipt.orderAmount){
+              receipt=next;
+              receipts.put(receipt,reportId);
+            }
           }
         };
         transaction.oncomplete=()=>resolve(receipt);
@@ -76,7 +79,8 @@
   }
 
   function paymentPayload(report){
-    const {question,language}=report.checkoutReceipt;
+    const question=report.checkoutReceipt.question??report.question;
+    const language=report.checkoutReceipt.language??report.language;
     return {...paymentReportKey(report),...reportCards(report),question,language,
       ...(report.background && !report.drawReference ? {background:report.background} : {}),
       ...(report.drawReference ? {draw_reference:report.drawReference} : {})};

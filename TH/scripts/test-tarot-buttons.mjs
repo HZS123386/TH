@@ -132,14 +132,9 @@ async function waitFor(check) {
   while(!check()) {assert.ok(Date.now()<end,'Tracking did not arrive within 5 seconds');await new Promise(resolve=>setTimeout(resolve,30));}
 }
 async function walletPage(page,url) {
-  const matches=()=>page.context().pages().filter(other=>other!==page&&
-    (url?other.url()===url:other.url().startsWith('https://wallet.test/')));
-  await expect.poll(()=>matches().length,{timeout:10000}).toBe(1);
-  const wallet=matches()[0];
-  assert.ok(page.url().startsWith(origin+'/tarot/'),'The report tab must stay open');
-  await expect(wallet.getByRole('heading',{name:'Test wallet only'})).toBeVisible();
-  assert.equal(await wallet.evaluate(()=>window.opener===null),true);
-  return wallet;
+  await page.waitForURL(url??'https://wallet.test/**',{timeout:10000});
+  await expect(page.getByRole('heading',{name:'Test wallet only'})).toBeVisible();
+  assert.equal(page.context().pages().length,1,'Payment must stay in the same tab');
 }
 async function assertControls(page) {
   const controls=await page.locator('button,a,summary,input[type=radio],input[type=checkbox]').evaluateAll(nodes=>
@@ -1573,6 +1568,100 @@ for(const scenario of ['ready','in flight','disabled','editable','cards first','
   }finally{releaseSave();releasePrepare();await context.close()}
 });
 
+test('tarot: the payment runtime executes the versioned preload',async()=>{
+  const {context,page,errors}=await freshPage();
+  const requests=[];
+  page.on('request',request=>{
+    if(new URL(request.url()).pathname==='/tarot/tarot-domain.js')requests.push(request.url());
+  });
+  try{
+    await page.goto(origin+'/tarot/');
+    await page.waitForFunction(()=>Boolean(window.TarotLine));
+    const link=page.locator('link#tarot-domain[rel="preload"][as="script"]');
+    const href=await link.getAttribute('href');
+    assert.match(href,/^\/tarot\/tarot-domain\.js\?v=[a-f0-9]{16}$/);
+    const script=page.locator('script[src*="tarot-domain.js"]');
+    await expect(script).toHaveAttribute('src',origin+href);
+    await expect(script).toHaveAttribute('integrity',await link.getAttribute('integrity'));
+    assert.deepEqual([...new Set(requests)],[origin+href]);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+test('tarot: rejects a stale payment runtime served under the new version',async()=>{
+  const {context,page}=await freshPage();
+  try{
+    await page.route(/\/tarot\/tarot-domain\.js\?v=/,route=>route.fulfill({
+      contentType:'text/javascript',body:'window.staleRuntimeExecuted=true;',
+    }));
+    await page.goto(origin+'/tarot/');
+    await expect(button(page,'startup_reload')).toBeVisible();
+    assert.equal(await page.evaluate(()=>Boolean(window.staleRuntimeExecuted)),false);
+  }finally{await context.close()}
+});
+
+for(const [scenario,partial,language] of [
+  ['key only',{},'zh'],
+  ['missing question',{language:'th'},'th'],
+  ['missing language',{question:'Frozen question'},'th'],
+  ['empty question',{question:''},'zh'],
+  ['same key in saved report',{},'th'],
+  ['different key in saved report',{},'zh'],
+  ['preparation disabled',{question:null,language:null},'zh'],
+])test(`tarot: repairs a cached checkout with ${scenario} without replacing the order`,async()=>{
+  const key='a'.repeat(32);
+  const canPrepare=scenario!=='preparation disabled';
+  const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
+  const seed={...report,drawReference,
+    ...(scenario==='missing language'?{language:'th'}:{}),
+    ...(scenario.endsWith('key in saved report')?{checkoutReceipt:{
+      key:scenario.startsWith('same')?key:'b'.repeat(32),question:'Saved question',language:'th',
+    }}:{})};
+  const question=partial.question??(seed.checkoutReceipt?.key===key?seed.checkoutReceipt.question:report.question);
+  const {context,page,errors}=await freshPage(seed);
+  const prepared={state:'prepared',amount:3200,order_reference:'123456789012',quote_expires_in:60};
+  const preparations=[],payments=[],recoveries=[];
+  try{
+    await page.goto(origin+'/tarot/?lang=zh');
+    await page.waitForFunction(()=>Boolean(window.TarotLine));
+    await page.evaluate(async ({id,receipt})=>{
+      await window.TarotLine.checkoutReceipt(id,receipt);
+    },{id:report.id,receipt:{key,orderAmount:3200,...partial}});
+    await page.route('**/api/tarot/payment/status',route=>{
+      if(route.request().postDataJSON().draw_reference)recoveries.push(route.request().postDataJSON());
+      return route.fulfill({json:prepared});
+    });
+    await page.route('**/api/tarot/payment/prepare',route=>{
+      preparations.push(route.request().postDataJSON());
+      return route.fulfill({json:prepared});
+    });
+    await page.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:canPrepare}});
+      payments.push(route.request().postDataJSON());
+      return route.fulfill({json:{...pendingPayment,order_reference:prepared.order_reference,redirect_url:'https://wallet.test/checkout'}});
+    });
+    await page.goto(origin+'/tarot/?lang='+(scenario==='key only'?'th':'zh')+'#report/'+report.id);
+    if(canPrepare){
+      await waitFor(()=>preparations.length===1);
+      const expected={key,question,language,orderAmount:3200};
+      assert.deepEqual(await page.evaluate(id=>window.TarotLine.checkoutReceipt(id),report.id),expected);
+    }
+    await button(page,'payment_open').click();
+    await walletPage(page,'https://wallet.test/checkout');
+    assert.equal(preparations.length,canPrepare?1:0);
+    assert.equal(payments.length,1);
+    for(const body of [...preparations,...payments]){
+      assert.equal(body.report_id,report.id);
+      assert.equal(body.request_key,key);
+      assert.equal(body.question,question);
+      assert.equal(body.language,language);
+      assert.deepEqual(body.draw_reference,drawReference);
+    }
+    assert.deepEqual(recoveries,[]);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
 for(const stage of ['draw','report'])test(`tarot: restores a missing payment key from the saved ${stage}`,async()=>{
   const prepared={state:'prepared',amount:3200,order_reference:'123456789012',quote_expires_in:60};
   const recoveryKey='restore-'+'c'.repeat(64);
@@ -1829,7 +1918,7 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
       }
       if(scenario==='native click'){
         assert.equal(await pay.evaluate(node=>node.tagName),'A');
-        await expect(pay).toHaveAttribute('target','_blank');
+        assert.equal(await pay.getAttribute('target'),null);
         assert.equal(await pay.innerText(),label);
         const box=await pay.boundingBox();
         assert.ok(Math.abs(box.height-originalBox.height)<=1&&Math.abs(box.width-originalBox.width)<=1);
@@ -2017,7 +2106,6 @@ for(const cancellation of ['pagehide','hidden','leave','dialog'])test(`tarot: ea
       return route.fulfill({json:{...pendingPayment,redirect_url:'https://wallet.test/checkout'}});
     });
     const language=cancellation==='pagehide'?'th':'zh';
-    if(cancellation==='hidden')await page.addInitScript(()=>{window.open=()=>null});
     await page.goto(origin+'/tarot/?lang='+language+'#report/'+report.id);
     await waitFor(()=>receiptKey);
     await button(page,'payment_open').click();
@@ -2044,7 +2132,7 @@ for(const cancellation of ['pagehide','hidden','leave','dialog'])test(`tarot: ea
   }finally{finishPreparation();await context.close()}
 });
 
-for(const cancellation of ['hidden','dialog','closed tab','repurposed tab'])test(`tarot: a late wallet response after ${cancellation} is saved without navigating`,async()=>{
+for(const cancellation of ['hidden','dialog','pagehide'])test(`tarot: a late wallet response after ${cancellation} is saved without navigating`,async()=>{
   const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
   const {context,page,errors}=await freshPage({...report,drawReference});
   let releasePayment,payments=0,navigations=0;
@@ -2057,19 +2145,12 @@ for(const cancellation of ['hidden','dialog','closed tab','repurposed tab'])test
       return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
     });
     await context.route('https://wallet.test/checkout',route=>{navigations++;return route.fulfill({body:'wallet'})});
-    if(cancellation==='hidden')await page.addInitScript(()=>{window.open=()=>null});
     await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
     await button(page,'payment_open').click();
     if(cancellation==='dialog')await button(page,'payment_submit').click();
     await waitFor(()=>payments===1);
     if(cancellation==='dialog')await button(page,'payment_close').click();
-    else if(cancellation.endsWith('tab')){
-      await expect.poll(()=>context.pages().length).toBe(2);
-      const waiting=context.pages().find(tab=>tab!==page);
-      await expect(waiting.getByRole('status')).toContainText('正在打开钱包');
-      if(cancellation==='closed tab')await waiting.close();
-      else await waiting.goto(origin+'/destination/');
-    }
+    else if(cancellation==='pagehide')await restoreFromPageCache(page);
     else await page.evaluate(()=>{
       Object.defineProperty(document,'hidden',{configurable:true,value:true});
       document.dispatchEvent(new Event('visibilitychange'));
@@ -2080,13 +2161,12 @@ for(const cancellation of ['hidden','dialog','closed tab','repurposed tab'])test
     assert.equal(payments,1);
     assert.equal(navigations,0);
     assert.ok(page.url().startsWith(origin));
-    if(cancellation==='repurposed tab')assert.equal(context.pages().find(tab=>tab!==page).url(),origin+'/destination/');
-    else await expect.poll(()=>context.pages().length).toBe(1);
+    assert.equal(context.pages().length,1);
     assert.deepEqual(errors,[]);
   }finally{releasePayment();await context.close()}
 });
 
-test('tarot: wallet tab opens before the link, then the original report checks on return',async()=>{
+test('tarot: waits on the report, opens the wallet in place and checks once on Back',async()=>{
   const {context,page,errors}=await freshPage(report);
   let release,posts=0,checks=0;
   const gate=new Promise(resolve=>{release=resolve});
@@ -2104,34 +2184,31 @@ test('tarot: wallet tab opens before the link, then the original report checks o
       return route.fulfill({json:{...order,state:'paid_generating'}});
     });
     await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
-    const opened=context.waitForEvent('page');
+    let popups=0;
+    context.on('page',()=>popups++);
     await button(page,'payment_open').click();
-    const waiting=await opened;
-    await expect(waiting.getByRole('status')).toContainText('正在打开钱包');
-    await page.evaluate(()=>{
-      Object.defineProperty(document,'hidden',{configurable:true,value:true});
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
+    await expectDirectPaymentPreparing(page);
+    assert.equal(context.pages().length,1);
+    assert.equal(new URL(page.url()).hash,'#report/'+report.id);
     release();
-    assert.equal(await walletPage(page,'https://wallet.test/checkout'),waiting);
+    await walletPage(page,'https://wallet.test/checkout');
+    assert.equal(popups,0);
     assert.equal(checks,0);
-    await waiting.close();
-    await page.evaluate(()=>{
-      delete document.hidden;
-      document.dispatchEvent(new Event('visibilitychange'));
-      window.dispatchEvent(new Event('focus'));
-    });
+    await page.goBack();
+    await waitFor(()=>checks===1);
     await expect(button(page,'payment_open')).toHaveCount(0);
     assert.deepEqual([posts,checks],[1,1]);
     assert.deepEqual(errors,[]);
   }finally{release();await context.close()}
 });
 
-test('tarot: a blocked popup reuses the current tab without posting twice',async()=>{
+test('tarot: direct payment never requests a popup or posts twice',async()=>{
   const {context,page}=await freshPage(report);
   let posts=0;
   try{
-    await page.addInitScript(()=>{window.open=()=>null});
+    let openCalls=0;
+    await page.exposeFunction('recordPopup',()=>{openCalls++});
+    await page.addInitScript(()=>{window.open=()=>{void window.recordPopup();return null}});
     await page.route(paymentRoute,route=>{
       if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
       posts++;
@@ -2141,6 +2218,7 @@ test('tarot: a blocked popup reuses the current tab without posting twice',async
     await button(page,'payment_open').click();
     await page.waitForURL('https://wallet.test/pay');
     assert.equal(context.pages().length,1);
+    assert.equal(openCalls,0);
     assert.equal(posts,1);
   }finally{await context.close()}
 });
@@ -2184,7 +2262,7 @@ for(const {name,testMode,localLiveMode,redirect,allowed} of [
     await button(page,'payment_open').click();
     if(allowed){
       await walletPage(page,redirectUrl);
-      assert.equal(page.url(),reportUrl);
+      assert.equal(page.url(),redirectUrl);
       assert.equal(walletRequests,1);
     }else{
       await expect(page.locator('.report-purchase-bar')).toContainText('暂时无法打开付款，请稍后再试。');
@@ -2445,14 +2523,8 @@ for(const scenario of ['30-second report delay','existing order','preparation in
     if(prepareEarly){
       await waitFor(()=>pixels.length===1);
       assert.equal(submissions.length,0,'The click must join preparation before submitting payment');
-      await expect.poll(()=>context.pages().length).toBe(2);
-      const waiting=context.pages().find(tab=>tab!==page);
-      await expect(waiting.getByRole('status')).toContainText('正在打开钱包');
-      assert.equal(await waiting.evaluate(()=>window.opener===null),true);
-      await page.evaluate(()=>{
-        Object.defineProperty(document,'hidden',{configurable:true,value:true});
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
+      assert.equal(context.pages().length,1);
+      await expectDirectPaymentPreparing(page);
       assert.equal(pixels[0].searchParams.get('id'),'1021036334378854');
       assert.equal(pixels[0].searchParams.get('ev'),'InitiateCheckout');
       finishPreparation();
@@ -2470,7 +2542,7 @@ for(const scenario of ['30-second report delay','existing order','preparation in
       assert.equal(previewRequests,1);
       assert.equal(previewResponded,false);
     }
-    assert.equal(popups,1);
+    assert.equal(popups,0);
     await waitFor(()=>clicks(visitor,'payment_open').length===1);
     assert.equal(clicks(visitor,'payment_submit').length,0);
     assert.deepEqual(errors,[]);
@@ -2522,11 +2594,14 @@ for(const refresh of [false,true])test(`tarot: uses the stored order amount afte
       await page.reload();
       await expect(pay).toContainText('32泰铢');
       await expect(pay).toBeEnabled();
+      // The stored price can render before this document starts its own preparation.
+      await waitFor(()=>preparations===2);
       await page.close();
       page=await context.newPage();
       await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
       pay=button(page,'payment_open');
       await expect(pay).toContainText('32泰铢');
+      await waitFor(()=>preparations===3);
     }else{
       await expect(pay).toContainText('35泰铢');
     }
@@ -2549,9 +2624,9 @@ test('tarot: interrupted preparation reuses its receipt after reconnecting',asyn
   const {context,page}=await freshPage({...report,drawReference});
   const prepared={state:'prepared',amount:3200,order_reference:'123456789012'};
   const keys=[], payments=[];
-  let loads=0;
+  const loads=[];
   try{
-    page.on('load',()=>loads++);
+    page.on('load',()=>loads.push(page.url()));
     await page.route('**/api/tarot/payment/prepare',async route=>{
       keys.push(route.request().postDataJSON().request_key);
       if(keys.length===1){
@@ -2572,7 +2647,7 @@ test('tarot: interrupted preparation reuses its receipt after reconnecting',asyn
     await expect.poll(()=>page.evaluate(async id=>(await window.TarotLine.checkoutReceipt(id))?.orderAmount,report.id)).toBe(3200);
     await button(page,'payment_open').click();
     await walletPage(page);
-    assert.equal(loads,1); // The wallet opens separately without reloading the report.
+    assert.deepEqual(loads,[origin+'/tarot/?lang=zh#report/'+report.id,'https://wallet.test/checkout']);
     assert.deepEqual(keys,[payments[0].request_key,payments[0].request_key]);
     assert.equal(payments.length,1);
   }finally{

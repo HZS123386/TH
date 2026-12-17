@@ -1,6 +1,5 @@
 import {type CSSProperties, type ReactNode, type RefObject, FormEvent, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
-import {openWalletTab,type WalletTab} from '../../../walletTab';
 import miraPortraitUrl from '../../assets/mira-home-cutout.webp';
 import {reportGuide} from './reportGuide';
 
@@ -29,6 +28,7 @@ type DrawDraft = {question:string; topic:string; spreadId:string; background:str
   entryMode?:EntryMode; originalQuestion?:string; deck?:CardPick[]; selected?:number[]; analyticsId?:string};
 export type Report = {
   id:string; topic:string; question:string; spreadId:string; cards:CardPick[]; created:number;
+  language?:Language;
   unlocked:boolean; plan:boolean[]; messages:unknown[];
   checkoutStarted?:boolean;
   checkoutReceipt?:CheckoutReceipt;
@@ -333,8 +333,10 @@ function startPixel() {
 }
 
 function loadDomain() {
-  const ready = () => Boolean(window.TarotCore && window.TarotReading && window.TAROT_CONTENT);
+  const ready = () => Boolean(window.TarotCore && window.TarotReading && window.TarotLine && window.TAROT_CONTENT);
   if (ready()) return Promise.resolve();
+  const preload = document.querySelector<HTMLLinkElement>('link#tarot-domain');
+  if (!preload?.href) return Promise.reject(new Error('domain'));
   return new Promise<void>((resolve,reject) => {
     const script = document.createElement('script');
     const finish = (loaded:boolean) => {
@@ -348,7 +350,8 @@ function loadDomain() {
       }
     };
     const timeout = window.setTimeout(() => finish(false),15000);
-    script.src = `${import.meta.env.BASE_URL}tarot-domain.js`;
+    script.integrity = preload.integrity;
+    script.src = preload.href;
     script.async = true;
     script.onload = () => finish(ready());
     script.onerror = () => finish(false);
@@ -1078,17 +1081,25 @@ async function prepareFirstPick(preparation:CheckoutPreparation,reference:DrawRe
 async function claimCheckoutReceipt(preparation:CheckoutPreparation,report:Report,language:Language,receipt?:CheckoutReceipt) {
   await preparation.firstPick;
   const line=window.TarotLine;
-  const saved=readSavedState(STORAGE_KEY).reports;
-  const known=receipt??preparation.receipt??(Array.isArray(saved)?saved.find(item=>item.id===report.id)?.checkoutReceipt:undefined)
+  const {reports}=readSavedState(STORAGE_KEY);
+  const saved=Array.isArray(reports)?reports.find(item=>item.id===report.id):undefined;
+  const known=receipt??preparation.receipt??saved?.checkoutReceipt??report.checkoutReceipt
     ??(report.drawReference?.report_id===report.id?await recoverDrawReceipt(preparation,report.drawReference):undefined);
-  const candidate={...known,key:known?.key||line.newRequestKey(),
-    question:known?.question??report.question,language:known?.language??language};
+  const complete=(value:CheckoutReceipt)=>{
+    const copy=[saved?.checkoutReceipt,report.checkoutReceipt].find(item=>item?.key===value.key);
+    const question=[value.question,copy?.question].find(item=>typeof item==='string')??report.question;
+    const original=[value.language,copy?.language,report.language,saved?.language].find(item=>item==='zh'||item==='th');
+    return {...value,question,language:original??language};
+  };
+  const candidate=complete(known?.key?known:{key:line.newRequestKey()});
   const claimed=await line.checkoutReceipt(report.id,candidate).catch(error=>{
     if(!known?.key)throw error;
     return candidate;
   });
-  if(claimed)preparation.receipt=claimed;
-  return claimed;
+  // A legacy store or another tab can return only the original payment key.
+  if(!claimed?.key)return;
+  preparation.receipt=complete(claimed);
+  return preparation.receipt;
 }
 
 function checkoutReadingLanguage(report:Report,language:Language){
@@ -1231,7 +1242,6 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
   const dialogCycle=useRef(0);
   const purchaseButton=useRef<HTMLButtonElement>(null);
   const navigationTimer=useRef<number|undefined>(undefined);
-  const openingTab=useRef<WalletTab>(null);
   const preparation=useMemo<CheckoutPreparation>(()=>drawPreparation??{},[drawPreparation]);
   const walletPrefetch=useRef<WalletPrefetch|null>(null);
   const [readyWallet,setReadyWallet]=useState<WalletPrefetch|null>(null);
@@ -1450,7 +1460,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
     if(!previewPainted||!hasPreview||!canPrepare||!options||!options.wallet_prefetch_enabled
       ||options.methods?.length!==1||options.methods[0]!=='FM_ANTOM_TRUEMONEY'
       ||report.checkoutStarted||payment?.state!=='prepared'||!payment.order_reference
-      ||!receipt?.key||receipt.question===undefined)return;
+      ||!receipt?.key||typeof receipt.question!=='string'||!receipt.language)return;
     const reference=payment.order_reference;
     const prefetch=()=>{
       if(document.visibilityState!=='visible'||document.hidden||!navigator.onLine||!mounted.current
@@ -1491,8 +1501,6 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
   },[readyWallet]);
 
   function cancelAutomaticPayment() {
-    openingTab.current?.cancel();
-    openingTab.current=null;
     paymentIntentEpoch.current++;
     if(!paymentSubmitted.current){
       operation.current=false;
@@ -1509,8 +1517,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
       setResumeAt(0);
     };
     const cancel=()=>{invalidate();cancelAutomaticPayment()};
-    // The waiting tab can hide the report before checkout has returned its link.
-    const onHidden=()=>{if(document.hidden&&!openingTab.current?.waiting())cancel()};
+    const onHidden=()=>{if(document.hidden)cancel()};
     const onStorage=(event:StorageEvent)=>{
       if(event.key===null||(event.key===STORAGE_KEY&&(!event.newValue||event.newValue.includes(report.id))))invalidate();
     };
@@ -1518,8 +1525,6 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
     window.addEventListener('pagehide',cancel);
     document.addEventListener('visibilitychange',onHidden);
     return()=>{
-      openingTab.current?.cancel();
-      openingTab.current=null;
       paymentIntentEpoch.current++;
       window.removeEventListener('storage',onStorage);
       window.removeEventListener('pagehide',cancel);
@@ -1773,14 +1778,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
     },channel==='FM_ANTOM_TRUEMONEY'?5000:8000);
     // A real link follows its href as the browser's default click action.
     if(viaLink)return;
-    try {
-      const tab=openingTab.current;
-      if(!tab)location.assign(redirect.href);
-      else if(!tab.navigate(redirect.href)){
-        window.clearTimeout(navigationTimer.current);
-        clearWalletHandoff();
-      }
-    }
+    try { location.assign(redirect.href) }
     catch {
       window.clearTimeout(navigationTimer.current);
       fallback('wallet_navigation_rejected');
@@ -1808,9 +1806,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
     const actionId=++paymentAction.current;
     const intent=++paymentIntentEpoch.current;
     paymentSubmitted.current=false;
-    const tab=action==='create'?openWalletTab(language):null;
-    openingTab.current=tab;
-    const intentActive=()=>mounted.current&&intent===paymentIntentEpoch.current&&(tab?tab.waiting():!document.hidden);
+    const intentActive=()=>mounted.current&&intent===paymentIntentEpoch.current&&!document.hidden;
     const requestedChannel=pickedMethod??(canResumeWallet?payment?.wallet_method:methods[0]);
     const switching=action==='create'&&(canRetryWallet||Boolean(payment?.wallet_method&&payment.wallet_method!==requestedChannel));
     setPaymentActivity('working');
@@ -1912,7 +1908,6 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
       }
     }catch(error){
       if(!mounted.current||actionId!==paymentAction.current)return;
-      tab?.cancel();
       recordWalletError(error,failureStage,requestedChannel,started,report);
       const latest=checkoutReport.checkoutReceipt?.key&&action==='create'
         ?await line.requestPayment('/status',line.paymentReportKey(checkoutReport),switching?6000:undefined).catch(()=>null):null;
@@ -1925,8 +1920,6 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
         else setError(true);
       }
     }finally{
-      tab?.cancel();
-      if(openingTab.current===tab)openingTab.current=null;
       if(actionId===paymentAction.current){
         operation.current=false;
         paymentSubmitted.current=false;
@@ -1996,7 +1989,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
         ?t('暂未取得新渠道的付款链接。','ยังไม่ได้รับลิงก์ชำระเงินของช่องทางใหม่')
         :t('暂时无法确认原交易的状态，暂时无法切换。','ยังยืนยันสถานะรายการเดิมไม่ได้ จึงยังเปลี่ยนช่องทางไม่ได้');
   const walletLink=walletFallback?.checked&&samePendingWallet(walletFallback,payment)&&
-    <a href={walletFallback.redirect.href} target="_blank" rel="noopener noreferrer" data-tarot-button="payment_resume"
+    <a href={walletFallback.redirect.href} rel="noreferrer" data-tarot-button="payment_resume"
     className="primary full tarot-payment-submit" draggable={false} onAuxClick={event=>event.preventDefault()} onClick={event=>{
       if(!allowWalletTap(event))return;
       const {checked,redirect,channel,order}=walletFallback;
@@ -2215,7 +2208,7 @@ function ReportView({language:siteLanguage,report,onSave,recoveredPayment,pendin
             onClick={()=>void checkPayment(true)}>{t('查询付款结果','ตรวจสอบการชำระเงิน')}</button>}
         {(!chooseMethod&&walletLink)||(directWallet
           ?<a data-tarot-button="payment_open" className="primary full" href={directWallet.redirect.href}
-            target="_blank" rel="noopener noreferrer" draggable={false} onAuxClick={event=>event.preventDefault()}
+            rel="noreferrer" draggable={false} onAuxClick={event=>event.preventDefault()}
             onClick={followWalletLink}>{purchaseLabel}</a>
           :<button data-tarot-button="payment_open" ref={purchaseButton}
           type="button" className="primary full" aria-haspopup={chooseMethod?'dialog':undefined}
@@ -2451,7 +2444,10 @@ function ReadyApp() {
   const requested=new URLSearchParams(location.search).get('lang');
   const stored=useMemo(()=>{
     const current=readSavedState(STORAGE_KEY), original=readSavedState('fate-mira-h5-v1');
-    const reports=[...(Array.isArray(current.reports)?current.reports:[]),...(Array.isArray(original.reports)?original.reports:[])];
+    const reports=[current,original].flatMap(state=>Array.isArray(state.reports)
+      ?state.reports.filter(window.TarotCore.validReport).map(report=>({
+        ...report,language:report.language??state.language??state.lang,
+      })):[]);
     const draft=current.draft;
     if(draft){
       const count=drawSelectionLimit(draft);
@@ -2465,8 +2461,7 @@ function ReadyApp() {
     return {
       language:current.language||original.lang,
       draft,
-      reports:keepReports(reports.filter(window.TarotCore.validReport)
-        .filter((report,index,all)=>all.findIndex(item=>item.id===report.id)===index)),
+      reports:keepReports(reports.filter((report,index,all)=>all.findIndex(item=>item.id===report.id)===index)),
     };
   },[]);
   const [language,setLanguageState]=useState<Language>(requested==='th'||requested==='zh'?requested:stored.language==='zh'?'zh':'th');
@@ -2816,6 +2811,7 @@ function ReadyApp() {
     if(!currentDraft.current)return;
     const report=createDrawReport(current,cards);
     const saved=storedValues.current.reports.find(item=>item.id===report.id);
+    report.language=saved?.language??language;
     if(saved?.checkoutReceipt){
       report.checkoutReceipt=saved.checkoutReceipt;
       report.checkoutStarted=saved.checkoutStarted;
