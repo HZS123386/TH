@@ -30,7 +30,11 @@
         request.onsuccess=()=>{
           receipt=request.result??candidate;
           if(!request.result&&candidate)receipts.add(candidate,reportId);
-          else if(candidate?.key===receipt?.key&&candidate?.orderAmount&&candidate.orderAmount!==receipt.orderAmount){
+          else if(candidate&&candidate.key===receipt?.key&&receipt.question===undefined&&candidate.question!==undefined){
+            // Complete the first-pick key once, including a deliberately empty question.
+            receipt={...receipt,question:candidate.question,language:candidate.language};
+            receipts.put(receipt,reportId);
+          }else if(candidate?.key===receipt?.key&&candidate?.orderAmount&&candidate.orderAmount!==receipt.orderAmount){
             receipt={...receipt,orderAmount:candidate.orderAmount};
             receipts.put(receipt,reportId);
           }

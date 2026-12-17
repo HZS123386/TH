@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hmac
 import json
 import logging
 import mimetypes
@@ -40,7 +42,7 @@ from .bazi_reports import BaziReports
 from .thai_readings import ThaiReports, generate_reading
 from .life_reports import LifeReports, life_report_router
 from .landing_features import LandingFeatures, landing_router, owner_for
-from .tarot_analytics import ACTIVITY_PATH, VISITOR_HEADER, VISITOR_PATTERN, tarot_activity_router
+from .tarot_analytics import ACTIVITY_PATH, PAYMENT_ACTIVITY, VISITOR_HEADER, VISITOR_PATTERN, tarot_activity_router
 from .tarot_readings import TarotReadings, tarot_router
 from .tarot_receipts import tarot_receipt_router
 from .western_app import NOTICE as WESTERN_NOTICE, WesternApp, WesternProfileInput, western_router
@@ -50,6 +52,20 @@ from h5_admin.service import H5Admin, admin_page_router, admin_router
 logger = logging.getLogger(__name__)
 H5_LOGIN_CODE_CLEANUP_INTERVAL = 60
 TAROT_ACTIVITY_NETWORK_LIMIT = 240
+
+
+def tarot_activity_quota(body: bytearray) -> str:
+    """Reserve independent visitor budgets for clicks and audit batches, never mixed traffic."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return ACTIVITY_PATH
+    items = payload.get("observations") if isinstance(payload, dict) else None
+    if isinstance(items, list) and 1 <= len(items) <= 40 and isinstance(items[0], dict):
+        event = items[0].get("event")
+        if event in PAYMENT_ACTIVITY and all(isinstance(item, dict) and item.get("event") == event for item in items):
+            return event
+    return ACTIVITY_PATH
 
 
 async def prune_h5_login_codes(store: Storage, stop: asyncio.Event):
@@ -104,12 +120,6 @@ def create_app(settings: Settings | None = None):
                 await tarot_readings.stop_checkout_jobs()
 
     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
-    if settings.tarot_local_payment_isolated:
-        @app.middleware("http")
-        async def local_payment_test_only(request: Request, call_next):
-            if request.url.hostname not in {"127.0.0.1", "localhost"}:
-                return JSONResponse({"code": "local_test_origin_required"}, status_code=403)
-            return await call_next(request)
     models = CompanionModels(registry)
     roxy = RoxyBazi(settings, store)
     app.state.roxy = roxy
@@ -275,7 +285,7 @@ def create_app(settings: Settings | None = None):
             if tarot_telemetry:
                 visitor = request.headers.get(VISITOR_HEADER, "")
                 if re.fullmatch(VISITOR_PATTERN, visitor):
-                    key = (store.hash(visitor), request.url.path)
+                    key = (store.hash(visitor), tarot_activity_quota(body))
             rate_buckets = tarot_rates if tarot_telemetry else rates
             now = time.monotonic()
             # Keep the prototype limiter bounded, including arbitrary requested paths.
@@ -335,6 +345,37 @@ def create_app(settings: Settings | None = None):
                 "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
             )
         return response
+
+    # Register last so untrusted clients are rejected before body parsing or analytics.
+    if settings.tarot_local_payment_isolated:
+        lan = settings.tarot_live_lan_interface
+        if lan:
+            network = ip_network(lan, strict=False)
+            origin = settings.tarot_sunlands_return_url.removesuffix("/tarot/")
+            credential = b"Basic " + base64.b64encode(("tarot:" + settings.tarot_live_lan_password).encode())
+            expires = time.monotonic() + 7200
+
+        @app.middleware("http")
+        async def local_payment_test_only(request: Request, call_next):
+            if not lan:
+                if request.url.hostname not in {"127.0.0.1", "localhost"}:
+                    return JSONResponse({"code": "local_test_origin_required"}, status_code=403)
+                return await call_next(request)
+
+            try:
+                local = request.client is not None and ip_address(request.client.host) in network
+            except ValueError:
+                local = False
+            if (not local or time.monotonic() >= expires
+                    or f"{request.url.scheme}://{request.url.netloc}" != origin
+                    or (request.method not in ("GET", "HEAD") and request.headers.get("origin") != origin)):
+                return JSONResponse({"code": "local_test_origin_required"}, status_code=403)
+            if not request.url.path.startswith(("/tarot/", "/api/tarot/")):
+                return JSONResponse({"code": "not_found"}, status_code=404)
+            if not hmac.compare_digest(request.headers.get("authorization", "").encode(), credential):
+                return JSONResponse({"code": "login_required"}, status_code=401,
+                                    headers={"WWW-Authenticate": 'Basic realm="Tarot LAN"', "Cache-Control": "no-store"})
+            return await call_next(request)
 
     def token_value(authorization: str | None):
         if not authorization or not authorization.startswith("Bearer "):
@@ -799,6 +840,10 @@ def create_app(settings: Settings | None = None):
     # Serve the landing build alongside its existing calculation API, on one origin.
     if settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
         app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
+
+    mira_build = Path(__file__).resolve().parents[1] / "mira_web" / "dist"
+    if tarot_readings.library_enabled and (mira_build / "index.html").is_file():
+        app.mount("/tarot/mira", LandingStaticFiles(directory=mira_build, html=True), name="mira")
 
     tarot_build = Path(__file__).resolve().parents[1] / "tarot_web" / "dist"
     if (tarot_build / "index.html").is_file():

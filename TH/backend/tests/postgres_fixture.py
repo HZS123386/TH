@@ -1,6 +1,6 @@
 """A clean PostgreSQL schema for tests and synthetic evaluations."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
 import sys
@@ -57,11 +57,39 @@ def isolated_database(revision="head"):
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
+def mira_settings(database_url, *, ai_report=False, wallet_port=None):
+    from backend.app.config import PROVIDER_URLS, ProviderConfig, Settings
+
+    wallet = {} if wallet_port is None else dict(
+        tarot_checkout_enabled=True, tarot_payment_test_mode=True, tarot_line_pay_enabled=True,
+        sunlands_order_only=True, sunlands_app_secret="local-payment-test-only", sunlands_app_key="local_payment_test",
+        sunlands_order_mobile="13000000000", sunlands_province_id="4",
+        tarot_sunlands_return_url=f"http://127.0.0.1:{wallet_port}/tarot/",
+    )
+    settings = Settings(database_url=database_url, tarot_static_library_enabled=True,
+                        tarot_full_report_test=wallet_port is None, **wallet)
+    if ai_report:
+        # Only the selected writer is shared with the regular site. Keep business and checkout settings isolated.
+        env = {**dotenv_values(ROOT / ".env"), **os.environ}
+        provider = (env.get("TAROT_REPORT_PROVIDER") or env.get("BAZI_REPORT_PROVIDER") or "qwen").strip().lower()
+        if provider not in PROVIDER_URLS or not (config := ProviderConfig.from_mapping(provider, env)).enabled:
+            raise RuntimeError("Configure the selected Tarot report provider before starting Mira with --ai-report.")
+        settings.tarot_report_provider = provider
+        settings.providers = {provider: config}
+    return settings
+
+
 if __name__ == "__main__":
     import uvicorn
     from backend.app.config import Settings
     from backend.app.main import create_app
 
-    # Explicit settings keep model, payment, and marketing credentials outside browser automation.
-    with isolated_database() as database_url:
-        uvicorn.run(create_app(Settings(database_url=database_url)), host="127.0.0.1", port=int(sys.argv[1]))
+    # Browser automation runs without real credentials.
+    with isolated_database() as database_url, ExitStack() as fixtures:
+        settings = (mira_settings(database_url, ai_report="--ai-report" in sys.argv[2:],
+                                  wallet_port=int(sys.argv[1]) if "--local-payment-test" in sys.argv[2:] else None)
+                    if "--mira" in sys.argv[2:] else Settings(database_url=database_url))
+        if "--mira" in sys.argv and "--ai-report" not in sys.argv:
+            from backend.tests.mira_model_fixture import simulated_mira_model
+            fixtures.enter_context(simulated_mira_model(settings))
+        uvicorn.run(create_app(settings), host="127.0.0.1", port=int(sys.argv[1]))

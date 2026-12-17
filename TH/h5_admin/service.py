@@ -28,7 +28,9 @@ from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_PAGE
 from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 from backend.app.tarot_readings import TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED
 from h5_admin.natal_line_stats import NatalLineFilters, query_natal_line
-from h5_admin.tarot_stats import TarotJourneyFilters, journey_excel, query_journeys
+from h5_admin.tarot_stats import (
+    JOURNEY_EVENTS, TarotDateFilters, TarotJourneyFilters, journey_excel, paid_model_attempts, query_journeys, query_mira,
+)
 
 COOKIE = "fate_admin"
 ASSETS = Path(__file__).resolve().parent / "web"
@@ -420,7 +422,8 @@ class H5Admin:
         return {
             "pages": [events.get(page, {"event": page, "people": 0, "times": 0,
                                        "total_ms": None, "average_ms": None}) for page in TAROT_PAGES],
-            "actions": [events.get(action, {"event": action, "people": 0, "times": 0}) for action in TAROT_ACTIONS],
+            "actions": [events.get(action, {"event": action, "people": 0, "times": 0})
+                        for action in (*TAROT_ACTIONS, *JOURNEY_EVENTS)],
             "buttons": [{**button, **events.get(f"button:{button['id']}", {
                 "event": f"button:{button['id']}", "people": 0, "times": 0,
             })} for button in TAROT_BUTTONS],
@@ -1199,6 +1202,9 @@ def admin_data_router(service, auth, *, natal_host=None):
     def tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
         return service.tarot_journeys(filters)
 
+    def tarot_mira(filters: Annotated[TarotDateFilters, Query()], current=Depends(only_admin)):
+        return query_mira(service.store, filters)
+
     def export_tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
         rows = service.tarot_journeys(filters, export=True)
         return Response(journey_excel(rows, filters.mode),
@@ -1279,6 +1285,17 @@ def admin_data_router(service, auth, *, natal_host=None):
                   else service.lookup_tarot_receipt(body.code, current["username"]))
         if result is None:
             raise HTTPException(404, "admin_tarot_receipt_not_found")
+        payment = result.get("payment")
+        if current["role"] == "admin" and payment and payment["state"] in ("paid", "paid_waiting_report"):
+            with service.store.connect() as db:
+                linked = db.execute("""
+                    SELECT t.report_id FROM tarot_receipts t
+                    JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                    WHERE p.reference=%s AND p.provider_order IS NOT NULL
+                """, (payment["reference"],)).fetchone()
+                if linked:
+                    payment["report_id"] = linked["report_id"]
+                    payment["attempts"] = paid_model_attempts(db, [linked["report_id"]])
         return result
 
     def update_tarot_receipt(body: TarotReceiptAction, current=Depends(auth.write_session)):
@@ -1289,6 +1306,7 @@ def admin_data_router(service, auth, *, natal_host=None):
     else:
         router.add_api_route("/report-buttons", report_buttons, methods=["GET"])
         router.add_api_route("/tarot-activity", tarot_activity, methods=["GET"])
+        router.add_api_route("/tarot-mira", tarot_mira, methods=["GET"])
         router.add_api_route("/tarot-journeys", tarot_journeys, methods=["GET"])
         router.add_api_route("/tarot-journeys/export", export_tarot_journeys, methods=["GET"])
         router.add_api_route("/tarot-journeys/{visit}", tarot_journey, methods=["GET"])

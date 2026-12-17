@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from hashlib import sha256
 import json
 from threading import Event
 from time import monotonic, sleep, time
@@ -56,6 +57,8 @@ def tarot_quote_checkout(postgres_url, monkeypatch, sunlands_phone_response):
     async def gateway(request):
         calls.append(request.url.path)
         if request.url.path == SUNLANDS_CREATE_ORDER:
+            page = urlsplit(parse_qs(request.content.decode())["returnUrl"][0])
+            state["return_token"] = parse_qs(page.fragment)["payment-return"][0]
             data = json.loads(sunlands_phone_response)
             data["data"]["totalAmount"] = 32
             data["data"]["orderDetails"][0].update(itemNo=item, itemPrice=32)
@@ -66,20 +69,27 @@ def tarot_quote_checkout(postgres_url, monkeypatch, sunlands_phone_response):
         if request.url.path == SUNLANDS_LOAD_CHECKOUT:
             return httpx.Response(200, json={"code": "1", "data": state["quote"]})
         if request.url.path == SUNLANDS_PAY_SINGLE:
+            state.setdefault("pay_forms", []).append(parse_qs(request.content.decode()))
             await asyncio.sleep(state.get("pay_delay", 0))
             if hook := state.get("at_pay"):
                 await hook()
+            if reply := state.pop("pay_reply", None):
+                return reply
             return httpx.Response(200, json={"code": "1", "data": {
-                "orderNumber": number, "actionType": "REDIRECT", "payUrl": "https://wallet.example.test/truemoney"}})
+                "orderNumber": number, "actionType": "REDIRECT",
+                "payUrl": state.get("wallet_url", "https://wallet.example.test/truemoney")}})
         assert request.url.path == SUNLANDS_QUERY_ORDER
         paid, status = state["paid"], "PAID" if state["paid"] else "UNPAID"
-        return httpx.Response(200, json={"retCode": "0", "data": [{
+        result = {
             "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key,
             "currency": "THB", "orderType": "NORMAL", "orderStatus": status, "totalAmount": "32.00",
             "paidAmount": "32.00" if paid else "0.00", "unpaidAmount": "0.00" if paid else "32.00",
             "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": status,
                               "totalAmount": "32.00", "payInfo": {"currency": "THB", "totalAmount": "32.00",
-                                                                     "paidAmount": "32.00" if paid else "0.00"}}]}]})
+                                                                     "paidAmount": "32.00" if paid else "0.00"}}]}
+        if change := state.get("change_query"):
+            change(result)
+        return httpx.Response(200, json={"retCode": "0", "data": [result]})
 
     monkeypatch.setattr(TarotReadings, "enabled", property(lambda _: True))
     monkeypatch.setattr(TarotReadings, "queue_checkout", lambda *_: None)
@@ -105,7 +115,464 @@ def bound_tarot_checkout(tarot_quote_checkout):
     return http, payments, form, state, calls
 
 
-@pytest.mark.parametrize("cache", ["hit", "missing", "expired", "different_device"])
+def test_tarot_link_prefetch_only_on_prepared_single_wallet(bound_tarot_checkout, monkeypatch):
+    http, payments, form, _, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    params = {"report_id": form["report_id"]}
+    preview = {**form, "method": "FM_ANTOM_TRUEMONEY", "prefetch": True}
+    assert http.get(path, params=params).json()["wallet_prefetch_enabled"] is True
+    for setting in ("tarot_line_pay_enabled", "tarot_local_payment_live"):
+        with monkeypatch.context() as changed:
+            changed.setattr(payments.settings, setting, True)
+            assert not http.get(path, params=params).json().get("wallet_prefetch_enabled")
+            assert http.post(path, json=preview).status_code == 409
+    for overrides in ({"method": "FM_ANTOM_LINEPAY"}, {"request_key": "a" * 32}, {"draw_reference": None}):
+        assert http.post(path, json={**preview, **overrides}).status_code == 409
+    assert not calls
+    ready = http.post(path, json=preview).json()
+    assert ready["state"] == "pending" and ready["wallet_state"] == "resume"
+    assert ready["redirect_url"] == "https://wallet.example.test/truemoney"
+    assert 800 < ready["wallet_expires_in"] <= 840
+    assert http.post(path, json=preview).status_code == 409
+    original = payments.from_sunlands_number("OFFLINE_PHONE_ORDER_001")
+    assert not payments.verified_sunlands_order(original)
+    assert json.loads(original["sunlands_order"])["tarotWallet"]["prefetched"] is True
+    assert http.post(path, json=form).json()["redirect_url"] == ready["redirect_url"]
+    assert calls == [SUNLANDS_PAY_SINGLE]
+
+
+def test_tarot_resume_check_binds_the_current_wallet_without_returning_its_url(bound_tarot_checkout):
+    http, _, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    key = {name: form[name] for name in ("report_id", "request_key")}
+    first = http.post(path, json={**form, "method": "FM_ANTOM_TRUEMONEY"}).json()
+    calls.clear()
+    ordinary = http.post(path + "/status?resume_wallet=true", json=key).json()
+    assert not calls and "wallet_link_hash" not in ordinary
+    check = path + "/status?check=true&resume_wallet=true"
+    assert http.post(check, json={**key, "request_key": "e" * 32}).json() == {"state": "none"}
+    current = http.post(check, json=key).json()
+    assert calls == [SUNLANDS_QUERY_ORDER]
+    assert current["wallet_link_hash"] == sha256(first["redirect_url"].encode()).hexdigest()
+    assert 800 < current["wallet_expires_in"] <= 840
+    assert first["redirect_url"] not in json.dumps(current)
+    assert "wallet_link_hash" not in http.post(path + "/status?check=true", json=key).json()
+    returning = {"report_id": key["report_id"], "return_token": state["return_token"]}
+    assert http.post(check, json=returning).json() == {"state": "pending"}
+    assert set(calls) == {SUNLANDS_QUERY_ORDER}
+
+
+@pytest.mark.parametrize("outcome", ["expired", "failed", "closed", "paid"])
+def test_tarot_link_prefetch_rechecks_before_replacement(bound_tarot_checkout, outcome):
+    http, payments, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    key = {name: form[name] for name in ("report_id", "request_key")}
+    method = "FM_ANTOM_TRUEMONEY"
+    first = http.post(path, json={**form, "method": method, "prefetch": True}).json()
+    assert first["redirect_url"] and calls == [SUNLANDS_PAY_SINGLE]
+    if outcome != "failed":
+        with payments.store.connect() as db:
+            db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                          '{tarotWallet,startedAt}', to_jsonb(%s::double precision))::text WHERE reference=%s""",
+                       (time() - 841, first["order_reference"]))
+        assert http.post(path + "/status", json=key).json()["wallet_state"] == "check_only"
+    if outcome in ("failed", "closed"):
+        def failed(result):
+            result["orderDetails"][0]["payInfo"]["payDetails"] = [{
+                "bankOrderNumber": "OLD-BANK-1", "methodCode": method, "amount": "32.00", "tradeStatus": "fail",
+                "payStatus": "CANCELLED" if outcome == "closed" else "WAIT_FOR_CALLBACK",
+            }]
+        state["change_query"] = failed
+        if outcome == "closed":
+            state["quote"]["paymentStatus"] = "CANCELLED"
+    state.update(paid=outcome == "paid", wallet_url="https://wallet.example.test/new-link")
+    current = http.post(path + "/status?check=true&resume_wallet=true", json=key).json()
+    assert "wallet_link_hash" not in current and "wallet_expires_in" not in current
+    assert current["order_reference"] == first["order_reference"]
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 1
+    if outcome == "paid":
+        assert current["state"] == "paid" and current["reading"]
+        assert http.post(path, json=form).json()["state"] == "paid"
+    elif outcome == "closed":
+        assert current["wallet_state"] == "retry"
+        assert http.post(path, json={**form, "method": method, "prefetch": True}).status_code == 409
+        new = http.post(path, json=form).json()
+        assert new["order_reference"] == first["order_reference"] and new["redirect_url"] == state["wallet_url"]
+        assert http.post(path + "/status?check=true", json=key).json()["wallet_state"] == "resume"
+    else:
+        assert current["wallet_state"] == "check_only"
+        assert not http.post(path, json=form).json().get("redirect_url")
+        assert not payments.existing_sunlands(None, tarot_receipt_hash=payments.store.hash(form["request_key"]))["resume_url"]
+    assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if outcome == "closed" else 1)
+    assert SUNLANDS_CREATE_ORDER not in calls
+
+
+@pytest.mark.parametrize("first", ["timeout", "empty", "failed", "no_bank_yet", "http504"])
+def test_tarot_missing_link_reissues_once_on_original_order(bound_tarot_checkout, first):
+    http, payments, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    method = "FM_ANTOM_TRUEMONEY"
+    key = {k: form[k] for k in ("request_key", "report_id")}
+    attempts = [] if first == "no_bank_yet" else [{
+        "bankOrderNumber": "ORIGINAL", "methodCode": method, "amount": "32.00",
+        "tradeStatus": "fail" if first == "failed" else "pending", "payStatus": "WAIT_FOR_CALLBACK",
+    }]
+    state["change_query"] = lambda result: result["orderDetails"][0]["payInfo"].update(payDetails=attempts)
+    state["quote"]["paymentStatus"] = "WAIT_FOR_PAYMENT"
+
+    async def lose_first_link():
+        if len(state["pay_forms"]) == 1:
+            if first == "http504":
+                state["pay_reply"] = httpx.Response(504)
+                return
+            if first != "empty":
+                raise httpx.ReadTimeout("first response lost")
+            state["wallet_url"] = ""
+        else:
+            state["wallet_url"] = "https://wallet.example.test/recovered"
+
+    state["at_pay"] = lose_first_link
+    result = http.post(path, json={**form, "method": method, "prefetch": True}).json()
+    assert result["redirect_url"] == "https://wallet.example.test/recovered"
+    assert result["wallet_state"] == "resume" and 800 < result["wallet_expires_in"] <= 840
+    assert [p for p in calls if p in (SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER, SUNLANDS_LOAD_CHECKOUT)] == [
+        SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE,
+    ]
+    original, replacement = state["pay_forms"]
+    for field in ("orderNumber", "payMethodCode", "payAmountInput"):
+        assert original[field] == replacement[field]
+    row = payments.order_for(None, tarot_receipt_hash=payments.store.hash(key["request_key"]))
+    details = json.loads(row["sunlands_order"])
+    assert "redirectUrl" not in details["tarotWalletHistory"][0]
+    assert details["tarotWallet"]["prefetched"] is True
+    assert details["tarotWallet"].get("previousBankOrders", []) == (["ORIGINAL"] if attempts else [])
+    if attempts:
+        attempts[0]["tradeStatus"] = "fail"
+    assert http.post(path + "/resume", json=key).json()["redirect_url"] == result["redirect_url"]
+    assert "redirect_url" not in http.post(path + "/status", json=key).json()
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 2 and SUNLANDS_CREATE_ORDER not in calls
+
+
+@pytest.mark.parametrize("reply", [
+    {"code": "0", "errorMsg": "rejected"},
+    {"code": "1", "data": {"actionType": "REDIRECT", "orderNumber": "UNRELATED"}},
+    {"code": "1", "data": {"actionType": "REDIRECT", "payUrl": "javascript:invalid"}},
+    {"code": "1", "data": {"actionType": "RELOAD"}},
+])
+def test_tarot_no_reissue_on_rejected_or_invalid_wallet_response(bound_tarot_checkout, reply):
+    http, _, form, state, calls = bound_tarot_checkout
+    state["pay_reply"] = httpx.Response(200, json=reply)
+    result = http.post("/api/tarot/payment", json=form)
+    assert result.status_code == 200 and not result.json().get("redirect_url")
+    assert calls == [SUNLANDS_PAY_SINGLE]
+
+
+@pytest.mark.parametrize("case", ["paid", "unknown", "bank_paid", "cashier_paid", "lost_again", "paid_during_retry"])
+def test_tarot_missing_link_stops_when_unsafe_or_already_retried(bound_tarot_checkout, case):
+    http, payments, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    key = {k: form[k] for k in ("request_key", "report_id")}
+
+    async def lost_response():
+        if len(state["pay_forms"]) == 1:
+            if case == "paid":
+                state["paid"] = True
+            elif case == "unknown":
+                state["change_query"] = lambda row: row.update(orderStatus="UNKNOWN")
+            elif case == "bank_paid":
+                state["change_query"] = lambda row: row["orderDetails"][0]["payInfo"].update(payDetails=[{
+                    "bankOrderNumber": "ORIGINAL", "methodCode": "FM_ANTOM_TRUEMONEY", "amount": "32.00",
+                    "tradeStatus": "success", "payStatus": "PAYMENT_SUCCESS",
+                }])
+            elif case == "cashier_paid":
+                state["quote"].update(waitPaidAmount="0.00", paymentStatus="PAYMENT_SUCCESS")
+        elif case == "paid_during_retry":
+            state["paid"] = True
+            order = payments.order_for(None, tarot_receipt_hash=payments.store.hash(key["request_key"]))
+            assert await payments.confirm_sunlands(order)
+            return
+        raise httpx.ReadTimeout("lost response")
+
+    state["at_pay"] = lost_response
+    result = http.post(path, json=form)
+    assert result.status_code == 200 and not result.json().get("redirect_url")
+    if case in {"paid", "paid_during_retry"}:
+        assert result.json()["state"] == "paid"
+    if case == "lost_again":
+        assert result.json()["wallet_state"] == "check_only"
+        assert not http.post(path + "/resume", json=key).json().get("redirect_url")
+        assert not http.post(path, json=form).json().get("redirect_url")
+    assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if case in {"lost_again", "paid_during_retry"} else 1)
+    assert SUNLANDS_CREATE_ORDER not in calls
+
+
+def truemoney_retry_case(bound_tarot_checkout):
+    http, payments, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    key = {k: form[k] for k in ("request_key", "report_id")}
+    method = "FM_ANTOM_TRUEMONEY"
+    old = http.post(path, json={**form, "method": method, "prefetch": True}).json()
+    assert old["redirect_url"]
+    with payments.store.connect() as db:
+        db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                      '{tarotWallet,startedAt}', to_jsonb(%s::double precision))::text WHERE reference=%s""",
+                   (time() - 855, old["order_reference"]))
+    attempts = [{"bankOrderNumber": "BANK-1", "methodCode": method, "amount": "32.00",
+                 "tradeStatus": "fail", "payStatus": "WAIT_FOR_CALLBACK"}]
+    state["change_query"] = lambda result: result["orderDetails"][0]["payInfo"].update(payDetails=attempts)
+    state["wallet_url"] = "https://wallet.example.test/reissued?codeValue=two"
+    state["quote"]["paymentStatus"] = "WAIT_FOR_PAYMENT"
+    calls.clear()
+    return key, old, attempts
+
+
+@pytest.mark.parametrize("bank_status,cashier_status,live_preview", [
+    ("WAIT_FOR_CALLBACK", "WAIT_FOR_PAYMENT", False), ("CANCELLED", "CANCELLED", False),
+    ("WAIT_FOR_CALLBACK", "WAIT_FOR_PAYMENT", True),
+])
+def test_tarot_resume_replaces_failed_link_once(bound_tarot_checkout, monkeypatch, bank_status, cashier_status, live_preview):
+    http, payments, form, state, calls = bound_tarot_checkout
+    if live_preview:
+        monkeypatch.setattr(payments.settings, "tarot_local_payment_live", True)
+        monkeypatch.setattr(payments.settings, "tarot_local_live_wallet_links", True)
+        params = {"report_id": form["report_id"]}
+        options = http.get("/api/tarot/payment", params=params).json()
+        assert options["local_live_mode"] and options["prepare_enabled"]
+        assert options["wallet_prefetch_enabled"] and options["wallet_resume_enabled"]
+        with monkeypatch.context() as multiple:
+            multiple.setattr(payments.settings, "tarot_line_pay_enabled", True)
+            options = http.get("/api/tarot/payment", params=params).json()
+            assert not options.get("wallet_prefetch_enabled") and not options.get("wallet_resume_enabled")
+    key, old, attempts = truemoney_retry_case(bound_tarot_checkout)
+    path = "/api/tarot/payment/resume"
+    attempts[0]["payStatus"] = bank_status
+    state["quote"]["paymentStatus"] = cashier_status
+    state["pay_delay"] = .15
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: http.post(path, json=key), range(2)))
+    for response in responses:
+        value = response.json()
+        assert response.status_code == 200 and value["order_reference"] == old["order_reference"]
+        assert value["wallet_state"] == "resume" and value["redirect_url"] == state["wallet_url"]
+        assert 800 < value["wallet_expires_in"] <= 840
+    assert calls.count(SUNLANDS_LOAD_CHECKOUT) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    assert calls.count(SUNLANDS_QUERY_ORDER) == 2 and SUNLANDS_CREATE_ORDER not in calls
+    original, replacement = state["pay_forms"]
+    for field in ("orderNumber", "payMethodCode", "payAmountInput"):
+        assert original[field] == replacement[field]
+    row = payments.order_for(None, tarot_receipt_hash=payments.store.hash(key["request_key"]))
+    details = json.loads(row["sunlands_order"])
+    assert details["tarotWallet"]["previousBankOrders"] == ["BANK-1"]
+    assert details["tarotWalletHistory"][0]["redirectUrl"] == old["redirect_url"]
+    assert "redirect_url" not in http.post("/api/tarot/payment/status", json=key).json()
+    # A later failure must belong to the replacement, not the previous bank record.
+    attempts.append({**attempts[0], "bankOrderNumber": "BANK-2"})
+    state["wallet_url"] = "https://wallet.example.test/reissued?codeValue=three"
+    assert http.post(path, json=key).json()["redirect_url"] == state["wallet_url"]
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 2
+
+
+@pytest.mark.parametrize("case", ["paid", "pending", "unknown", "mixed", "wrong_method", "no_bank", "no_detail",
+                                  "no_method", "cashier_paid", "bad_balance", "old_order", "same_link", "wrong_key",
+                                  "return_token", "live_preview", "other_origin", "paid_during_launch"])
+def test_tarot_resume_rejects_unsafe_replacement(bound_tarot_checkout, case, monkeypatch):
+    http, payments, _, state, calls = bound_tarot_checkout
+    key, old, attempts = truemoney_retry_case(bound_tarot_checkout)
+    if case == "paid":
+        state["paid"] = True
+    elif case == "pending":
+        attempts[0]["tradeStatus"] = "pending"
+    elif case == "unknown":
+        attempts[0]["payStatus"] = "UNKNOWN"
+    elif case == "mixed":
+        attempts.append({**attempts[0], "bankOrderNumber": "BANK-2", "tradeStatus": "pending"})
+    elif case == "wrong_method":
+        attempts[0]["methodCode"] = "FM_ANTOM_LINEPAY"
+    elif case == "no_bank":
+        attempts[0].pop("bankOrderNumber")
+    elif case == "no_detail":
+        attempts.clear()
+    elif case == "no_method":
+        state["quote"]["payBankList"] = []
+    elif case == "cashier_paid":
+        state["quote"].update(waitPaidAmount="0.00", paymentStatus="PAID")
+    elif case == "bad_balance":
+        state["change_query"] = lambda result: result.update(paidAmount="1.00")
+    elif case == "old_order":
+        with payments.store.connect() as db:
+            db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                          '{createdAt}',to_jsonb(%s::double precision))::text WHERE reference=%s""",
+                       (time() - 86401, old["order_reference"]))
+    elif case == "same_link":
+        state["wallet_url"] = old["redirect_url"]
+    elif case == "wrong_key":
+        key["request_key"] = "d" * 32
+    elif case == "return_token":
+        key = {"report_id": key["report_id"], "return_token": state["return_token"]}
+    elif case == "live_preview":
+        monkeypatch.setattr(payments.settings, "tarot_local_payment_live", True)
+    elif case == "paid_during_launch":
+        async def settle():
+            state["paid"] = True
+            row = payments.order_for(None, tarot_receipt_hash=payments.store.hash(key["request_key"]))
+            assert await payments.confirm_sunlands(row)
+        state["at_pay"] = settle
+    headers = {"origin": "https://elsewhere.test"} if case == "other_origin" else {}
+    response = http.post("/api/tarot/payment/resume", json=key, headers=headers)
+    assert response.status_code == {"bad_balance": 409, "return_token": 422, "live_preview": 404,
+                                    "other_origin": 403}.get(case, 200)
+    assert not response.json().get("redirect_url")
+    if case in {"paid", "paid_during_launch"}:
+        assert response.json()["state"] == "paid"
+    if case in {"wrong_key", "return_token", "live_preview", "other_origin"}:
+        assert not calls
+    assert calls.count(SUNLANDS_PAY_SINGLE) == int(case in {"same_link", "paid_during_launch"})
+    assert SUNLANDS_CREATE_ORDER not in calls
+
+
+@pytest.mark.parametrize("stage", ["idle", "navigation", "expired"])
+def test_tarot_prefetch_reconciliation(bound_tarot_checkout, stage):
+    http, payments, form, state, calls = bound_tarot_checkout
+    path = "/api/tarot/payment"
+    first = http.post(path, json={**form, "method": "FM_ANTOM_TRUEMONEY", "prefetch": True}).json()
+    assert calls == [SUNLANDS_PAY_SINGLE]
+    started = time() - (841 if stage == "expired" else 60)
+    with payments.store.connect() as db:
+        db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(jsonb_set(sunlands_order::jsonb,
+                      '{createdAt}',to_jsonb(%s::double precision)), '{tarotWallet,startedAt}',
+                      to_jsonb(%s::double precision))::text WHERE reference=%s""",
+                   (started, started, first["order_reference"]))
+        if stage == "navigation":
+            db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,report_id)
+                          VALUES (%s,'fixture','wallet_navigation',%s)""", (uuid4(), form["report_id"]))
+    asyncio.run(payments.reconcile_sunlands_orders())
+    assert calls.count(SUNLANDS_QUERY_ORDER) == (0 if stage == "idle" else 1)
+    if stage == "expired":
+        with payments.store.connect() as db:
+            db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                          '{tarotReconcileAfter}',to_jsonb(%s::double precision))::text WHERE reference=%s""",
+                       (time() - 60, first["order_reference"]))
+        assert not payments._claim_sunlands_reconciliation()
+    state["paid"] = True
+    key = {name: form[name] for name in ("report_id", "request_key")}
+    assert http.post(path + "/status?check=true", json=key).json()["state"] == "paid"
+    assert calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+
+def test_limited_first_pick_does_not_claim_a_report(tarot_quote_checkout, monkeypatch):
+    from backend.tests.test_tarot_readings import staged_draw
+
+    http, payments, _, _, calls = tarot_quote_checkout
+    draft, body = staged_draw()
+    first = {"request_key": "b" * 32, "report_id": draft["report_id"], "language": "zh",
+             "draw_reference": body["draw_reference"], "first_card": body["cards"][0]}
+    monkeypatch.setattr(payments.store, "reserve_roxy", lambda *args, **kwargs: False)
+    assert http.post("/api/tarot/payment/prepare", json=first).status_code == 429
+    assert not calls
+    with payments.store.connect() as db:
+        assert not db.execute("SELECT 1 FROM tarot_receipts WHERE report_id=%s", (first["report_id"],)).fetchone()
+
+
+@pytest.mark.parametrize("cards_first", [False, True])
+def test_first_pick_prepares_one_order_without_binding_the_report(tarot_quote_checkout, cards_first):
+    from backend.tests.test_tarot_readings import staged_draw
+
+    http, payments, _, _, calls = tarot_quote_checkout
+    draft, body = staged_draw()
+    key = {"request_key": "b" * 32, "report_id": draft["report_id"]}
+    first = {**key, "draw_reference": body["draw_reference"], "first_card": body["cards"][0], "language": "zh"}
+    path = "/api/tarot/payment"
+    if not cards_first:
+        assert http.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+        other = {**body["draw_reference"], "request_key": "c" * 32}
+        assert http.post(path + "/prepare", json={**first, "draw_reference": other}).status_code == 409
+    assert http.post(path, json=first).status_code == 422
+    assert not calls
+    result = http.post(path + "/prepare", json=first)
+    assert result.status_code == 200 and result.json()["state"] == "prepared"
+    number = result.json()["order_reference"]
+    assert http.post(path + "/prepare", json=first).json()["order_reference"] == number
+    assert http.post(path + "/prepare", json={**first, "request_key": "c" * 32}).status_code == 409
+    assert http.post(path + "/status", json=key).json()["state"] == "none"
+    with payments.store.connect() as db:
+        pending = db.execute("SELECT * FROM tarot_receipts WHERE report_id=%s", (key["report_id"],)).fetchone()
+        assert pending["pending_draw_hash"] and not pending["checkout_requested"]
+        assert pending["cards"] == [] and pending["claim_code"] is None
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_LOAD_CHECKOUT) == 1
+    assert SUNLANDS_PAY_SINGLE not in calls
+    if cards_first:
+        assert http.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+    form = {**body, **key}
+    save_tarot_preview(http.app, payments.settings, form)
+    assert http.post(path, json={**form, "draw_reference": None}).status_code == 409
+    if not cards_first:
+        assert http.post(path + "/prepare", json=form).json()["order_reference"] == number
+    assert SUNLANDS_PAY_SINGLE not in calls
+    launch = http.post(path, json=form)
+    assert launch.status_code == 200 and launch.json()["redirect_url"]
+    assert launch.json()["order_reference"] == number
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_LOAD_CHECKOUT) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    assert http.post(path + "/prepare", json=first).status_code == 409
+    with payments.store.connect() as db:
+        receipt = db.execute("SELECT * FROM tarot_receipts WHERE report_id=%s", (key["report_id"],)).fetchone()
+        assert receipt["pending_draw_hash"] is None and receipt["checkout_requested"] and receipt["claim_code"]
+        assert receipt["cards"] == form["cards"] and receipt["question"] == form["question"]
+
+
+@pytest.mark.parametrize("bound", [False, True])
+def test_recover_preparation_only_with_original_draw(tarot_quote_checkout, bound):
+    from backend.tests.test_tarot_readings import staged_draw
+
+    http, payments, _, state, calls = tarot_quote_checkout
+    draft, body = staged_draw()
+    ref = body["draw_reference"]
+    form = {**body, "request_key": "b" * 32, "report_id": draft["report_id"]}
+    first = {"draw_reference": ref, "first_card": body["cards"][0], "language": "zh",
+             "report_id": draft["report_id"], "request_key": form["request_key"]}
+    path = "/api/tarot/payment"
+    lookup = {"draw_reference": ref}
+    assert http.post(path + "/status", json=lookup).json() == {"state": "none"}
+    number = http.post(path + "/prepare", json=first).json()["order_reference"]
+
+    def bind_draw():
+        assert http.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+        save_tarot_preview(http.app, payments.settings, form)
+
+    if bound:
+        bind_draw()
+        assert http.post(path + "/prepare", json=form).json()["order_reference"] == number
+    before = calls.copy()
+    for change in ({"request_key": "e" * 32}, {"revision": 2}):
+        assert http.post(path + "/status", json={"draw_reference": {**ref, **change}}).status_code == 409
+    assert http.post(path + "/status", json={"report_id": ref["report_id"]}).status_code == 422
+    recovered = http.post(path + "/status", json=lookup).json()
+    assert set(recovered) == ({"state", "recovery_key", "language"} if bound else {"state", "recovery_key"})
+    assert recovered["state"] == "prepared" and recovered["recovery_key"] != form["request_key"]
+    key = {"request_key": recovered["recovery_key"], "report_id": draft["report_id"]}
+    assert http.post(path + "/status", json=lookup).json() == recovered
+    assert http.post(path + "/status", json={**key, "report_id": "MIRA-OTHER"}).status_code == 409
+    assert http.post(path, json={**form, "request_key": "restore-" + "f" * 64}).status_code == 409
+    assert calls == before
+    if not bound:
+        assert http.post(path + "/prepare", json={**first, **key}).json()["order_reference"] == number
+        bind_draw()
+    assert http.post(path + "/prepare", json={**form, **key}).json()["order_reference"] == number
+    assert http.post(path + "/status", json=key).json()["order_reference"] == number
+    assert SUNLANDS_PAY_SINGLE not in calls
+    launch = http.post(path, json={**form, **key})
+    assert launch.json()["order_reference"] == number and launch.json()["redirect_url"]
+    assert http.post(path + "/status", json=lookup).json() == {"state": "none"}
+    assert http.post(path + "/status?check=true", json=key).json()["state"] == "pending"
+    state["paid"] = True
+    paid = http.post(path + "/status?check=true", json=key).json()
+    assert paid["state"] in {"paid_generating", "paid"} and paid["order_reference"] == number
+    original = http.post(path + "/status", json={**key, "request_key": form["request_key"]}).json()
+    assert original["order_reference"] == number and original["claim_code"] == paid["claim_code"]
+    assert http.post(path + "/status", json=lookup).json() == {"state": "none"}
+    assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+
+
+@pytest.mark.parametrize("cache", ["hit", "after_267s", "missing", "expired", "different_device"])
 def test_bound_tarot_start_reads_preparation_once(bound_tarot_checkout, monkeypatch, caplog, record_property, cache):
     import psycopg
 
@@ -129,19 +596,22 @@ def test_bound_tarot_start_reads_preparation_once(bound_tarot_checkout, monkeypa
 
     if cache == "missing":
         payments._checkout_quotes.clear()
-    elif cache == "expired":
-        payments._checkout_quotes = {key: (0, quote) for key, (_, quote) in payments._checkout_quotes.items()}
+    elif cache in {"after_267s", "expired"}:
+        elapsed = 267 if cache == "after_267s" else 300
+        payments._checkout_quotes = {key: (expiry - elapsed, quote)
+                                     for key, (expiry, quote) in payments._checkout_quotes.items()}
     headers = {"User-Agent": "iPhone"} if cache == "different_device" else {}
     monkeypatch.setattr(payments.store, "connect", count_connection)
     monkeypatch.setattr(psycopg.Connection, "execute", record_sql)
     with caplog.at_level("INFO"):
         token = active.set(True)
         try:
-            response = http.post("/api/tarot/payment", json={**form, "expected_amount": 3200}, headers=headers)
+            response = http.post("/api/tarot/payment", json=form, headers=headers)
         finally:
             active.reset(token)
     assert response.status_code == 200 and response.json()["redirect_url"] == "https://wallet.example.test/truemoney"
-    if cache == "hit":
+    cache_hit = cache in {"hit", "after_267s"}
+    if cache_hit:
         assert calls == [SUNLANDS_PAY_SINGLE]
     else:
         assert calls[-2:] == [SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE] and SUNLANDS_CREATE_ORDER not in calls
@@ -151,7 +621,7 @@ def test_bound_tarot_start_reads_preparation_once(bound_tarot_checkout, monkeypa
     stages = [json.loads(record.getMessage().removeprefix("tarot_timing ")) for record in caplog.records
               if record.getMessage().startswith("tarot_timing ")]
     profile = next(stage for stage in stages if stage["event"] == "wallet_start_profile")
-    assert profile["fast_path"] and profile["quote_source"] == ("prepared" if cache == "hit" else "fresh")
+    assert profile["fast_path"] and profile["quote_source"] == ("prepared" if cache_hit else "fresh")
     for timing in ("lock_ms", "binding_ms", "wallet_lock_ms", "order_read_ms", "quote_ms", "marker_ms",
                    "before_pay_ms", "pay_ms", "save_link_ms", "duration_ms"):
         assert 0 <= profile[timing] <= profile["duration_ms"]
@@ -161,10 +631,10 @@ def test_bound_tarot_start_reads_preparation_once(bound_tarot_checkout, monkeypa
 
 
 @pytest.mark.parametrize("tamper", ["credential", "omitted", "revision", "question", "topic", "language",
-                                    "cards", "report", "request_key", "frozen_cards", "amount"])
+                                    "cards", "report", "request_key", "frozen_cards"])
 def test_bound_tarot_start_rejects_changed_binding(bound_tarot_checkout, tamper):
     http, payments, original, _, calls = bound_tarot_checkout
-    form = {**deepcopy(original), "expected_amount": 3200}
+    form = deepcopy(original)
     if tamper == "credential":
         form["draw_reference"]["request_key"] = "e" * 32
     elif tamper == "omitted":
@@ -176,17 +646,12 @@ def test_bound_tarot_start_rejects_changed_binding(bound_tarot_checkout, tamper)
     elif tamper == "frozen_cards":
         with payments.store.connect() as db:
             db.execute("UPDATE tarot_draw_drafts SET drawn_cards='[]' WHERE report_id=%s", (form["report_id"],))
-    elif tamper == "amount":
-        form["expected_amount"] = 3500
     else:
         field = "report_id" if tamper == "report" else tamper
         form[field] = {"report_id": "MIRA-OTHER", "question": "Changed question", "language": "th",
                        "topic": "work", "request_key": "e" * 32}[field]
     result = http.post("/api/tarot/payment", json=form)
-    if tamper == "amount":
-        assert result.status_code == 200 and result.json()["amount_confirmation_required"]
-    else:
-        assert result.status_code == 409
+    assert result.status_code == 409
     assert calls == []
 
 
@@ -252,7 +717,7 @@ def observe_checkout_contention(monkeypatch, lock_params, held_field):
     return second_contended
 
 
-@pytest.mark.parametrize("outcome", ["redirect", "lost_response", "paid_during_launch"])
+@pytest.mark.parametrize("outcome", ["redirect", "restored", "lost_response", "reissued", "paid_during_launch"])
 def test_bound_tarot_two_workers_share_durable_attempt(bound_tarot_checkout, monkeypatch, outcome):
     http, payments, form, state, calls = bound_tarot_checkout
     entered, release = Event(), Event()
@@ -266,7 +731,7 @@ def test_bound_tarot_two_workers_share_durable_attempt(bound_tarot_checkout, mon
         assert payments.sunlands_wallet_status(row)["wallet_state"] == "check_only"
         entered.set()
         assert await asyncio.to_thread(release.wait, 5)
-        if outcome == "lost_response":
+        if outcome == "lost_response" or (outcome == "reissued" and len(state["pay_forms"]) == 1):
             raise httpx.ReadTimeout("synthetic lost response")
         if outcome == "paid_during_launch":
             state["paid"] = True
@@ -275,13 +740,17 @@ def test_bound_tarot_two_workers_share_durable_attempt(bound_tarot_checkout, mon
     state["at_pay"] = observe_marker
     checkout = {**form, "expected_amount": 3200}
     path = "/api/tarot/payment"
+    other_checkout = checkout
+    if outcome == "restored":
+        recovered = http.post(path + "/status", json={"draw_reference": form["draw_reference"]}).json()
+        other_checkout = {**checkout, "request_key": recovered["recovery_key"]}
     # Each ASGI worker has its own in-memory quote cache and loop, and shares only PostgreSQL.
     with TestClient(create_app(payments.settings), base_url="http://127.0.0.1:8000") as other:
         with ThreadPoolExecutor(2) as workers:
             first = workers.submit(http.post, path, json=checkout)
             try:
                 assert entered.wait(5)
-                second = workers.submit(other.post, path, json=checkout)
+                second = workers.submit(other.post, path, json=other_checkout)
                 assert second_contended.wait(5)
             finally:
                 release.set()
@@ -292,8 +761,14 @@ def test_bound_tarot_two_workers_share_durable_attempt(bound_tarot_checkout, mon
                     assert result.json()["state"] == "paid" and not result.json().get("redirect_url")
                 else:
                     assert result.json()["wallet_state"] == ("check_only" if outcome == "lost_response" else "resume")
-                    assert bool(result.json().get("redirect_url")) == (outcome == "redirect")
-    assert calls.count(SUNLANDS_PAY_SINGLE) == 1 and SUNLANDS_CREATE_ORDER not in calls
+                    assert bool(result.json().get("redirect_url")) == (outcome in {"redirect", "restored", "reissued"})
+    expected = 2 if outcome in {"lost_response", "reissued"} else 1
+    assert calls.count(SUNLANDS_PAY_SINGLE) == expected and SUNLANDS_CREATE_ORDER not in calls
+    if expected == 2:
+        assert [p for p in calls if p in (SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER)][:3] == [
+            SUNLANDS_PAY_SINGLE, SUNLANDS_QUERY_ORDER, SUNLANDS_PAY_SINGLE,
+        ]
+        assert state["pay_forms"][0]["orderNumber"] == state["pay_forms"][1]["orderNumber"]
 
 
 @pytest.mark.parametrize("canonical", [False, True], ids=["wrong-provider", "unverified-status"])
@@ -440,6 +915,122 @@ def test_tarot_zero_quote_only_unblocks_after_server_verification(tarot_quote_ch
     assert payments.verified_sunlands_order(row) == paid
 
 
+def test_tarot_status_loads_linked_order_and_receipt_once(tarot_quote_checkout, monkeypatch):
+    import psycopg
+
+    http, _, form, state, calls = tarot_quote_checkout
+    path = "/api/tarot/payment"
+    key = {name: form[name] for name in ("request_key", "report_id")}
+    launch = http.post(path, json=form).json()
+    returning = {"report_id": form["report_id"], "return_token": state["return_token"]}
+    state["paid"] = True
+    paid = http.post(path + "/status?check=true", json=returning).json()
+    assert paid["state"] == "paid" and paid["order_reference"] == launch["order_reference"]
+    assert paid.pop("report")["cards"] == form["cards"]
+    calls.clear()
+    queries = []
+    execute = psycopg.Connection.execute
+
+    def record_sql(db, query, *args, **kwargs):
+        sql = " ".join(str(query).lower().split())
+        if sql.startswith("select ") and ("tarot_receipts" in sql or "life_card_payments" in sql):
+            queries.append(sql)
+        return execute(db, query, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, "execute", record_sql)
+    for body in (key, returning):
+        queries.clear()
+        result = http.post(path + "/status?check=true", json=body).json()
+        if body is returning:
+            assert result.pop("report")["question"] == form["question"]
+        assert result == paid
+        assert len(queries) == 1 and "tarot_receipts" in queries[0] and "life_card_payments" in queries[0]
+    for other in ({**key, "report_id": "MIRA-OTHER"}, {**key, "request_key": "b" * 32},
+                  {**returning, "report_id": "MIRA-OTHER"}, {**returning, "return_token": "f" * 64}):
+        assert http.post(path + "/status?check=true", json=other).json() == {"state": "none"}
+    assert not calls
+
+
+@pytest.mark.parametrize("received", ["31.00", "33.00", None])
+def test_tarot_paid_order_unlocks_without_matching_received_amount(tarot_quote_checkout, received):
+    http, payments, form, state, calls = tarot_quote_checkout
+    key = {name: form[name] for name in ("request_key", "report_id")}
+    path = "/api/tarot/payment"
+    assert http.post(path, json=form).json()["amount"] == 3200
+
+    def change_query(result):
+        result.update(paidAmount=received, unpaidAmount="1.00" if received == "31.00" else "0.00")
+        line = result["orderDetails"][0]
+        line["payInfo"]["paidAmount"] = received
+        if received == "33.00":
+            result["totalAmount"] = line["totalAmount"] = line["payInfo"]["totalAmount"] = received
+
+    state.update(paid=True, change_query=change_query)
+    response = http.post(path + "/status?check=true", json=key)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["state"] == "paid" and result["reading"] and result["amount"] == 3200
+    assert http.post(path + "/status?check=true", json=key).json() == result
+    assert calls.count(SUNLANDS_QUERY_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
+    order = payments.order_for(None, tarot_receipt_hash=payments.store.hash(key["request_key"]))
+    assert json.loads(order["sunlands_order"])["paymentChecks"][-1]["responseSummary"]["paidAmount"] == str(received)
+
+
+def test_tarot_callback_uses_verified_order_status_even_when_amount_or_currency_differs(tarot_quote_checkout):
+    http, payments, form, state, calls = tarot_quote_checkout
+    assert http.post("/api/tarot/payment", json=form).json()["amount"] == 3200
+    number = state["quote"]["orderNumber"]
+    notice = {"callBackType": "pay", "subOrderStatusCode": "PAID", "orderNumber": number, "userId": "12345",
+              "itemNo": "123456789", "currency": "USD", "amount": "31.00", "orderType": "NORMAL",
+              "subOrderNumber": number + "_1"}
+    notify = "/api/life-reports/payment/sunlands/notify"
+    assert http.post(notify, data=notice).status_code == 409
+    assert calls.count(SUNLANDS_QUERY_ORDER) == 1
+    assert not payments.verified_sunlands_order(payments.from_sunlands_number(number))
+    state["paid"] = True
+    assert http.post(notify, data={**notice, "subOrderNumber": "OTHER"}).status_code == 409
+    assert not payments.verified_sunlands_order(payments.from_sunlands_number(number))
+    state["change_query"] = lambda row: row.update(paidAmount="31.00")
+    assert http.post(notify, data=notice).json() == {"code": 1, "msg": "success"}
+    notice.pop("currency")
+    assert http.post(notify, data=notice).json() == {"code": 1, "msg": "success"}
+    assert payments.verified_sunlands_order(payments.from_sunlands_number(number))
+    assert calls.count(SUNLANDS_QUERY_ORDER) == 3
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda row: row.update(currency="USD"), id="order-currency"),
+    pytest.param(lambda row: row["orderDetails"][0]["payInfo"].update(currency="USD"), id="pay-currency"),
+    pytest.param(lambda row: (row.pop("currency"), row["orderDetails"][0]["payInfo"].pop("currency")), id="missing"),
+])
+def test_tarot_paid_order_unlocks_without_matching_currency(tarot_quote_checkout, change):
+    http, _, form, state, calls = tarot_quote_checkout
+    assert http.post("/api/tarot/payment", json=form).json()["amount"] == 3200
+    state.update(paid=True, change_query=change)
+    key = {name: form[name] for name in ("request_key", "report_id")}
+    response = http.post("/api/tarot/payment/status?check=true", json=key)
+    assert response.status_code == 200
+    assert response.json()["state"] == "paid" and response.json()["reading"]
+    assert calls.count(SUNLANDS_QUERY_ORDER) == 1
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda row: row.update(orderSerialNo="OTHER"), id="wrong-order"),
+    pytest.param(lambda row: row["orderDetails"][0].update(subOrderStatus="UNPAID"), id="unpaid-item"),
+    pytest.param(lambda row: row["orderDetails"][0]["payInfo"].update(payDetails=[
+        {"bankOrderNumber": number, "methodCode": "FM_ANTOM_TRUEMONEY", "amount": "31.00",
+         "payStatus": "PAYMENT_SUCCESS", "tradeStatus": "success"} for number in ("FIRST", "SECOND")
+    ]), id="two-successful-transactions"),
+])
+def test_tarot_paid_status_still_requires_matching_order(tarot_quote_checkout, change):
+    http, payments, form, state, _ = tarot_quote_checkout
+    assert http.post("/api/tarot/payment", json=form).json()["amount"] == 3200
+    state.update(paid=True, change_query=change)
+    key = {name: form[name] for name in ("request_key", "report_id")}
+    assert http.post("/api/tarot/payment/status?check=true", json=key).status_code == 409
+    assert not payments.verified_sunlands_order(payments.from_sunlands_number(state["quote"]["orderNumber"]))
+
+
 def test_line_mode_does_not_offer_checkout_with_a_configured_gateway(client, monkeypatch):
     http, app, _, _ = client
     def no_gateway(request):
@@ -582,7 +1173,8 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             "orderSerialNo": number, "stuId": 12345, "channelCode": settings.sunlands_app_key, "currency": "THB",
             "orderType": "NORMAL", "orderStatus": state["status"], "totalAmount": amount,
             "paidAmount": received, "unpaidAmount": "0.00" if settled else amount,
-            "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1", "subOrderStatus": state["status"],
+            "orderDetails": [{"itemNo": item, "subOrderSerialNo": number + "_1",
+                              "subOrderStatus": state.get("sub_status", state["status"]),
                               "totalAmount": amount, "payInfo": {"currency": "THB", "totalAmount": amount,
                                   "paidAmount": received, "payDetails": state.get("pay_details", [])}}],
         }]})
@@ -621,7 +1213,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
     monkeypatch.setattr(payments, "sunlands_gateway", tracked_gateway)
     with TestClient(app, base_url=origin) as http:
         path = "/api/tarot/payment"
-        checkout = {**form_data, "method": line_pay, "expected_amount": amount}
+        checkout = {**form_data, "method": line_pay}
         methods = [true_money, line_pay]
         assert http.get(path).json() == {"enabled": True, "amount": amount, "methods": methods}
         params = {"report_id": form_data["report_id"]}
@@ -645,8 +1237,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
         assert http.post(unknown_origin + path + "/prepare", json=form_data).status_code == 409
         assert http.post("/api/tarot/receipts", json=form_data).status_code == 403
         assert http.post(path, json={**checkout, "method": "FM_PAYPAL"}).status_code == 422
-        assert http.post(path, json=form_data).status_code == 422
-        assert http.post(path, json={**form_data, "expected_amount": amount}).json()["code"] == "tarot_payment_method_required"
+        assert http.post(path, json=form_data).json()["code"] == "tarot_payment_method_required"
         for target, body in ((path, checkout), (path + "/prepare", form_data)):
             denied = http.post(target, json=body)
             assert denied.status_code == 409 and denied.json()["code"] == "tarot_preview_pending"
@@ -692,22 +1283,20 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             assert preparation.status_code == 200
             prepared_reference = preparation.json()["order_reference"]
             prepared = {"state": "prepared", "amount": amount, "order_reference": prepared_reference}
-            assert 0 < preparation.json().pop("quote_expires_in", 0) <= 60
+            lifetime = preparation.json()["quote_expires_in"]
+            assert 295 < lifetime <= 300
             assert {k: v for k, v in preparation.json().items() if k != "quote_expires_in"} == prepared
             assert http.post(status, json=checkout_key).json() == prepared
             repeated = http.post(path + "/prepare", json=form_data, headers=wallet_headers).json()
-            assert 0 < repeated.pop("quote_expires_in", 0) <= 60
+            assert 0 < repeated.pop("quote_expires_in", 0) <= lifetime
             assert repeated == prepared
             first_client = signed_requests[0][1]
             assert signed_requests == [(SUNLANDS_CREATE_ORDER, first_client), (SUNLANDS_LOAD_CHECKOUT, first_client)]
             assert state["generation_attempts"] == 0 and wallet_launches == []
             monkeypatch.setattr(payments, "tarot_amount", 3500)
             assert http.get(path).json() == {"enabled": True, "amount": 3500, "methods": methods}
-            request_count = len(signed_requests)
-            changed = http.post(path, json={**first_checkout, "expected_amount": 3500}, headers=wallet_headers)
-            assert changed.json() == {**prepared, "amount_confirmation_required": True}
-            assert len(signed_requests) == request_count and wallet_launches == []
             if prepare_first in {"expired", "missing"}:
+                request_count = len(signed_requests)
                 if prepare_first == "expired":
                     payments._checkout_quotes = {key: (0, quote) for key, (_, quote) in payments._checkout_quotes.items()}
                     state["checkout_payment_status"] = "CANCELLED"
@@ -720,12 +1309,13 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
                 else:
                     payments._checkout_quotes.clear()
                 refreshed = http.post(path + "/prepare", json=form_data, headers=wallet_headers).json()
-                assert 0 < refreshed.pop("quote_expires_in", 0) <= 60
+                assert 295 < refreshed.pop("quote_expires_in", 0) <= 300
                 assert refreshed == prepared
                 assert len(signed_requests) == request_count + (3 if prepare_first == "expired" else 1)
                 assert wallet_launches == []
             before_payment = len(signed_requests)
-            started = http.post(path, json=first_checkout, headers=wallet_headers)
+            started = http.post(path, json={**first_checkout, "expected_amount": 3500}, headers=wallet_headers)
+            assert started.json()["amount"] == amount
             assert [endpoint for endpoint, _ in signed_requests[before_payment:]] == [SUNLANDS_PAY_SINGLE]
         else:
             with ThreadPoolExecutor(max_workers=2) as tabs:
@@ -861,7 +1451,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             code = db.execute("SELECT claim_code FROM tarot_receipts WHERE request_hash=%s",
                               (order["tarot_receipt_hash"],)).fetchone()["claim_code"]
         assert app.state.h5_admin.lookup_tarot_receipt(code, "fixture") is None
-        state.update(status="PAID", amount="31.00")
+        state.update(status="PAID", sub_status="UNPAID")
         assert http.post(status + "?check=true", json=checkout_key).status_code == 409
         review = http.post(status, json=checkout_key).json()
         assert review["state"] == "review" and review["order_reference"] == reference
@@ -872,7 +1462,7 @@ def test_tarot_checkout_delivers_saved_reading_only_after_verification(
             assert result == {**review, "redirect_url": None}
         asyncio.run(payments.report_tarot_purchases())
         assert purchase_calls == []
-        state["amount"] = amount_thb
+        state.pop("sub_status")
         notice = {"callBackType": "pay", "subOrderStatusCode": "PAID", "orderNumber": number, "userId": "12345",
                   "itemNo": item, "currency": "THB", "amount": amount_thb, "orderType": "NORMAL", "subOrderNumber": number + "_1"}
         if lost_response:
@@ -1077,7 +1667,7 @@ def test_tarot_prepare_recovers_an_uncertain_order_without_creating_or_launching
         assert result.status_code == 200, result.text
         prepared = result.json()
         lifetime = prepared.pop("quote_expires_in")
-        assert 0 < lifetime <= 60
+        assert 295 < lifetime <= 300
         assert prepared == {"state": "prepared", "amount": 3200, "order_reference": prepared["order_reference"]}
         repeated = http.post("/api/tarot/payment/prepare", json=checkout).json()
         assert 0 < repeated.pop("quote_expires_in") <= lifetime
@@ -1138,7 +1728,7 @@ def test_tarot_preparation_leaves_shared_gateway_capacity_for_payment(postgres_u
             if response.status_code == 200:
                 original = response.json()
                 repeated = http.post(path + "/prepare", json=form).json()
-                assert 0 < repeated.pop("quote_expires_in") <= original.pop("quote_expires_in") <= 60
+                assert 0 < repeated.pop("quote_expires_in") <= original.pop("quote_expires_in") <= 300
                 assert repeated == original
             else:
                 assert response.json()["code"] == "tarot_prepare_limited"

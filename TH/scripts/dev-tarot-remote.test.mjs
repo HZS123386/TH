@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 test('the unified launcher serves Tarot with a remote API and no local database', { timeout: 20000 }, async () => {
   const received = [];
@@ -20,7 +21,7 @@ test('the unified launcher serves Tarot with a remote API and no local database'
   const port = reservation.address().port;
   await new Promise(resolve => reservation.close(resolve));
   const origin = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, [new URL('./dev.mjs', import.meta.url).pathname,
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./dev.mjs', import.meta.url)),
     '--tarot', '--skip-build', '--api-upstream', target], {
     env: { ...process.env, DATABASE_URL: '', SABAI_WEB_PORT: String(port), FATE_POSTGRES_CONTAINER: '' },
     stdio: ['ignore', 'pipe', 'pipe'],

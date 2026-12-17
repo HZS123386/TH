@@ -1,9 +1,12 @@
 """Administrator boundaries and business metrics use isolated, synthetic records."""
 import asyncio
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 import time
 from uuid import uuid4
+from xml.etree import ElementTree
+from zipfile import ZipFile
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -15,6 +18,7 @@ from backend.app.config import Settings
 from backend.app.landing_features import owner_for
 from backend.app.main import create_app
 from backend.app.storage import Storage
+from backend.app.tarot_analytics import tarot_browser
 from backend.tests.postgres_fixture import isolated_database
 from backend.tests import test_life_reports as life_fixtures
 from h5_admin import service as admin_service
@@ -97,7 +101,7 @@ def admin(postgres_url):
 
 def test_admin_data_requires_separate_login_and_static_page_has_no_business_data(admin):
     http, _ = admin
-    for path in ("/overview", "/visit-funnel", "/report-buttons", "/ad-funnel", "/page-diagnostics", "/tarot-activity",
+    for path in ("/overview", "/visit-funnel", "/report-buttons", "/ad-funnel", "/page-diagnostics", "/tarot-activity", "/tarot-mira",
                  "/sources", "/records/reports", "/reports/report-1", "/visits/first"):
         assert http.get("/api/admin" + path).status_code == 401
     html = http.get("/admin/")
@@ -108,6 +112,7 @@ def test_admin_data_requires_separate_login_and_static_page_has_no_business_data
     login(http, "support-test")
     assert http.get("/api/admin/page-diagnostics").status_code == 403
     assert http.get("/api/admin/tarot-activity").status_code == 403
+    assert http.get("/api/admin/tarot-mira").status_code == 403
     assert http.get("/api/admin/report-buttons").status_code == 403
 
 
@@ -680,7 +685,7 @@ def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_u
     from backend.app.tarot_readings import FORMAL_RETRY_EXHAUSTED, TarotOverviewRequest, TarotReadings
 
     app = create_app(Settings(database_url=postgres_url, report_support_username="support-test",
-                              report_support_password_hash=HASH))
+                              report_support_password_hash=HASH, admin_username="admin-test", admin_password_hash=HASH))
     report_id, code, reference = "MIRA-ORIGINAL-MISSING", "T29416", "100000029416"
     key = {"request_key": uuid4().hex, "report_id": report_id}
     request_hash = app.state.store.hash(key["request_key"])
@@ -737,8 +742,13 @@ def test_paid_tarot_missing_source_requires_audited_customer_decision(postgres_u
         resolution = "refund_review" if decision in ("frozen_quality", "recovery_exhausted") else decision
         payload = {"code": code, "action": resolution, "note": "Fixture customer reply REF-28"}
         assert http.post(staff, json=payload).status_code == 401
+        if decision == "frozen_quality":
+            csrf = login(http)
+            admin_payment = http.post(lookup, headers=csrf, json={"code": reference}).json()["payment"]
+            assert admin_payment["report_id"] == report_id and admin_payment["attempts"] == []
         csrf = login(http, "support-test")
-        assert http.post(lookup, headers=csrf, json={"code": reference}).json()["payment"]["report_resolution"] == "manual_review"
+        support = http.post(lookup, headers=csrf, json={"code": reference}).json()["payment"]
+        assert support["report_resolution"] == "manual_review" and "attempts" not in support
         if decision == "frozen_quality":
             assert http.post(staff, headers=csrf, json={**payload, "action": "replacement_consent"}).status_code == 409
             assert http.post(staff, headers=csrf, json={
@@ -1587,6 +1597,234 @@ def test_admin_settlement_runs_original_server_validation_and_preserves_receipts
     assert detail["audit"][0]["code"] == "payment_verified"
 
 
+@pytest.mark.parametrize("agent, expected", [
+    ("Mozilla/5.0 (Linux; Android 14; wv) Chrome/136.0 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/500.0;]", "Facebook 内置浏览器"),
+    ("Mozilla/5.0 (iPhone) Mobile/15E148 [FBAN/FBIOS;FBAV/501.0;]", "Facebook 内置浏览器"),
+    ("Mozilla/5.0 (iPhone) Mobile/15E148 Instagram 355.0.0 Safari/605.1", "Instagram 内置浏览器"),
+    ("Mozilla/5.0 (Android; wv) Chrome/135 Mobile Safari/537.36 Instagram 307.0", "Instagram 内置浏览器"),
+    ("Mozilla/5.0 (Android; wv) Chrome/135 Mobile Safari/537.36", "其他内置浏览器"),
+    ("Mozilla/5.0 (iPhone) [FBAN/MessengerForiOS;FBAV/499.0;]", "其他内置浏览器"),
+    ("Mozilla/5.0 (iPhone) Version/18.0 Mobile/15E148 Safari/604.1", "Safari"),
+    ("Mozilla/5.0 (iPhone) CriOS/135 Mobile/15E148 Safari/604.1", "Chrome"),
+    ("Mozilla/5.0 (Android) Chrome/135 Mobile Safari/537.36", "Chrome"),
+    ("Mozilla/5.0 (Android) SamsungBrowser/28.0 Chrome/135 Mobile Safari/537.36", "Samsung Internet"),
+    ("Mozilla/5.0 (iPhone) AppleWebKit/605.1 Mobile/15E148", "未识别"),
+    ("", "未识别"),
+])
+def test_tarot_browser_prioritizes_app_markers(agent, expected):
+    assert tarot_browser(agent) == expected
+
+
+def test_tarot_mira_visit_delivery_and_verified_ledger(admin):
+    http, app = admin
+    login(http)
+    api = "/api/admin/tarot-mira"
+    assert http.get(api + "?period=custom").status_code == 422
+    assert http.get(api).json()["summary"]["visitors"] == 0
+    now = time.time()
+    yesterday = int((now - 86400) * 1000)
+    visitor, visit = uuid4().hex, uuid4().hex
+    headers = {"X-Tarot-Visitor": visitor}
+    report = "MIRA-DRAW1"
+    template = {"entry": "mira", "session_id": visit, "opened_ms": yesterday,
+                "page_id": uuid4().hex, "sent_ms": int(now * 1000),
+                "attribution": {"source": "ig", "medium": "paid_social"}}
+
+    def item(seq, event):
+        return {"id": uuid4().hex, "event": event, "timestamp_ms": yesterday, "sequence": seq, "report_id": report}
+
+    def send(batch, status=204):
+        result = http.post("/api/tarot/activity", headers=headers, json=batch)
+        assert result.status_code == status, result.text
+
+    later = {**template, "observations": [item(3, "preview_visible"), item(4, "payment_submit"), item(5, "payment_submit")]}
+    send(later)
+    send(later)
+    send({**later, "observations": [{**later["observations"][0], "event": "first_pick"}]}, 409)
+    send({**later, "observations": [item(6, "paid")]}, 422)
+    send({**later, "observations": [{**item(6, "free_reply"), "question": "private"}]}, 422)
+    assert http.get(api).json()["gaps"] == 2
+    send({**template, "observations": [item(1, "page_open"), item(2, "first_pick")]})
+    send({**template, "session_id": uuid4().hex, "page_id": uuid4().hex, "observations": [item(1, "page_open")]})
+    with app.state.store.connect() as db:
+        for i in range(7):
+            key = "synthetic-" + str(i)
+            db.execute("""
+                INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested)
+                VALUES(%s,%s,%s,'测试','general','universal','zh','[]',true)
+            """, (key, f"T4820{i}", report if not i else f"MIRA-DRAW{i+1}"))
+            if i == 0:
+                db.execute("INSERT INTO mira_chats(request_hash,turns) VALUES(%s,'[{},{}]')", (key,))
+            gateway = "https://api-prod.sunlands.com" if i != 6 else "https://api-test.sunlands.com"
+            details = {"paymentStatus": "PAID", "paidAt": now}
+            if i in (0, 1, 2, 6):
+                details.update(miraChatLimit=5, miraVisit={"id": visit, "visitor": app.state.store.hash(visitor), "test": i == 2})
+            elif i != 3:
+                details.update(requestSummary={"returnUrl": "https://testserver/tarot/mira/?id=test"})
+            if i == 5:
+                del details["paidAt"]
+            db.execute("""
+                INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,provider_order,
+                                               sunlands_order,sunlands_gateway,sunlands_order_number)
+                VALUES(%s,%s,'synthetic','sunlands:test',3200,%s,%s,%s,%s)
+            """, (f"01234567891{i}", key, None if i == 1 else gateway + "/" + key, json.dumps(details), gateway, key))
+    data = http.get(api + "?period=yesterday").json()
+    m = data["summary"]
+    assert m["visitors"] == 1 and m["visits"] == 2 and m["orders"] == 2
+    assert (m["buyers"], m["paid"], m["amount"], m["chatters"], m["turns"], m["no_click"]) == (1, 1, 3200, 1, 2, 1)
+    assert data["ledger"]["paid"] == 0 and data["sources"][0]["source"] == "instagram"
+    assert data["events"]["payment_submit"] == {"action": "payment_submit", "people": 1, "times": 2}
+    assert data["gaps"] == 0 and data["delayed"] == 6
+    today = http.get(api + "?period=today").json()
+    assert today["summary"]["visitors"] == 0
+    assert today["ledger"] == {"paid": 2, "amount": 6400, "unmatched": 1, "undated": 1,
+                              "review": ["012345678914", "012345678915"]}
+    assert http.get(api + "?exclude_test=false").json()["ledger"]["paid"] == 4
+    legacy = http.get("/api/admin/tarot-journeys?mode=h5_payment").json()
+    assert legacy["unattributed_payments"]["references"] == ["012345678913"]
+    assert legacy["summary"]["visits"] == legacy["unknown_visits"] == 0
+    assert http.get("/api/admin/tarot-activity").json()["visits"]["total"] == 0
+
+
+def test_tarot_draw_save_failure_replayed_once_without_a_payment_click(admin):
+    http, app = admin
+    login(http)
+    payments = app.state.life_reports.card_payments
+    payments.settings.tarot_checkout_enabled = True
+    payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    session, measurement, event_id, start = (str(uuid4()) for _ in range(4))
+    report = "MIRA-" + uuid4().hex.upper()
+    code = "picks:http_409:tarot_draw_plan_conflict"
+    payload = {
+        "session_id": session,
+        "observations": [{"id": str(uuid4()), "event": "visit"},
+                         {"id": start, "event": "measurement_start", "path": "question_first"},
+                         {"id": event_id, "event": "draw_save_error", "code": code, "duration_ms": 765}],
+        "event_context": {start: {"measurement_id": measurement, "timestamp_ms": round(time.time() * 1000)},
+                          event_id: {"measurement_id": measurement, "report_id": report,
+                                     "timestamp_ms": round(time.time() * 1000), "page": "draw"}},
+    }
+    headers = {"X-Tarot-Visitor": uuid4().hex, "Origin": "https://testserver",
+               "User-Agent": "Mozilla/5.0 (iPhone) Version/18.0 Safari/604.1"}
+    for _ in range(2):
+        assert http.post("https://testserver/api/tarot/activity", headers=headers, json=payload).status_code == 204
+    with app.state.store.connect() as db:
+        rows = db.execute("""SELECT event FROM tarot_activity WHERE session_id=%s
+                             AND event IN ('draw_save_error','wallet_error','button:payment_open')""", (session,)).fetchall()
+        assert [row["event"] for row in rows] == ["draw_save_error"]
+    response = http.get(f"/api/admin/tarot-journeys/{session}?mode=h5_payment")
+    assert response.status_code == 200, response.text
+    detail = response.json()
+    failures = [event for event in detail["timeline"] if event["event"] == "draw_save_error"]
+    assert len(failures) == 1 and failures[0]["report_id"] == report
+    assert failures[0]["context"]["code"] == code and failures[0]["context"]["duration_ms"] == 765
+    assert all(row["payment_clicks"] == 0 for row in detail["visits"])
+
+
+def test_mira_button_audit_and_payment_checks(admin):
+    http, _ = admin
+    login(http)
+    ms = int(time.time() * 1000)
+    headers = {"X-Tarot-Visitor": uuid4().hex}
+    batch = {"entry": "mira", "session_id": uuid4().hex, "page_id": uuid4().hex, "attribution": {},
+             "sent_ms": ms, "opened_ms": ms}
+    path = "/api/tarot/activity"
+
+    def observation(seq, event, **fields):
+        return {"id": uuid4().hex, "event": event, "timestamp_ms": ms, "sequence": seq, **fields}
+
+    def post(*items):
+        return http.post(path, headers=headers, json={**batch, "observations": items}).status_code
+
+    report = "MIRA-TEST"
+    support = observation(2, "line_link", report_id=report, button="line-support")
+    items = [observation(1, "line_link", report_id=report), support,
+             observation(3, "payment_check", report_id=report),
+             observation(4, "payment_check_error", report_id=report),
+             observation(5, "payment_auto_check_error", report_id=report),
+             observation(6, "button_missing", button="line-support")]
+    assert post(*items) == post(*items) == 204
+    assert post({**support, "button": "line-direct"}) == 409
+    assert post(observation(7, "button_missing")) == 422
+    assert post(observation(7, "button_missing", button="arbitrary text")) == 422
+    assert post(observation(7, "payment_check_error")) == 422
+    assert post(observation(7, "payment_submit", report_id=report, button="line-support")) == 422
+    stats = http.get("/api/admin/tarot-mira").json()
+    events = stats["events"]
+    assert events["line_link"]["times"] == 2 and events["line_link"]["people"] == 1
+    assert stats["support_clicks"] == 1
+    assert stats["missing_buttons"] == {"line-support": 1}
+    assert stats["gaps"] == stats["repeated"] == stats["summary"]["submitted"] == stats["ledger"]["paid"] == 0
+    assert "payment_error" not in events
+    for name in ("payment_check", "payment_check_error", "payment_auto_check_error", "button_missing"):
+        assert events[name]["times"] == events[name]["people"] == 1
+
+
+def test_mira_preview_failures_and_retries_are_independent_and_idempotent(admin):
+    http, _ = admin
+    login(http)
+    ms = int(time.time() * 1000)
+    headers = {"X-Tarot-Visitor": uuid4().hex}
+    batch = {"entry": "mira", "session_id": uuid4().hex, "page_id": uuid4().hex,
+             "attribution": {}, "opened_ms": ms, "sent_ms": ms}
+    items = []
+    for key in ("question_submitted", "preview_error", "preview_retry", "preview_error", "preview_retry",
+                "preview_error", "preview_retry", "preview_visible", "button_missing"):
+        items.append({"id": uuid4().hex, "event": key, "report_id": "MIRA-Q", "timestamp_ms": ms,
+                      "sequence": len(items)+1})
+    items[1]["reason"] = "validation"
+    items[3]["reason"] = "rate_limit"
+    items[-1]["button"] = "retry-preview"
+
+    def post(*observations):
+        return http.post("/api/tarot/activity", headers=headers, json={**batch, "observations": observations}).status_code
+
+    assert post(*items) == post(*reversed(items)) == 204
+    assert post({**items[1], "reason": "upstream"}) == 409
+    assert post({**items[1], "reason": "arbitrary text"}) == 422
+    assert post({**items[2], "reason": "timeout"}) == 422
+    assert post({**items[2], "report_id": None}) == 422
+    stats = http.get("/api/admin/tarot-mira").json()
+    assert stats["preview_failures"] == {"rate_limit": 1, "validation": 1, "unknown": 1}
+    assert stats["missing_buttons"] == {"retry-preview": 1}
+    for event in ("preview_retry", "preview_error"):
+        assert stats["events"][event]["times"] == 3 and stats["events"][event]["people"] == 1
+    assert stats["events"]["question_submitted"]["times"] == stats["summary"]["preview"] == 1
+    assert stats["summary"]["submitted"] == stats["ledger"]["paid"] == stats["gaps"] == stats["repeated"] == 0
+
+
+def test_mira_activity_midnight_clock_correction_and_rejections(admin):
+    http, app = admin
+    login(http)
+    visitor = uuid4().hex
+    headers = {"X-Tarot-Visitor": visitor}
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).replace(hour=0, minute=0, second=0, microsecond=0)
+    api = "/api/admin/tarot-mira"
+    batch = {"entry": "mira", "session_id": uuid4().hex, "page_id": uuid4().hex, "attribution": {},
+             "sent_ms": int(time.time()*1000), "opened_ms": int(today.timestamp()*1000)-1}
+    event = {"id": uuid4().hex, "timestamp_ms": batch["sent_ms"], "sequence": 1, "event": "delivery_rejected"}
+    batch["observations"] = [event]
+    path = "/api/tarot/activity"
+    assert http.post(path, headers={**headers, "Origin": "https://other.invalid"}, json=batch).status_code == 403
+    assert http.post(path, headers=headers, json=batch).status_code == 204
+    assert http.post(path, headers={"X-Tarot-Visitor": uuid4().hex}, json=batch).status_code == 409
+    assert http.get(api + "?period=today").json()["summary"]["visitors"] == 0
+    day = (today.date() - timedelta(days=1)).isoformat()
+    stats = http.get(api, params={"period": "custom", "start_date": day, "end_date": day}).json()
+    assert stats["summary"]["visitors"] == stats["events"]["delivery_rejected"]["times"] == 1
+    assert stats["gaps"] == 0 and stats["ledger"]["paid"] == 0
+    future = int((time.time()+86400)*1000)
+    batch.update(session_id=uuid4().hex, page_id=uuid4().hex, sent_ms=future, opened_ms=future)
+    event.update(id=uuid4().hex, timestamp_ms=future, event="page_open")
+    assert http.post(path, headers=headers, json=batch).status_code == 204
+    stats = http.get(api + "?period=today").json()
+    assert stats["corrected"] == stats["summary"]["visitors"] == 1
+    with app.state.store.connect() as db:
+        db.execute("UPDATE tarot_activity SET context=context || '{\"test\":true}'::jsonb WHERE event='mira:visit'")
+    assert http.get(api).json()["summary"]["visitors"] == 0
+    assert http.get(api + "?exclude_test=false").json()["summary"]["visits"] == 2
+
+
 def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):
     http, app = admin
     assert http.get("/api/admin/tarot-journeys?mode=line_friend").status_code == 401
@@ -1646,7 +1884,7 @@ def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):
                     for pos, event in enumerate(events[1:])
                 },
             }
-            h = {"X-Tarot-Visitor": visitor, "Origin": origin, "User-Agent": "Mozilla/5.0 (iPhone) Safari"}
+            h = {"X-Tarot-Visitor": visitor, "Origin": origin, "User-Agent": "Mozilla/5.0 (iPhone) Version/18.0 Safari/604.1"}
             assert http.post(origin + "/api/tarot/activity", headers=h, json=request).status_code == 204
             assert http.post(origin + "/api/tarot/activity", headers=h, json=request).status_code == 204
             visits[mode, path] = session, report_id
@@ -1680,14 +1918,25 @@ def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):
     assert h5.json()["summary"]["paid"] == 1
     assert h5.json()["summary"]["paid_amount"] == 3200
     assert h5.json()["summary"]["pay_clicked"] == h5.json()["summary"]["pay_clicked_paid"] == 1
+    assert h5.json()["payment_browsers"] == [{"payment_browser": "Safari", "clicked": 2, "paid": 1}]
     h5_draw = next(row for row in h5.json()["items"] if row["path"] == "draw_first")
+    assert h5_draw["payment_browser"] == h5_draw["visit_info"]["browser"] == "Safari"
+    assert h5_draw["visit_info"]["attribution"]["source"] == "fb"
+    assert "Safari/604.1" not in h5.text
     assert h5_draw["payment_clicks"] == 2 and h5_draw["waiting_ms"] == 1250
     assert {stage["step"]: stage["reached"] for stage in h5.json()["funnel"]}["paid"] == 1
     assert h5.json()["unknown_visits"] == 1
     assert len(h5.json()["paths"]) == 2
+    paid = http.get("/api/admin/tarot-journeys?mode=h5_payment&path=draw_first&conversion=paid").json()
+    assert paid["payment_browsers"] == [{"payment_browser": "Safari", "clicked": 1, "paid": 1}]
+    excel = http.get("/api/admin/tarot-journeys/export?mode=h5_payment&path=draw_first")
+    with ZipFile(BytesIO(excel.content)) as workbook:
+        sheet = workbook.read("xl/worksheets/sheet1.xml").decode()
+        assert "首次点击支付的浏览器" in sheet and "Safari" in sheet
 
     line = http.get("/api/admin/tarot-journeys", params={"mode": "line_friend", "path": "draw_first", "device": "mobile"})
     assert line.status_code == 200, line.text
+    assert "payment_browsers" not in line.json()
     assert line.json()["summary"]["line_clicked"] == 1
     assert line.json()["summary"]["paid"] == 0
     assert line.json()["items"][0]["line_clicks"] == 2
@@ -1707,7 +1956,8 @@ def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):
         assert http.get("/api/admin/tarot-journeys" + tail).status_code == 403
 
 
-def test_tarot_prepared_order_counts_as_pending_only_after_payment_click(admin):
+@pytest.mark.parametrize("prefetched", [False, True])
+def test_tarot_prepared_order_counts_as_pending_only_after_payment_click(admin, prefetched):
     http, app = admin
     login(http)
     origin = "https://fatehoro.top"
@@ -1716,9 +1966,10 @@ def test_tarot_prepared_order_counts_as_pending_only_after_payment_click(admin):
     report_id = "MIRA-" + uuid4().hex.upper()
     start = round(time.time() * 1000) - 3000
 
-    def post(session, names, timestamp):
+    def post(session, names, timestamp, agent="Chrome/135.0 Mobile Safari/537.36", actor=visitor):
         events = [{"id": uuid4().hex, "event": name} for name in names]
-        response = http.post(origin + "/api/tarot/activity", headers={"X-Tarot-Visitor": visitor, "Origin": origin}, json={
+        headers = {"X-Tarot-Visitor": actor, "Origin": origin, "User-Agent": agent}
+        response = http.post(origin + "/api/tarot/activity", headers=headers, json={
             "session_id": str(session), "observations": events,
             "event_context": {event["id"]: {"measurement_id": str(measurement), "report_id": report_id,
                                            "timestamp_ms": timestamp + index, "page": "report"}
@@ -1735,6 +1986,9 @@ def test_tarot_prepared_order_counts_as_pending_only_after_payment_click(admin):
     gateway, order = "https://api-prod.sunlands.com", "PREPARED-SYNTHETIC"
     reference = "012345678913"
     details = {"state": "CREATED", "paymentStatus": "NOT_CHECKED", "tarotPreparationOnly": True}
+    if prefetched:
+        details.pop("tarotPreparationOnly")
+        details["tarotWallet"] = {"method": "FM_ANTOM_TRUEMONEY", "prefetched": True}
     with app.state.store.connect() as db:
         db.execute("""
             INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards,checkout_requested)
@@ -1747,28 +2001,513 @@ def test_tarot_prepared_order_counts_as_pending_only_after_payment_click(admin):
         """, (reference, json.dumps(details), gateway, order))
 
     prepared = dashboard("prepared")
+    assert prepared["payment_browsers"] == []
     assert prepared["items"][0]["payment_state"] == "prepared"
     assert not prepared["items"][0]["payment_clicked"]
+    assert prepared["items"][0]["first_payment"] is None
     assert prepared["summary"]["pay_clicked"] == prepared["summary"]["paid"] == 0
     assert dashboard("pending")["total"] == 0
 
-    post(returned_visit, ["visit", "button:payment_open", "button:payment_open"], start + 1000)
+    post(returned_visit, ["visit", "button:payment_open", "button:payment_open"], start + 1000,
+         "Mozilla/5.0 (iPhone) Instagram 355.0.0 Mobile Safari/604.1")
+    first_click = (start + 1001) / 1000
     pending = dashboard("pending")
+    assert pending["items"][0]["first_payment"] == first_click
+    assert pending["items"][0]["payment_clicks"] == 0
+    assert pending["items"][0]["visit_info"]["browser"] == "Chrome"
+    assert pending["items"][0]["payment_browser"] == "Instagram 内置浏览器"
+    assert pending["payment_browsers"] == [{"payment_browser": "Instagram 内置浏览器", "clicked": 1, "paid": 0}]
     assert pending["items"][0]["payment_state"] == "pending" and pending["items"][0]["payment_clicked"]
     assert pending["items"][0]["reference"] == reference
     assert pending["summary"]["pay_clicked"] == 1 and pending["summary"]["pay_clicked_paid"] == 0
     assert dashboard("prepared")["total"] == 0
 
+    post(original_visit, ["button:payment_open"], start + 2000, "Mozilla/5.0 [FBAN/FBIOS;FBAV/501.0;]")
     details.update(paymentStatus="PAID", paidAt=time.time())
     with app.state.store.connect() as db:
         db.execute("UPDATE life_card_payments SET provider_order=%s,sunlands_order=%s WHERE reference=%s",
                    ("other/receipt", json.dumps(details), reference))
-    assert dashboard()["summary"]["paid"] == 0
+    unverified = dashboard()
+    assert unverified["summary"]["paid"] == 0
+    assert unverified["payment_browsers"] == pending["payment_browsers"]
     with app.state.store.connect() as db:
         db.execute("UPDATE life_card_payments SET provider_order=%s WHERE reference=%s", (f"{gateway}/{order}", reference))
-    summary = dashboard()["summary"]
+    verified = dashboard()
+    assert verified["payment_browsers"] == [{"payment_browser": "Instagram 内置浏览器", "clicked": 1, "paid": 1}]
+    summary = verified["summary"]
     assert summary["pay_clicked"] == summary["pay_clicked_paid"] == summary["paid"] == 1
     assert summary["paid_amount"] == 3200
+    # An earlier click reported by a different visitor cannot take over this report.
+    post(uuid4(), ["visit", "button:payment_open"], start + 500, actor=uuid4().hex)
+    other = dashboard()
+    assert other["summary"]["pay_clicked"] == 2
+    assert other["payment_browsers"] == verified["payment_browsers"]
+    detail = http.get(f"/api/admin/tarot-journeys/{original_visit}?mode=h5_payment")
+    assert detail.status_code == 200, detail.text
+    original = detail.json()["visits"][0]
+    assert original["first_payment"] == first_click and original["payment_browser"] == "Instagram 内置浏览器"
+    assert original["payment_clicks"] == 1
+    with app.state.store.connect() as db:
+        db.execute("UPDATE tarot_activity SET context=context-'browser' WHERE session_id=%s AND event='button:payment_open'",
+                   (returned_visit,))
+    legacy = dashboard("paid")
+    assert legacy["payment_browsers"] == [{"payment_browser": "历史未区分", "clicked": 1, "paid": 1}]
+    assert legacy["items"][0]["first_payment"] == first_click
+
+
+def test_tarot_pages_recover_missing_visit_without_duplicate_or_visitor_merge(admin):
+    http, app = admin
+    login(http)
+    app.state.life_reports.card_payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    session, page = str(uuid4()), str(uuid4())
+    now = round(time.time() * 1000)
+    headers = {"X-Tarot-Visitor": uuid4().hex, "Origin": "https://testserver"}
+    first = {"session_id": session, "observations": [{"id": page, "event": "guide", "active": True, "visible_ms": 324}],
+             "event_context": {page: {"timestamp_ms": now, "checkpoint_ms": now, "page": "guide"}}}
+    assert http.post("/api/tarot/activity", headers=headers, json=first).status_code == 204
+    detail = "/api/admin/tarot-journeys/" + session + "?mode=h5_payment"
+    assert http.get(detail).json()["visits"][0]["visible_ms"] == 324
+    assert http.post("/api/tarot/activity", headers=headers, json={
+        "session_id": session, "observations": [{"id": str(uuid4()), "event": "visit"}]}).status_code == 204
+    first["observations"][0].update(id=str(uuid4()), visible_ms=10000)
+    assert http.post("/api/tarot/activity", headers={**headers,"X-Tarot-Visitor":uuid4().hex}, json=first).status_code == 204
+    assert http.get(detail).json()["visits"][0]["visible_ms"] == 324
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT COUNT(*) AS n FROM tarot_activity WHERE session_id=%s AND event='visit'",
+                          (session,)).fetchone()["n"] == 1
+
+
+def test_tarot_generation_samples_and_order_diagnostics(admin):
+    http, app = admin
+    login(http)
+    now = time.time() - 90
+    sessions = [uuid4() for _ in range(5)]
+    with app.state.store.connect() as db:
+        def event(name, report, offset, session=None, measurement=None, **fields):
+            db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id,
+                          conversion_mode,occurred_at,context) VALUES(%s,%s,%s,%s,%s,%s,'h5_payment',to_timestamp(%s),%s::jsonb)""",
+                       (session if name == "session_opened" else uuid4(), "visitor" if session else "server", name,
+                        session,measurement,report,now + offset,json.dumps(fields)))
+        for i, report in enumerate(["MIRA-LIB", "MIRA-LIB", "MIRA-AI", "MIRA-FAILED", "MIRA-OLD"]):
+            session, measurement = sessions[i], uuid4()
+            event("session_opened", None, i, session, test=False)
+            event("measurement_start", None, i + 1, session, measurement, path="draw_first")
+            event("report_requested", report, i + 2, session, measurement)
+            if i != 3:
+                event("preview_visible", report, 40, session, measurement, duration_ms=1250)
+            if i == 0:
+                for n, action in enumerate(("button:payment_open","wallet_link_ready","wallet_navigation","wallet_returned")):
+                    event(action, report, 42 + n, session, measurement)
+            if i == 1:
+                event("full_visible", report, 51, session, measurement)
+        event("library_assembled", "MIRA-LIB", 9, phase="preview", duration_ms=20)
+        event("report_response_succeeded", "MIRA-LIB", 10, phase="preview", duration_ms=85)
+        event("generation_succeeded", "MIRA-AI", 15, phase="preview", duration_ms=800)
+        event("generation_succeeded", "MIRA-FAILED", 12, phase="preview", duration_ms=3300)
+        event("report_response_failed", "MIRA-FAILED", 25, phase="preview", code="upstream_unavailable")
+        event("report_response_succeeded", "MIRA-OLD", 20, phase="preview")
+        db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards,
+                      checkout_requested,paid_reading) VALUES('synthetic','T48203','MIRA-LIB','测试','general','universal',
+                      'zh','[]',true,'{}')""")
+        db.execute("""INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,provider_order,
+                      sunlands_order,sunlands_gateway,sunlands_order_number)
+                      VALUES('012345678912','synthetic','fixture','sunlands:fixture',3200,'test/123',%s,'test','123')""",
+                   (json.dumps({"paymentStatus":"PAID","paidAt":now+49}),))
+        for code in ("tarot_prose", "tarot_grounding"):
+            uid = db.execute("""INSERT INTO report_model_usage(created,report_id,phase,stage,reading,provider,model,
+                    prompt_tokens,completion_tokens,cached_tokens,usage_received,validated,error_code,duration_ms,request_id)
+                    VALUES(%s,'MIRA-LIB','checkout','reading','tarot','fake','test',0,0,0,0,0,%s,810,'hidden') RETURNING id""",
+                    (now+48,code)).fetchone()["id"]
+        issue = {"field":"cards.1.interpretation","sentence":2,"type":"unsupported_fact"}
+        event("model_attempt", "MIRA-LIB", 48, usage_id=uid, issues=[issue])
+    url = "/api/admin/tarot-journeys"
+    response = http.get(url + "?mode=h5_payment").json()
+    metrics = response["summary"]
+    assert (metrics["ready_reports"],metrics["timed_reports"],metrics["average_ms"]) == (3,2,410)
+    assert (metrics["library_ms"],metrics["ai_ms"],metrics["waiting_ms"]) == (20,800,1250)
+    assert all(metrics[key] == 1 for key in ("linked","navigated","returned","paid_orders","delivered_orders","seen_orders"))
+    detail = http.get(f"{url}/{sessions[0]}?mode=h5_payment").json()
+    assert detail["visits"][0]["response_ms"] == 85
+    attempts = [e["context"] for e in detail["timeline"] if e["event"] == "model_attempt"]
+    assert len(attempts) == 2 and attempts[0]["issues"] is None and attempts[1]["issues"] == [issue]
+    assert "hidden" not in str(attempts)
+
+
+def test_tarot_wallet_recovery_belongs_to_one_visitor_and_report(admin):
+    http, app = admin
+    login(http)
+    url = "/api/admin/tarot-journeys"
+    original, reopened, other, anonymous, testing, line = (uuid4() for _ in range(6))
+    with app.state.store.connect() as db:
+        def event(session, name, report=None, measurement=None, **context):
+            visitor = {other: "other", anonymous: "anonymous"}.get(session, "owner")
+            mode = "line_friend" if session == line else "h5_payment"
+            db.execute("""
+                INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id,conversion_mode,context)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+            """, (session if name == "session_opened" else uuid4(), visitor, name, session, measurement,
+                  report, mode, json.dumps(context)))
+
+        def trial(session, report, path):
+            measurement = uuid4()
+            event(session, "measurement_start", measurement=measurement, path=path)
+            event(session, "report_requested", report, measurement)
+
+        for session in (original, reopened, other, anonymous, testing, line):
+            event(session, "session_opened", test=session == testing)
+        trial(original, "MIRA-A", "draw_first")
+        event(reopened, "wallet_returned", "MIRA-A")
+        event(reopened, "wallet_returned", "MIRA-A")
+        trial(reopened, "MIRA-B", "question_first")
+        trial(other, "MIRA-A", "question_first")
+        event(anonymous, "wallet_returned")
+        trial(anonymous, "MIRA-C", "question_first")
+        event(testing, "wallet_returned", "MIRA-B")
+        event(line, "wallet_returned", "MIRA-B")
+
+    dashboard = http.get(url + "?mode=h5_payment").json()
+    metrics = dashboard["summary"]
+    assert (metrics["visitors"], metrics["visits"], metrics["measurements"], metrics["returned"]) == (3, 4, 4, 1)
+    assert metrics["paid_orders"] == metrics["pay_clicked"] == 0
+    assert {p["path"]: p["returned"] for p in dashboard["paths"]} == {"draw_first": 1, "question_first": 0}
+    returns = [s for s in dashboard["existing_stats"] if s["event"] == "wallet_returned"]
+    assert [(s["people"], s["times"]) for s in returns] == [(1, 1)]
+    rows = {(r["visit_id"], r["report_id"]): r for r in dashboard["items"]}
+    assert rows[str(original), "MIRA-A"]["wallet_returned"] is True
+    assert rows[str(original), "MIRA-A"]["returned_elsewhere"] is True
+    original_detail = http.get(f"{url}/{original}?mode=h5_payment").json()
+    assert original_detail["visits"][0]["returned_elsewhere"] is True
+    assert not any(e["event"] == "wallet_returned" for e in original_detail["timeline"])
+    assert rows[str(other), "MIRA-A"]["wallet_returned"] is False
+    assert rows[str(anonymous), None]["return_only"] and rows[str(anonymous), None]["wallet_returned"] is None
+    assert rows[str(anonymous), "MIRA-C"]["wallet_returned"] is False
+    detail = http.get(f"{url}/{reopened}?mode=h5_payment").json()
+    assert {(r["report_id"], r["return_only"], r["wallet_returned"]) for r in detail["visits"]} == {
+        ("MIRA-A", True, True), ("MIRA-B", False, False)}
+    assert [e["report_id"] for e in detail["timeline"] if e["event"] == "wallet_returned"] == ["MIRA-A"]
+    for suffix, key in (("", "existing_stats"), (f"/{reopened}", "timeline")):
+        filtered = http.get(url + suffix + "?mode=h5_payment&path=question_first").json()
+        assert not any(e["event"] == "wallet_returned" for e in filtered[key])
+    with ZipFile(BytesIO(http.get(url + "/export?mode=h5_payment").content)) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        headers, *values = [["".join(c.itertext()) for c in row] for row in sheet.iterfind(".//{*}row")]
+        exported = [dict(zip(headers, row)) for row in values]
+        assert sorted((r["报告编号"], r["返回"]) for r in exported) == sorted([
+            ("MIRA-A", "是"), ("MIRA-A", "是"), ("MIRA-A", "否"), ("MIRA-B", "否"), ("MIRA-C", "否"), ("—", "—")])
+        assert any(r["测算路径"] == "钱包返回（未关联报告）" for r in exported)
+        assert sorted(r["钱包返回来源"] for r in exported if r["返回"] == "是") == sorted(["本次访问", "同访客其他访问"])
+
+    # When the original report subsequently loads in this visit, merge only its own recovery row.
+    with app.state.store.connect() as db:
+        trial(reopened, "MIRA-A", "draw_first")
+    refreshed = http.get(f"{url}/{reopened}?mode=h5_payment").json()
+    assert len(refreshed["visits"]) == 2 and not any(r["return_only"] for r in refreshed["visits"])
+    assert {r["report_id"]: r["wallet_returned"] for r in refreshed["visits"]} == {"MIRA-A": True, "MIRA-B": False}
+    measured = next(r for r in refreshed["visits"] if r["report_id"] == "MIRA-A")
+    assert measured["returned_elsewhere"] is False
+    with app.state.store.connect() as db:
+        event(reopened, "wallet_returned", "MIRA-A", measured["measurement_id"])
+    both = http.get(f"{url}/{reopened}?mode=h5_payment").json()
+    assert [e["report_id"] for e in both["timeline"] if e["event"] == "wallet_returned"] == ["MIRA-A"]
+
+
+def test_tarot_verified_checkout_survives_missing_report_request(admin):
+    http, app = admin
+    login(http)
+    url = "/api/admin/tarot-journeys"
+    report, reference = "MIRA-LOST-REQUEST", "012345678931"
+    mid, original, reopened = uuid4(), uuid4(), uuid4()
+
+    def dashboard(**filters):
+        result = http.get(url, params={"mode": "h5_payment", **filters})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    def record(db, visit, name, **context):
+        db.execute("""
+            INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id,
+                                       conversion_mode,context,occurred_at)
+            VALUES(%s,'owner',%s,%s,%s,%s,'h5_payment',%s::jsonb,
+                   CURRENT_TIMESTAMP - %s * INTERVAL '1 day')
+        """, (visit if name == "session_opened" else uuid4(), name, visit,
+              None if name == "session_opened" else mid,
+              None if name in ("session_opened", "measurement_start") else report,
+              json.dumps(context), int(visit == original)))
+
+    with app.state.store.connect() as db:
+        record(db, original, "session_opened", test=False, attribution={"entry": "ad"})
+        record(db, original, "measurement_start", path="question_first")
+        record(db, original, "preview_visible")
+        record(db, original, "button:payment_open", browser="Chrome")
+        record(db, original, "wallet_link_ready")
+        record(db, original, "full_visible")
+        record(db, reopened, "session_opened", test=False, attribution={"entry": "direct"})
+        record(db, reopened, "preview_visible")
+        db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,
+                                                 language,cards,checkout_requested,paid_reading)
+                      VALUES('lost-request','T48203',%s,'测试','general','universal','zh','[]',true,'{}')""", (report,))
+        db.execute("""INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,
+                       provider_order,sunlands_order,sunlands_gateway,sunlands_order_number)
+                      VALUES(%s,'lost-request','fixture','sunlands:fixture',3200,'test/123',%s,'test','123')""",
+                   (reference, json.dumps({"paymentStatus": "PAID", "paidAt": time.time()})))
+
+    for result in (dashboard(), dashboard(conversion="paid"), dashboard(source="ad"),
+                   dashboard(period="yesterday", path="question_first")):
+        summary = result["summary"]
+        assert (summary["paid_orders"], summary["paid_amount"], summary["paid"]) == (1, 3200, 1)
+        assert summary["pay_clicked_paid"] == summary["pay_clicked"] == 1
+        assert summary["delivered_orders"] == summary["seen_orders"] == 1
+        assert result["payment_browsers"] == [{"payment_browser": "Chrome", "clicked": 1, "paid": 1}]
+        assert [r["visit_id"] for r in result["items"] if r["reference"]] == [str(original)]
+        assert not any(e["event"] == "report_requested" for e in result["existing_stats"])
+    assert dashboard(period="today")["summary"]["paid_orders"] == 0
+    assert dashboard(period="today")["unattributed_payments"]["count"] == 0
+    assert dashboard(source="direct")["summary"]["paid_orders"] == 0
+    detail = http.get(f"{url}/{original}?mode=h5_payment").json()
+    assert detail["visits"][0]["reference"] == reference
+    assert sum(e["event"] == "payment_verified" for e in detail["timeline"]) == 1
+    with ZipFile(BytesIO(http.get(url + "/export?mode=h5_payment&conversion=paid").content)) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        headers, values = [["".join(c.itertext()) for c in row] for row in sheet.iterfind(".//{*}row")]
+        row = dict(zip(headers, values))
+        assert (row["订单号"], row["报告编号"], float(row["到账泰铢"])) == (reference, report, 32)
+
+    with app.state.store.connect() as db:
+        # A later successful upload on reopening must not steal yesterday's conversion.
+        record(db, reopened, "report_requested")
+        db.execute("DELETE FROM tarot_activity WHERE event='button:payment_open'")
+    no_click = dashboard()
+    assert no_click["summary"]["paid_orders"] == 1
+    assert dashboard(period="yesterday")["summary"]["paid_orders"] == 1
+    assert no_click["summary"]["pay_clicked"] == no_click["summary"]["pay_clicked_paid"] == 0
+    assert no_click["payment_browsers"] == []
+    with app.state.store.connect() as db:
+        db.execute("UPDATE life_card_payments SET provider_order='wrong/123' WHERE reference=%s", (reference,))
+    unverified = dashboard()
+    assert unverified["summary"]["paid_orders"] == unverified["unattributed_payments"]["count"] == 0
+
+
+def test_tarot_unattributed_orders_do_not_create_conversions(admin):
+    http, app = admin
+    login(http)
+    url = "/api/admin/tarot-journeys"
+
+    def dashboard(**filters):
+        result = http.get(url, params={"mode": "h5_payment", **filters})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    with app.state.store.connect() as db:
+        def order(i, status="PAID", **details):
+            report = f"MIRA-UNKNOWN-{i}"
+            db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,
+                                                     language,cards,checkout_requested)
+                          VALUES(%s,%s,%s,'测试','general','universal','zh','[]',true)""",
+                       (report, f"T4820{i}", report))
+            db.execute("""INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,
+                           provider_order,sunlands_order,sunlands_gateway,sunlands_order_number)
+                          VALUES(%s,%s,'fixture','sunlands:fixture',3200,%s,%s,'test',%s)""",
+                       (f"01234567893{i}", report, f"test/{i}",
+                        json.dumps(dict(paymentStatus=status, **details)), str(i)))
+            return report
+
+        def visit(report, event, *, test=False):
+            key, visitor = uuid4(), uuid4().hex
+            db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,conversion_mode,context)
+                          VALUES(%s,%s,'session_opened',%s,'h5_payment',%s::jsonb)""",
+                       (key, visitor, key, json.dumps({"test": test})))
+            db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id)
+                          VALUES(%s,%s,%s,%s,%s,%s)""", (uuid4(), visitor, event, key, uuid4(), report))
+
+        order(1, paidAt=time.time())  # No browser data.
+        conflict = order(2, paidAt=time.time())
+        visit(conflict, "preview_visible")
+        visit(conflict, "wallet_link_ready")
+        visit(order(3), "wallet_returned")  # Receipt date is available, verification time is not.
+        order(4, status="PENDING")
+        visit(order(5), "preview_visible", test=True)
+        order(6, paidAt=time.time() - 10 * 86400)
+        visit(order(7, paidAt=time.time()), "full_visible")
+        db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id)
+                      SELECT %s,visitor_hash,'preview_visible',session_id,measurement_id,'MIRA-CONFLICT'
+                      FROM tarot_activity WHERE report_id='MIRA-UNKNOWN-7'""", (uuid4(),))
+
+    data = dashboard()
+    assert data["summary"]["paid_orders"] == data["summary"]["paid_amount"] == data["summary"]["paid"] == 0
+    assert data["summary"]["visits"] == 4
+    assert all(r["reference"] is None for r in data["items"])
+    unresolved = data["unattributed_payments"]
+    assert (unresolved["count"], unresolved["amount"], unresolved["missing_paid_at"]) == (4, 12800, 1)
+    assert sorted(unresolved["references"]) == ["012345678931", "012345678932", "012345678933", "012345678937"]
+    paid = dashboard(conversion="paid")
+    assert paid["total"] == 0 and paid["unattributed_payments"] == unresolved
+    for filters in ({"source": "direct"}, {"device": "mobile"}, {"path": "draw_first"}, {"conversion": "pending"}):
+        assert dashboard(**filters)["unattributed_payments"]["count"] == 0
+    assert dashboard(exclude_test=False)["summary"]["paid_orders"] == 1
+    assert "unattributed_payments" not in http.get(url + "?mode=line_friend").json()
+
+
+@pytest.mark.parametrize("mode", ["h5_payment", "line_friend"])
+def test_tarot_first_view_wait_excludes_reopens_across_filters(admin, mode):
+    http, app = admin
+    login(http)
+    url = "/api/admin/tarot-journeys"
+    first, again, measurement = uuid4(), uuid4(), uuid4()
+    today = datetime.now(timezone(timedelta(hours=8))).replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def insert(db, session, when, event, *, visitor="owner", mid=measurement, report=None, **context):
+        opening = event == "session_opened"
+        db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id,
+                                                  conversion_mode,occurred_at,context)
+                      VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)""",
+                   (session if opening else uuid4(), visitor, event, session, None if opening else mid,
+                    report, mode, when, json.dumps(context)))
+
+    def dashboard(**filters):
+        response = http.get(url, params={"mode": mode, **filters})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    with app.state.store.connect() as db:
+        # The earlier display arrives late. A return must not become the first view under a date or source filter.
+        insert(db, again, today, "session_opened", test=False, attribution={"entry": "direct"})
+        insert(db, again, today, "preview_visible", report="MIRA-REOPEN", duration_ms=100)
+        start = today - timedelta(minutes=5)
+        insert(db, first, start, "session_opened", test=False, attribution={"entry": "ad"})
+        insert(db, first, start, "measurement_start", path="question_first")
+        insert(db, first, start + timedelta(seconds=4), "preview_visible", report="MIRA-REOPEN", duration_ms=4000)
+        insert(db, first, start + timedelta(seconds=6), "preview_visible", report="MIRA-REOPEN", duration_ms=150)
+
+    data = dashboard()
+    summary = data["summary"]
+    assert (summary["visits"], summary["measurements"], summary["waiting_ms"]) == (2, 1, 4000)
+    assert data["paths"][0]["waiting_ms"] == 4000
+    assert {r["visit_id"]: r["waiting_ms"] for r in data["items"]} == {str(first): 4000, str(again): None}
+    assert next(e["times"] for e in data["existing_stats"] if e["event"] == "preview_visible") == 3
+    for filters in ({"period": "today"}, {"source": "direct"}):
+        repeat = dashboard(**filters)["summary"]
+        assert (repeat["visits"], repeat["viewed"], repeat["measurements"], repeat["waiting_ms"]) == (1, 1, 0, None)
+    detail = http.get(f"{url}/{again}", params={"mode": mode}).json()
+    assert detail["visits"][0]["waiting_ms"] is None
+    assert any(e["event"] == "preview_visible" for e in detail["timeline"])
+    with ZipFile(BytesIO(http.get(url + "/export", params={"mode": mode, "sort": "oldest"}).content)) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        headers, original, reopen = [["".join(c.itertext()) for c in row] for row in sheet.iterfind(".//{*}row")]
+        wait = headers.index("用户等待毫秒")
+        assert (original[wait], reopen[wait]) == ("4000", "—")
+
+    with app.state.store.connect() as db:
+        # A second report and a separate browser have independent first views, even for equal durations.
+        second, other = uuid4(), uuid4()
+        insert(db, again, today, "draw_start", mid=second)
+        insert(db, again, today, "preview_visible", mid=second, report="MIRA-TWO", duration_ms=1000)
+        insert(db, other, today, "session_opened", visitor="other", test=False)
+        insert(db, other, today, "measurement_start", visitor="other", path="draw_first")
+        insert(db, other, today, "preview_visible", visitor="other", report="MIRA-REOPEN", duration_ms=1000)
+    totals = dashboard()["summary"]
+    assert (totals["measurements"], totals["waiting_ms"]) == (3, 2000)
+
+
+def test_tarot_all_deck_buttons_are_last_actions(admin):
+    http, app = admin
+    login(http)
+    origin = "https://testserver"
+    payments = app.state.life_reports.card_payments
+    payments.settings.tarot_checkout_enabled = True
+    payments.tarot_return_pages[origin] = origin + "/tarot/"
+    expected = {f"button:draw_card_{i}" for i in range(1, 23)}
+    start = round(time.time() * 1000) - 3000
+    for button in sorted(expected):
+        mid = uuid4().hex
+        events = [{"id": uuid4().hex, "event": name} for name in ("visit", "draw_start", button)]
+        result = http.post("/api/tarot/activity", headers={"Origin": origin, "X-Tarot-Visitor": uuid4().hex},
+                           json={"session_id": uuid4().hex, "observations": events,
+                                 "event_context": {e["id"]: {"timestamp_ms": start + i, "measurement_id": mid}
+                                                   for i, e in enumerate(events)}})
+        assert result.status_code == 204, result.text
+    url = "/api/admin/tarot-journeys?mode=h5_payment"
+    first = http.get(url).json()
+    rows = first["items"] + http.get(url + "&page=2").json()["items"]
+    assert len(rows) == len(expected)
+    assert {r["last_action"] for r in rows} == expected
+    assert {r["last_action_at"] for r in rows} == {(start + 2) / 1000}
+    assert {e["event"] for e in first["existing_stats"] if e["times"] == 1} >= expected
+
+
+def test_tarot_paid_report_reopened_with_original_measurement(admin):
+    http, app = admin
+    login(http)
+    url = "/api/admin/tarot-journeys"
+    original, reopened, other, measurement = (uuid4() for _ in range(4))
+    report = "MIRA-REOPENED"
+    with app.state.store.connect() as db:
+        def record(visit, name, report_id=None, mid=measurement, **context):
+            db.execute("""
+                INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,report_id,
+                                           conversion_mode,context)
+                VALUES(%s,%s,%s,%s,%s,%s,'h5_payment',%s::jsonb)
+            """, (visit if name == "session_opened" else uuid4(), "other" if visit == other else "owner",
+                  name, visit, mid, report_id, json.dumps(context)))
+
+        record(original, "session_opened", mid=None, test=False)
+        record(original, "measurement_start", path="draw_first")
+        record(original, "report_requested", report)
+        record(original, "preview_visible", report)
+        record(original, "button:payment_open", report)
+        record(reopened, "session_opened", mid=None, test=False)
+        record(reopened, "wallet_returned", report)
+        record(reopened, "wallet_returned", report)
+        db.execute("UPDATE tarot_activity SET occurred_at=recorded_at - INTERVAL '1 day' WHERE session_id=%s",
+                   (original,))
+        db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,
+                                                 language,cards,checkout_requested,paid_reading)
+                      VALUES('synthetic','T48203',%s,'测试','general','universal','zh','[]',true,'{}')""", (report,))
+        db.execute("""INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,
+                       provider_order,sunlands_order,sunlands_gateway,sunlands_order_number)
+                      VALUES('012345678912','synthetic','fixture','sunlands:fixture',3200,
+                             'test/123','{"paymentStatus":"PAID"}','test','123')""")
+
+    def dashboard(**filters):
+        response = http.get(url, params={"mode": "h5_payment", **filters})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # A return can arrive before the report renders. Its report ID must still be retained.
+    early = dashboard()
+    assert next(r for r in early["items"] if r["visit_id"] == str(reopened))["report_id"] == report
+    assert [s["times"] for s in early["existing_stats"] if s["event"] == "wallet_returned"] == [1]
+    with app.state.store.connect() as db:
+        record(reopened, "preview_visible", report)
+    all_visits = dashboard()
+    paid = dashboard(conversion="paid")
+    assert all_visits["summary"]["visits"] == 2
+    today = dashboard(period="today")["summary"]
+    assert (today["visits"], today["measurements"], today["returned"]) == (1, 0, 1)
+    for result in (all_visits, paid, dashboard(path="draw_first"), dashboard(period="yesterday", conversion="paid")):
+        metrics = result["summary"]
+        assert (metrics["measurements"], metrics["returned"], metrics["paid_orders"], metrics["paid_amount"]) == (1, 1, 1, 3200)
+        assert [s["times"] for s in result["existing_stats"] if s["event"] == "wallet_returned"] == [1]
+    assert paid["total"] == 1 and paid["items"][0]["visit_id"] == str(original)
+    assert paid["items"][0]["returned_elsewhere"] is True
+    for visit, expected in ((original, 0), (reopened, 1)):
+        detail = http.get(f"{url}/{visit}?mode=h5_payment").json()
+        assert len(detail["visits"]) == 1 and detail["visits"][0]["wallet_returned"] is True
+        assert sum(e["event"] == "wallet_returned" for e in detail["timeline"]) == expected
+    with ZipFile(BytesIO(http.get(url + "/export?mode=h5_payment&conversion=paid").content)) as workbook:
+        sheet = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+        headers, values = [["".join(c.itertext()) for c in row] for row in sheet.iterfind(".//{*}row")]
+        row = dict(zip(headers, values))
+        assert (row["报告编号"], row["返回"], row["钱包返回来源"]) == (report, "是", "同访客其他访问")
+
+    with app.state.store.connect() as db:
+        record(reopened, "measurement_start", path="draw_first")  # Replayed with the original ID.
+        record(reopened, "draw_complete", mid=uuid4())  # A new draw with a missing start event.
+        record(other, "session_opened", mid=None, test=False)
+        record(other, "measurement_start", path="draw_first")
+        record(other, "report_requested", report)
+    separate = dashboard()
+    assert separate["summary"]["measurements"] == 3
+    assert next(r for r in separate["items"] if r["visit_id"] == str(other))["wallet_returned"] is False
 
 
 def test_tarot_report_display_resolves_clock_skew_without_hiding_retries(admin):
@@ -1966,6 +2705,129 @@ def test_tarot_attribution_uses_ad_evidence_and_preserves_the_first_source(admin
         assert result.json()["summary"]["visits"] == expected
 
 
+def test_tarot_click_delivery_keeps_separate_visitor_quotas(admin):
+    http, _ = admin
+    session, visitor = uuid4().hex, uuid4().hex
+
+    def post(*items):
+        return http.post("/api/tarot/activity", headers={"X-Tarot-Visitor": visitor, "Origin": "https://testserver"},
+                         json={"session_id": session, "observations": list(items)})
+
+    visit = {"event": "visit", "id": uuid4().hex}
+    click = {"event": "button:payment_open", "id": uuid4().hex}
+    audit = {"event": "payment_click_audit", "id": uuid4().hex, "click_id": click["id"], "attempts": 1, "failures": 0}
+    for _ in range(30):
+        assert post(visit).status_code == 204
+    assert post(visit, click).status_code == 429
+    for _ in range(30):
+        assert post(click).status_code == 204
+    limited = post(click)
+    assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 0
+    assert post(audit, {**audit, "id": uuid4().hex, "click_id": uuid4().hex}).status_code == 204
+
+
+def test_tarot_click_delivery_missing_visit_then_bad_referrer_recovers_source(admin):
+    http, app = admin
+    login(http)
+    app.state.life_reports.card_payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    visitor, session = uuid4().hex, uuid4().hex
+    headers = {"X-Tarot-Visitor": visitor, "Origin": "https://testserver"}
+
+    def post(entry):
+        response = http.post("/api/tarot/activity", headers=headers, json={
+            "session_id": session, "observations": [entry],
+            "attribution": {"medium": "cpc", "source": "ig", "referrer_origin": "https://my_ad.example"}})
+        assert response.status_code == 204, response.text
+
+    def delivery(**filters):
+        response = http.get("/api/admin/tarot-journeys", params={"mode": "h5_payment", **filters})
+        assert response.status_code == 200, response.text
+        return response.json()["payment_delivery"]
+
+    click = {"event": "button:payment_open", "id": uuid4().hex}
+    post(click)
+    post({"event": "payment_click_audit", "click_id": click["id"], "id": uuid4().hex, "attempts": 1, "failures": 0})
+    first = delivery()
+    assert first["unlinked"] == first["received"] == first["clicks"] == first["audited"] == 1
+    assert delivery(source="unknown") == first
+    assert delivery(source="ad")["clicks"] == delivery(path="draw_first")["clicks"] == 0
+    post({"event": "visit", "id": uuid4().hex})
+    assert delivery()["unlinked"] == delivery(source="unknown")["clicks"] == 0
+    assert delivery()["clicks"] == delivery(source="ad")["clicks"] == 1
+    with app.state.store.connect() as db:
+        tags = db.execute("SELECT context->'attribution' AS tags FROM tarot_activity WHERE id=%s",
+                          (session,)).fetchone()["tags"]
+        assert tags["source"] == "ig" and tags["medium"] == "cpc" and "referrer_origin" not in tags
+
+
+def test_tarot_click_delivery_counts_receipts_replays_and_missing_clicks(admin):
+    http, app = admin
+    login(http)
+    app.state.life_reports.card_payments.settings.tarot_checkout_enabled = True
+    app.state.life_reports.card_payments.tarot_return_pages["https://testserver"] = "https://testserver/tarot/"
+    visitor, session, measurement = (uuid4().hex for _ in range(3))
+    now = int(time.time() * 1000)
+
+    def send(entry, expected=204, **context):
+        metadata = {"timestamp_ms": now, "measurement_id": measurement, "page": "report", **context}
+        response = http.post("/api/tarot/activity", headers={"X-Tarot-Visitor": visitor, "Origin": "https://testserver"},
+                             json={"session_id": session, "observations": [entry],
+                                   "attribution": {"source": "ig", "medium": "cpc"},
+                                   "event_context": {entry["id"]: metadata}})
+        assert response.status_code == expected, response.text
+
+    def delivery(source="ad"):
+        response = http.get("/api/admin/tarot-journeys", params={"mode": "h5_payment", "source": source})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    send({"event": "visit", "id": uuid4().hex})
+    send({"event": "measurement_start", "path": "draw_first", "id": uuid4().hex})
+    click = {"event": "button:payment_open", "id": uuid4().hex}
+    audit = {"event": "payment_click_audit", "id": uuid4().hex, "click_id": click["id"], "attempts": 1, "failures": 0}
+    script = dict(click_trigger="script", meta_event_ids=["ob3_plugin-set_123", "ob3_plugin-set_123"])
+    send(audit, **script)
+    send(click, 422, page="invalid", click_trigger="script")
+    send({**audit, "failures": 1, "last_error": 422}, **script)
+    failed = delivery()
+    assert failed["summary"]["pay_clicked"] == 0
+    assert failed["payment_delivery"] == dict(clicks=1, received=0, unconfirmed=1, audited=1, unlinked=0,
+                                             failures=1, retries=0, recovered=0, script_clicks=1, browser_clicks=0,
+                                             meta_linked=1, meta_multiple=0)
+    send(click, **script)
+    send(click, **script)
+    send({**audit, "attempts": 2, "failures": 1, "last_error": 422}, **script)
+    send(audit, click_trigger="script")  # A late first attempt cannot reset counters.
+    send({**audit, "failures": 2, "last_error": 422}, 422)
+    send({**audit, "id": click["id"]}, 422)
+    send({"event": "button:payment_open", "id": uuid4().hex})  # Earlier clients have no audit.
+    send({"event": "button:payment_open", "id": uuid4().hex}, 422, click_trigger="invalid")
+    for invalid in (["https://example.com/report"], ["x" * 129], ["e"] * 6):
+        send({"event": "button:payment_open", "id": uuid4().hex}, 422, meta_event_ids=invalid)
+    send({"event": "button:payment_open", "id": uuid4().hex}, click_trigger="browser", meta_event_ids=["atc_1", "atc_2"])
+    result = delivery()
+    assert result["payment_delivery"] == dict(clicks=3, received=3, unconfirmed=0, audited=1, unlinked=0,
+                                             failures=1, retries=1, recovered=1, script_clicks=1, browser_clicks=1,
+                                             meta_linked=2, meta_multiple=1)
+    detail = http.get(f"/api/admin/tarot-journeys/{session}?mode=h5_payment").json()
+    linked = next(e for e in detail["timeline"] if e.get("click_id", "") and e["click_id"].replace("-", "") == click["id"])
+    assert linked["context"]["meta_event_ids"] == ["ob3_plugin-set_123"]
+    assert result["summary"]["pay_clicked"] == 1
+    assert result["summary"]["paid"] == 0
+    assert delivery("organic")["payment_delivery"]["clicks"] == 0
+    # The independent record can arrive before every other observation for a measurement.
+    send({**audit, "id": uuid4().hex, "click_id": uuid4().hex}, measurement_id=uuid4().hex)
+    orphan = delivery()
+    assert orphan["summary"]["measurements"] == result["summary"]["measurements"] == 1
+    assert orphan["payment_delivery"]["unconfirmed"] == 1
+    with app.state.store.connect() as db:
+        assert db.execute("SELECT context->>'click_trigger' AS trigger FROM tarot_activity WHERE id=%s",
+                          (click["id"],)).fetchone()["trigger"] == "script"
+        row = db.execute("SELECT context FROM tarot_activity WHERE id=%s", (audit["id"],)).fetchone()
+        assert row["context"]["last_error"] == 422
+        assert row["context"]["attempts"] == 2
+
+
 def test_tarot_checkpoints_correct_loss_without_becoming_user_actions(admin):
     http, app = admin
     login(http)
@@ -2040,6 +2902,7 @@ def test_tarot_checkpoints_correct_loss_without_becoming_user_actions(admin):
     post(clicks)
     row, _ = detail()
     assert row["last_action"] == "button:payment_open"
+    assert row["first_payment"] == (now + 2) / 1000
     assert row["payment_clicks"] == 2 and row["payment_state"] == "pending" and row["paid_amount"] is None
     with app.state.store.connect() as db:
         assert db.execute("SELECT event,visible_ms,context->>'active' AS active FROM tarot_activity WHERE id=%s", (page,)).fetchone() == {

@@ -495,22 +495,38 @@ class BaziReports:
         if observe:
             observe("model_usage_write", duration_ms=round((time.monotonic() - started) * 1000, 2), saved=saved)
 
-    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None, model=None):
+    def record_model_usage(self, bundle, usage, request_id, validated, *, error_code="", duration_ms=None, model=None,
+                           issues=()):
         report_id, phase = report_usage_context.get()
         usage = usage if isinstance(usage, dict) else {}
         def count(value):
             return value if type(value) is int and 0 <= value < 2 ** 31 else 0
         details = usage.get("prompt_tokens_details") or {}
         with self.store.connect() as db:
-            db.execute("INSERT INTO report_model_usage(created,report_id,phase,stage,reading,provider,model,request_id,"
-                       "prompt_tokens,completion_tokens,cached_tokens,usage_received,validated,error_code,duration_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            usage_row = db.execute("INSERT INTO report_model_usage(created,report_id,phase,stage,reading,provider,model,request_id,"
+                       "prompt_tokens,completion_tokens,cached_tokens,usage_received,validated,error_code,duration_ms) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                        (time.time(), report_id, phase, bundle.get("stage", "reading"), bundle["reading"], self.provider, model or self.config.model,
                         request_id[:200] if isinstance(request_id, str) else None,
                         count(usage.get("prompt_tokens")), count(usage.get("completion_tokens")),
                         count(details.get("cached_tokens")) if isinstance(details, dict) else 0,
                         int(type(usage.get("prompt_tokens")) is int and type(usage.get("completion_tokens")) is int), int(validated), error_code, duration_ms))
+            if report_id and bundle.get("reading") == "tarot":
+                # LINE's read-only admin account can only see tarot_activity. Preserve usage even if diagnostics fail.
+                try:
+                    with db.transaction():
+                        db.execute("SET LOCAL lock_timeout = '100ms'")
+                        db.execute("""
+                            INSERT INTO tarot_activity(id, visitor_hash, event, report_id, occurred_at, context)
+                            VALUES(gen_random_uuid(),'server','model_attempt',%s,clock_timestamp(),%s::jsonb)
+                        """, (report_id, json.dumps({
+                            "usage_id": usage_row.fetchone()["id"], "phase": phase, "stage": bundle.get("stage", "reading"),
+                            "duration_ms": duration_ms,
+                            "validated": bool(validated), "code": error_code or None, "issues": issues[:24],
+                        })))
+                except Exception as exc:
+                    logger.warning("Tarot attempt diagnostic unavailable: %s", type(exc).__name__)
 
-    async def write(self, bundle, *, correction=None, model=None):
+    async def write(self, bundle, *, correction=None, model=None, reasoning_effort=None):
         observe = report_timing_context.get()
         preparing = time.monotonic()
         config = self.config
@@ -598,7 +614,9 @@ class BaziReports:
             payload["max_completion_tokens"] = payload.pop("max_tokens")
         if provider == "doubao":
             payload["thinking"] = {"type": "disabled"}
-        if provider == "deepseek" and config.reasoning_effort == "none":
+        if provider == "openai" and reasoning_effort:
+            payload["reasoning_effort"] = reasoning_effort
+        elif provider == "deepseek" and config.reasoning_effort == "none":
             payload["thinking"] = {"type": "disabled"}
         elif provider in ("openai", "deepseek") and config.reasoning_effort:
             payload["reasoning_effort"] = config.reasoning_effort
@@ -606,6 +624,7 @@ class BaziReports:
             payload["max_completion_tokens"] = payload.pop("max_tokens")
             payload["reasoning_effort"] = "low"
         usage, request_id, validated = None, None, False
+        issues = ()
         started, error_code = time.monotonic(), ""
         generated, first_text_ms = None, None
         headers = {"Authorization": f"Bearer {config.key}"}
@@ -812,6 +831,7 @@ class BaziReports:
         except InvalidBaziReport as error:
             # Keep validation rule identifiers, never model prose or upstream response bodies.
             error_code = str(error) if re.fullmatch(r"[A-Za-z0-9_.:, -]{1,160}", str(error)) else "validation_failed"
+            issues = getattr(error, "diagnostic_issues", ())
             raise
         except asyncio.CancelledError:
             if pump is not None and pump.interrupted_owner:
@@ -841,6 +861,8 @@ class BaziReports:
             args = (bundle, usage, request_id, validated)
             fields = dict(error_code=error_code, duration_ms=round((completed - started) * 1000), model=model)
             if bundle.get("reading") == "tarot":
+                if issues:
+                    fields["issues"] = issues
                 await self.save_model_usage(bundle, args, fields, observe)
             elif observe:
                 await asyncio.to_thread(self.record_model_usage, *args, **fields)

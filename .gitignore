@@ -2,11 +2,20 @@
 **/.venv/
 **/__pycache__/
 **/.pytest_cache/
+**/pytest-of-*/
 **/.ruff_cache/
 **/test-results/
 **/playwright-report/
 **/tmp/
 **/output/
+
+# Temporary directories left by pip in the TH project.
+/TH/pip-build-tracker-*/
+/TH/pip-ephem-wheel-cache-*/
+/TH/pip-install-*/
+/TH/pip-metadata-*/
+/TH/pip-unpack-*/
+
 /TH/data/
 !TH/src/data/
 /TH/src/data/*

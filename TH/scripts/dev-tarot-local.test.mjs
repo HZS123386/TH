@@ -176,6 +176,17 @@ test('local live payment uses its isolated profile and launches a single loopbac
   });
 });
 
+test('LAN checkout rejects ordinary and mock profiles, wildcard, loopback and off-site hosts', t => {
+  for (const flags of [[], ['--local-payment-test'], ['--local-payment-live']]) {
+    for (const host of ['0.0.0.0', '127.0.0.1', '203.0.113.10']) {
+      const result = launch(t, ['--tarot', ...flags, '--lan-payment', host + ':8443', '.']);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /--lan-payment/);
+      assert.equal(result.stdout, '');
+    }
+  }
+});
+
 test('missing live profile stops before launching Python even when other profiles exist', t => {
   const result = launch(t, ['--tarot', '--local-payment-live'], { liveEnv: false });
   assert.equal(result.status, 1);

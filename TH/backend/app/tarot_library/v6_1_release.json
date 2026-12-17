@@ -1,0 +1,483 @@
+{
+  "assets": {
+    "friendship_repair.again": {
+      "th": "115f1bd9e0a42faf2ff3897be6da2dbb625ffd382f888d0fb0ba3e7782eea24e",
+      "zh_for_th": "9df8094df7221823b8da489f8e4b1adfddf13471fe8809a2eacf44ccc591f751"
+    },
+    "friendship_repair.distance": {
+      "th": "56183f68b7a9431d7900ac9d11847adeb188afd1b5be256aad19533079b50a14",
+      "zh_for_th": "ab8932a38f26b657b03ff56488d8185b4e07a67f6f7d0b3ec0899a17ab968360"
+    },
+    "friendship_repair.face.0": {
+      "th": "b261f70fff4c0056fcb3d89c9b64c0918afcb204d982ef05e9138e782d52f48c",
+      "zh_for_th": "208904923ecc927137be304a7f29d8bd27b092a5a3d34e3df4849a58282ed653"
+    },
+    "friendship_repair.face.1": {
+      "th": "9a6f8bd68b2dee2090004b3be0b2b8d52003c0010badfc7c2f54bce6afa2c800",
+      "zh_for_th": "eb50d0fdebb141e1825a980c71ac08bdafa6832f384c610188ff95dcfc588f64"
+    },
+    "friendship_repair.face.10": {
+      "th": "4e59cef3ee7f695512e43be724d6bdbeca7c6a957a7b4954e34d6e249df2a8e0",
+      "zh_for_th": "51954f53d2131bfa113524b23f8b96187cf5a47168d42aba535b9c4054fd0645"
+    },
+    "friendship_repair.face.11": {
+      "th": "1f3abf846c8182bb43a47e14c232212aae20166468587340d0fffc40b65d3bf2",
+      "zh_for_th": "81b4f77d017273e4309f8e9b95bd0270351b2b0a06818aed6d7339fa818cd881"
+    },
+    "friendship_repair.face.12": {
+      "th": "51295b9776eb8c9acab8220a36761989f0154e95c5e7b4fb09a2da280aed108f",
+      "zh_for_th": "ae05ea09202daa634d95413d323392acdb645bd74f6c1641b79a6474347dd883"
+    },
+    "friendship_repair.face.13": {
+      "th": "c7d6f035af017fe1c16722a0d5dd66862206b376bfbb4b815a8aa11a4f8b014c",
+      "zh_for_th": "78637e740fcce29ce4fd26709b5373d7d5ec07078a11a102fda248f2a78d7b61"
+    },
+    "friendship_repair.face.14": {
+      "th": "ab0a85054455e3fdaa52a0777fb7362ed42757d9db21ff8dfc7c930bcaaee1b8",
+      "zh_for_th": "d51769727d39ab696caa5aebb65682bb8a32449e05a99f0ec8f53d75ed505b23"
+    },
+    "friendship_repair.face.15": {
+      "th": "bb3045721f65d73230cc3415e5e67880c0175fcd7bdea4dafa628c169083d467",
+      "zh_for_th": "efc1402116deb40a040739c1fc0a87026aafa6c4db9f6f7f2bde4798eb9e5188"
+    },
+    "friendship_repair.face.16": {
+      "th": "67fc1b71018608390e15fd795af8f28f4b02d20294eb4f6091278de452b12adb",
+      "zh_for_th": "7d3873969d2e74546f8e6f4b339c2d292981efb366b127bcdb10a8dba7c34939"
+    },
+    "friendship_repair.face.17": {
+      "th": "2c51a4fef1be4efe4a953c5aaf7bf0a45871623f2395bb93ab39b345094a11fe",
+      "zh_for_th": "18263af815954499e6e062dae96bb472dd8fac6b8164a13b4fa1489bc97d9875"
+    },
+    "friendship_repair.face.18": {
+      "th": "89f94173d4af98da0c7c23565244479bf9f729c3db9d84e0e44552df316b4d33",
+      "zh_for_th": "55743a2aab9286c30a0dfe78a54e4714a59e403fab2385f257e5a4e45e05f9ad"
+    },
+    "friendship_repair.face.19": {
+      "th": "5cd0dd2fbca1aa6dcb44d67eaf454a5e1d9e04af5c433e53f23bb96dd238d139",
+      "zh_for_th": "0cf3220bf18c714dd70d597a39e9d1c00f1b9ac442b6ad4880d40e0aae2d96de"
+    },
+    "friendship_repair.face.2": {
+      "th": "323101882e1566cc133401376b08efd758d3f9f7a301736ee0ec79ebc1d245e8",
+      "zh_for_th": "b1ec7d4ae959d0ebba181ed80b8270f22ed8e0113181670772f9af49a1b2fda6"
+    },
+    "friendship_repair.face.20": {
+      "th": "ae20588d701c92fe0bc7cd0084c102180d8997cdaa5fa5e8def9ecb564831b29",
+      "zh_for_th": "c328c93af927e6e65221c2cec5377d99fb936c334b984896db16add8333c69b2"
+    },
+    "friendship_repair.face.21": {
+      "th": "e2ad5e9263922fe1a7f3047b0e779a331112f1127f0d7600a765b892057e8e5e",
+      "zh_for_th": "9f505a3f742e7e576da8402fe4c2220480cad0b83fc77994eaabcfa1756c54a8"
+    },
+    "friendship_repair.face.22": {
+      "th": "4079c97367c9af0c054a0a79a4924be2dc133f6fef1f2ce8fa1b594b282910bc",
+      "zh_for_th": "29f7f84fa14df6a0f33e15f77f69baa5810f10ba252ce4314f72c78d79a178b7"
+    },
+    "friendship_repair.face.23": {
+      "th": "2183d3c7f5f23b32096f57ca65c09259e0799e182c398e2fdea7fe13bde6d036",
+      "zh_for_th": "037b256da9d776eac9f9eca4d3814635c2cd87f1da0d0bfc2fe5f7209b84fe85"
+    },
+    "friendship_repair.face.24": {
+      "th": "d2ad2a0d3a19adb7e19d9405920e924a36ca548bd86beaf42fa142b36ac43f6d",
+      "zh_for_th": "2f99c0b0e04b8009d36a1144ed60a0ac3f846e5335c48bc5e920e73498379d98"
+    },
+    "friendship_repair.face.25": {
+      "th": "bbc01337050a8fb67335a7e92006911af9699da755fbf85d07cebc62faa79222",
+      "zh_for_th": "4a9ba04c330a40b130168802941bcf6943e236f2715de9d4512c7c4e30b3b7c5"
+    },
+    "friendship_repair.face.26": {
+      "th": "5bbedf8f62aeb3cbc80c98586e65e992c7f4d6a290b974251849ec67207bba84",
+      "zh_for_th": "fac3ca35ffab480750617016b2c0bb0ea664c0a02e7e495df1d0bd8fc6be611a"
+    },
+    "friendship_repair.face.27": {
+      "th": "cec223fa0597f5281bd60d3aed7bf05045ab0badc65517d74ad317eb089c5091",
+      "zh_for_th": "419ab47bab9331e7ca9fa2655a8d9841ce2ed46baf378dda6537c9cc3db00a27"
+    },
+    "friendship_repair.face.28": {
+      "th": "006c9880b9699442ccd448f227ec849b1bdfecde79ff32d24e21f7d0287bce71",
+      "zh_for_th": "c31b125e32bd0cd5583202e6b0e2d280a6e6a5f2ea51dcb21dc06a49c6c2cf8a"
+    },
+    "friendship_repair.face.29": {
+      "th": "c33f869b4e1073703cc5982a6c59362e72c9b56a733cd8d22ad6607305020749",
+      "zh_for_th": "1975d61e76c12fd6bc26c446f21e05504f7b16133f9b56051c9406736ddb124d"
+    },
+    "friendship_repair.face.3": {
+      "th": "db60320b8c1e59dc24e00b48da1034a1572d1cb6ed4c45ead3747a65e6b94810",
+      "zh_for_th": "c8f17c962d3f69cd57bce5b33063797341753583696889e628de2b7d5ebb6149"
+    },
+    "friendship_repair.face.30": {
+      "th": "e0779531aa4c6e597bc373a8916c46dce44ef2f2457158fdb1f807780f24152e",
+      "zh_for_th": "7a3fcb628e2da18b006fcb2723d30c6915d30587452dd880afdcc493a5da3dda"
+    },
+    "friendship_repair.face.31": {
+      "th": "9dbf215d4d6f13c393de8db91ff4d8a9c5e506ab9233be65d8db62f4e455e48d",
+      "zh_for_th": "10f0540136e8af8c026a9001fd5fc04b9cb3b88d82cceff473a6fd865b13a616"
+    },
+    "friendship_repair.face.32": {
+      "th": "c57f875d04a55583cc73953813fbb7c84100b5e8595b03d4ebd4b2c3aa4c1c18",
+      "zh_for_th": "9e3a213f910d055eade58397bff400cc63e0069b39e926a2e85f60475e9a4fb2"
+    },
+    "friendship_repair.face.33": {
+      "th": "a9047ee98fd0e15b71bb9303e023d34e773ebae0287d94fdc8a316a6e2577c91",
+      "zh_for_th": "dc078a250dd7eb436049d96cf3a7e388e27c2ee31094550d67595da1c00fa34f"
+    },
+    "friendship_repair.face.34": {
+      "th": "6398c23411cbb4c16b25fc1ffae43c1fc878ed944c00756fbe253e8d43b8e992",
+      "zh_for_th": "d9171ac01262f630864defe4230e5d96e80da40855af5a86458d936a7091ba3f"
+    },
+    "friendship_repair.face.35": {
+      "th": "210fe2086429a9e9bab52bd7640b8011e913113f50afba1a4bdbecb93a131728",
+      "zh_for_th": "65d9786bb1102e3d0868aa892fee2d56d6e8a5d9707717fa7e59b0fc0f2d8e38"
+    },
+    "friendship_repair.face.36": {
+      "th": "d74bf3d595e3923fd88b6e24f29f08290d7302a737b1579faa727b24b549aa56",
+      "zh_for_th": "af01de4ddc042c6a3a2012ba29321a3516ecafdcfa88e030cddc5613385534a3"
+    },
+    "friendship_repair.face.37": {
+      "th": "89f4c96bfadb8635aee36e6f68f14550cabc49be3b1aa44a37cafb4e5dcba17c",
+      "zh_for_th": "e0b9f46ab712d8ac721cc330bdf530e460aa9a5ace27ef709db4d73a0235dcb0"
+    },
+    "friendship_repair.face.38": {
+      "th": "de4992850e5f04d8b051cad75bdeee8df3f13e42b58e2d080e3f40300a4b7b39",
+      "zh_for_th": "f3fc9a9eac02f574a86bf68a1827405438e263d2f67af386d4d04105c8651a60"
+    },
+    "friendship_repair.face.39": {
+      "th": "59774ba71b8bf5f969c72d59ef823525049ac4cded1b7518a9e6a1dda609b4f6",
+      "zh_for_th": "efacaa6b745457c5467b84cc66d01ebef33d79882be593573b6bcbb776885536"
+    },
+    "friendship_repair.face.4": {
+      "th": "af0905e6fb9560dbb1f2925bc3a82dbf8d8591e3e0e087ae879c6b2e1fe4fa10",
+      "zh_for_th": "09916af69af0e349225a51a8d82cd82aeb22ec3dbf033bf5618112afcf43992b"
+    },
+    "friendship_repair.face.40": {
+      "th": "57510e7e20760f1f76d1dcee70dbb0c4786c553ea214f729f6f9096dad865ee4",
+      "zh_for_th": "ecc7c598e8c5b1fd03f57bc090dadb9ecbab65575fd78b393a64baedbdc6afea"
+    },
+    "friendship_repair.face.41": {
+      "th": "08f3f8b3d471d97c6f1ee1f57ec0167b1b091bd6288d1710eb794b473ec83e13",
+      "zh_for_th": "42d6415f88ddcc584fa55cbcdee136238870abec032e0bf838b49e3afefd7a88"
+    },
+    "friendship_repair.face.42": {
+      "th": "125aa9db1d7aeb5834075d24154ac51f312561e91613b88ea2c77f7aac4dab74",
+      "zh_for_th": "9321a8fa7f66c36f62c4d16c0ca761267fcba94ea439d665f850fef77c24da10"
+    },
+    "friendship_repair.face.43": {
+      "th": "37593e24f735daa9fcb396e4be2f3e15aeb3ae6549542122b1c57ec4de8a9bed",
+      "zh_for_th": "403427e796d9413a14ca301dd66b0d818733024f5c5585ab46025e0f21c026da"
+    },
+    "friendship_repair.face.5": {
+      "th": "b51cc47c39956c0df7aa63419714d83450f3c7b432e4d0b4d3b9ae57f2b9e5fc",
+      "zh_for_th": "dfca936ce7a73a7c19fd897992f1f00a51e330c47175e3dafbb59292747ea44a"
+    },
+    "friendship_repair.face.6": {
+      "th": "7240da19a522068561ceba6a4b410aa78620570b1c989098eaf107002f4c858a",
+      "zh_for_th": "6fd6ed0d986a7a5779b435972d03b17f7111f51eff541f88999ddd2289e592e1"
+    },
+    "friendship_repair.face.7": {
+      "th": "57454db42c34176a8dba6490e0c035282b6fe137f35e884abe23184c23026952",
+      "zh_for_th": "4af919032e5ec8d63e84947e44f1f9acc52427a8b98ff245b3a3d140584b43eb"
+    },
+    "friendship_repair.face.8": {
+      "th": "a0380e7b846e089101dc31d87d88a64393a7d2f88f6b306ab6e7ac7bca9428c2",
+      "zh_for_th": "bb38c367f9290376546b7c344b45683bdc9f3d1c0dc441d709b945160217b128"
+    },
+    "friendship_repair.face.9": {
+      "th": "ad104f73e55b9c5b6ecf9b8068b751fe2dd8c6e95d7de4e508e5bf1b65135d47",
+      "zh_for_th": "9320efe6efa7515e3cef4acef204479063b7f277c8789330d518bc9cd52bcca3"
+    },
+    "friendship_repair.focus": {
+      "th": "f1d05f7047fefea98a8e7f6d726ab87c2de85f715df1a325c1bb644501fd5894",
+      "zh_for_th": "f5fbe25c96cd59b5e9eb08ca967a89ece287651d7983b9fe2019ae76c66f4e2d"
+    },
+    "friendship_repair.follow": {
+      "th": "8410721bb04444f4e1e6d1272183e567f84c285011d06066e7cad660aa54c894",
+      "zh_for_th": "89fcc67055754cbd62c168b84908da94d55df2a837f89a72a11e81a30b1e5d01"
+    },
+    "friendship_repair.gap": {
+      "th": "e20405e8772c1a26490b68459d8b669305132ae0077f1324b2f016245bd50d3e",
+      "zh_for_th": "cba92b61616d2da238aaf3f89671823fee3ddddb1116c644d76d639528e66f3f"
+    },
+    "friendship_repair.gentle": {
+      "th": "9a2cea422afe096a82d8c9d1cd299a1d703fe3dd7a7ce79ce1ee9696cae21de2",
+      "zh_for_th": "9ef0c382ec3f226e3344f30e737233105518ef20821120e35b1ea58b515f50b2"
+    },
+    "friendship_repair.hello": {
+      "th": "ad99233208dfdc1b21caff47a83e9cd6da38829ff744d8f46525ea09cc85eb1b",
+      "zh_for_th": "470bd31522fed731fc431cb0d9bd81cc750010c97f48a193fe12ca5f591b2bc1"
+    },
+    "friendship_repair.hurt": {
+      "th": "f95d7a8cb0309b84c7414148d02d5cbacba139b820f468efa16a68a00d05fe04",
+      "zh_for_th": "97a385020defb4de7e254d2227aa2a70a60dd2bb713fcd47051d78d79531d9c2"
+    },
+    "friendship_repair.hurt_gap": {
+      "th": "5975bf66be4a68f736d5943457708d19f0c8174541d82a66a6e5be0c31e6ffd7",
+      "zh_for_th": "c0a0f0c45c6f507d87e1080c827235e9af87c073ee10d0ee12331f1f06f090a7"
+    },
+    "friendship_repair.meet": {
+      "th": "4389a9f8336ada1a37aac56547d69fa6a910e9636c58373796ccaacd7db354c1",
+      "zh_for_th": "8ef5d66ffd4ab4df9f7141bcd52e32b13f9d57344f5576ed8d5e032f101c18b3"
+    },
+    "friendship_repair.message": {
+      "th": "1e97deffa01645bb3661d811c116545a70f867755c990656e2332f769954921b",
+      "zh_for_th": "fb8ccd17a1155f4665d51b6eea79d63dcf199b79168bf29ac1e0bc849b5144f6"
+    },
+    "friendship_repair.middle": {
+      "th": "cce1c1d642b6bad74b8e97b52b11060d508cbede3b1682bde38dd718fb698aa4",
+      "zh_for_th": "d8163f2e90c825083a069b15fb16ce5a0d988ed44e26324b3c9609d0291cb519"
+    },
+    "friendship_repair.pause": {
+      "th": "7c6cccde3a991aab97e1afdb12e7117c0a5162d7f9d14e57f8fcec954b7c6b99",
+      "zh_for_th": "35c9af935434a1ede6812dfb31ee914055cc98cdb0aeecfb8f19302a0d760da0"
+    },
+    "friendship_repair.return": {
+      "th": "bb9be9d3cd20610535767895bef0b4581f3feff10e3875e3d4dcbe19af7e5ef5",
+      "zh_for_th": "06b5fa542aace5c6f97100cc258a026e8053ab39ea082492afb09cf101e995b0"
+    },
+    "friendship_repair.send": {
+      "th": "0cf76b4f5fbf5b6efab66dc5d2e602ec1f87439a0741b441edd6c5e217f854dc",
+      "zh_for_th": "2b9109b164a593a0dd71fbbda1f99889779fea17b28bb06a311cb7274f07b65d"
+    },
+    "friendship_repair.send_slow": {
+      "th": "831b0891b61bf1bfe30ac7f9bd781aed96eb29aee7f0107dea674f6007ad906b",
+      "zh_for_th": "2a5baea902aeba9d3b091fba471a944a53ef9864b34458879731523d9b6c646c"
+    },
+    "friendship_repair.slow": {
+      "th": "30d03d6115a314f05a84fac130029805b30f9d47b36ef37240d8c700af1bc991",
+      "zh_for_th": "567545683edc17963b5da8a211fa3b2d49cc39712b0b0c28838248e9f3c25c30"
+    },
+    "friendship_repair.space": {
+      "th": "d4f3b80651c2d0b843b76112db94aacc91469216d0112a7ca7bb552de92921af",
+      "zh_for_th": "a6d33dc5aeddaf23f60bfeea9ba7b3b1c81a4ed7ca27527bffdfe22927e3a215"
+    },
+    "friendship_repair.warm": {
+      "th": "9962af83d5374742db3fc1876a84dae4530fbff8218b050767c8b2a363acc1f6",
+      "zh_for_th": "4d64e54abe21c2d95faadafcfcac3e734e7dae474acc2c1e22751d0c6a5c9ea0"
+    },
+    "public_speaking.face.0": {
+      "th": "73e5eed5efeda5c017dc549466d14557a1daa906eb92434f80bd3ee9002424d8",
+      "zh_for_th": "7dc24c19a8364a627088baceb526da9f10a25f5d67e29673c804c199b05c9af9"
+    },
+    "public_speaking.face.1": {
+      "th": "9465c6053b9a7279302bb54a48c0650c1cb19c529f06ba469792ea671edc711d",
+      "zh_for_th": "15e6829124a70bbe94fad72abbb9a129a2e8cd0cd206c5f6cd6bd741006df55a"
+    },
+    "public_speaking.face.10": {
+      "th": "b42e28944031273621a358b54014ded9124c89619d860894759c09d24a06f5f8",
+      "zh_for_th": "f437fe306e17b6ebd2c8ecfa3c80ece0c77c7503f074ad9194dcf52780594202"
+    },
+    "public_speaking.face.11": {
+      "th": "6853cb93b7da4d4043da1d5c5534949d504194790ac428b6335d385e76c2b92a",
+      "zh_for_th": "b24986c863f1e485de64edb4734abe517e0ee4708c93ac4cddad09d0b2166343"
+    },
+    "public_speaking.face.12": {
+      "th": "b4dc06459165e1ecabc3636181b163fcd4fc8a9c6968afc2ac4ea5da8bf3cff3",
+      "zh_for_th": "9a7de55bdeac72bdd335be027602385c9349477413224165375b3f7044255e82"
+    },
+    "public_speaking.face.13": {
+      "th": "0c0796420fe6a8cdb8851f502457a3fc50e7b4bb98eb898a7d4fea85cff450cc",
+      "zh_for_th": "54139e5b2c9ff9a460e9ad3415ab2788e18db7e5900d1064d2e9ec2ca577c71f"
+    },
+    "public_speaking.face.14": {
+      "th": "f86a116c29bbb4bc6511e6967888f5fa67cce62acb20a0ef8ca3bb9be1b06a39",
+      "zh_for_th": "5f27ba152da79b393f6db1db9ed03c5708f79c920328a11dfe6c78d191d8c263"
+    },
+    "public_speaking.face.15": {
+      "th": "07c7fc2bdcb1500d4ee520d4edbf9fb3898768dfe61c8fd86e4913c386a22977",
+      "zh_for_th": "6c66a42c205c654d8ef4a3a5f257de4d75e34317c532fd82668cae591b2a2361"
+    },
+    "public_speaking.face.16": {
+      "th": "4e64cfb0c3be919709014a3f07c6dbbedfa82c24c612a4d4ddeb75c7ea4f3283",
+      "zh_for_th": "6681f931a3b6863403bdb8841e2d8b9664ebb88d26e90cc70efcc5b84532f751"
+    },
+    "public_speaking.face.17": {
+      "th": "6e04959234fdcf81be265478c4e8ee36cd0d6f6064f7014f315433027bd66db8",
+      "zh_for_th": "0c400ff07fb7115e7a441b10db5043bd67938f40817eee990014747a0cd02e7b"
+    },
+    "public_speaking.face.18": {
+      "th": "58a8189aca162f06d2756f2efe713ede63d35e81eed4472d615de3fcdf234c90",
+      "zh_for_th": "0c7767c9e3d130b81b2400bdbc022439a82eac580196ca88d680c2721a26f9df"
+    },
+    "public_speaking.face.19": {
+      "th": "8a88442cae902888054fe42774d62887d13bb3b02041f96f1f320a2235afabaf",
+      "zh_for_th": "54d1c9a8253dbdc45a47e3e7591d17a28421804e13297230ddc3e61b93159bc1"
+    },
+    "public_speaking.face.2": {
+      "th": "6df4c6eee3b43054dda65191a5cd72923dfbf8477c9687d3c3d76df8d590b3c1",
+      "zh_for_th": "3030711e3154dd73bd11f0d4723b27346c5e864790977e8598de835493a26121"
+    },
+    "public_speaking.face.20": {
+      "th": "0f92222da29a99d49586a013afc2925d467e48d65bf70666aaf72f16223d7f48",
+      "zh_for_th": "82c90eed5757aebb6c11b5a7041f4a437e426b145a38889230c8a8c8b5e1e91b"
+    },
+    "public_speaking.face.21": {
+      "th": "e822e1b13b08540d642df1c23fcb62427c0bc1b5bae590121db3d19a808949f4",
+      "zh_for_th": "e69b0d9bea8c0d7552a80f0a5332f8397cf1a4c9d8d886a8ac94dcda119c5d32"
+    },
+    "public_speaking.face.22": {
+      "th": "5b995cd81e12d126eb9c680be3e81c0bda49a63b3267e38b60620a00ce6c210b",
+      "zh_for_th": "4568f2dd15c6ccdc0e0845fb41c9234b6c5d6d93c5598a0765948c17bfe5e097"
+    },
+    "public_speaking.face.23": {
+      "th": "3dd325c50658808e5374bf681a945a1f84d4e18e73c4e800288a04fc17418679",
+      "zh_for_th": "c463cf6e3b9600b5c4181504a78a32190f4688e54f0be614c5ade2dc64b091ed"
+    },
+    "public_speaking.face.24": {
+      "th": "b304c528a005cb1c025e110f3fdca9aeb02c9e67105e872d6075c7e1a1922ff7",
+      "zh_for_th": "fbad1c202889ea7bdc4925c5f8cba00c2bdd590537025c4e985abc691c973173"
+    },
+    "public_speaking.face.25": {
+      "th": "6942d8835c994b2a76d480811a584c47f026bbf918a904716230a47c14a6d725",
+      "zh_for_th": "d6d5dfad36ae3a1c97448b653d1e081b164c18ab2f92c0dffe7fcf39db2feb1a"
+    },
+    "public_speaking.face.26": {
+      "th": "296b77428df5ef4db68bc6844db36208adb57693718876ad836eeb4c990560b0",
+      "zh_for_th": "8c5dedb77fcca524bf744af34d2729f0a35a7df54822c63e8e218217a886fb68"
+    },
+    "public_speaking.face.27": {
+      "th": "0f917cd4466eca00f4ebe323406ae3de45bcf0091d2f1c395bc46f518be76485",
+      "zh_for_th": "d34b3c406b01cfd6796a097f22491831bd27018b3ed44d467725ea9502d69616"
+    },
+    "public_speaking.face.28": {
+      "th": "abb0dc2f117c7f9b63fea6eb923cb267d25bcc9651707d02a46bd138ad02c83a",
+      "zh_for_th": "36cde59282fd2bf26157bf42f92551140a1b7d5e7df9ff1833828c5c8a7a77ca"
+    },
+    "public_speaking.face.29": {
+      "th": "da4a1403e8372a2dc3b665bbf9d6889c31d1bcc064fe7f77f2129ae9e31a8294",
+      "zh_for_th": "5c747384cd3c8a3932d0bea67e5e5e7997475ee93de0c6d12e7a9821edc86cd6"
+    },
+    "public_speaking.face.3": {
+      "th": "6415e9612ab1f872f9237fbfc8793a038c2b07e9c98354edf107aef9e3b64336",
+      "zh_for_th": "85e9aee7f6b756cd0ebe65ce8cf7f70f9b294ce5ed89b44ee99c3842c3c56497"
+    },
+    "public_speaking.face.30": {
+      "th": "1dc9ccdadb718833778e8b4dc66b1391e9bedff26509fd16f71ff0bbf9098d34",
+      "zh_for_th": "45b3b756d393883b5124be995448f9fd34de5ee2dd24ef98f8ccd3202ed42dde"
+    },
+    "public_speaking.face.31": {
+      "th": "d2092af6f5f4e87ff9fcb619c79d3e8387a92e201aa2c82c8ea3db952d74728e",
+      "zh_for_th": "d869bc710d9513ed34df62d7ef3a91225c7344868740c8769755ab3436fcb264"
+    },
+    "public_speaking.face.32": {
+      "th": "75c87b2161b19577bf7261fdd2948e5325e99b9be641d8f14d3723bd247a133d",
+      "zh_for_th": "6b9ab5e0fea50a303cd16268c784f9b003911b1730d8a3e00313d7a1c038821b"
+    },
+    "public_speaking.face.33": {
+      "th": "a7af732a7fdb24b26f7a49e547c6b8982a6c7926db12b3082942931bace8b172",
+      "zh_for_th": "0f82fe772c3dfc6a3106cf647a6bb72e2d154e61842412bf6f73510f19755a3f"
+    },
+    "public_speaking.face.34": {
+      "th": "7ddc72734fc5514c817a8ac6b81f75dd7f68db2fd43c7303047d95790c2fe01c",
+      "zh_for_th": "c60f7ad94fabd7378a7a1cb8c376d1e4a8d1d2d479fe04ba49024eac52d63645"
+    },
+    "public_speaking.face.35": {
+      "th": "7b1f095dad8c960b67cc4946f618ee75faa22be728443366b94f3dd40e51369a",
+      "zh_for_th": "29b5a071f240f7808347f7049873061272df277b5512850f52612d981d16a243"
+    },
+    "public_speaking.face.36": {
+      "th": "b629eba6591dfedd97655e5436bcd7ce8d3345a3e56c070b8cf692bb7131daac",
+      "zh_for_th": "ad7679ee3475cc1be571cb363968832b7d4a87ad5cc828bcc225f45e43caf52c"
+    },
+    "public_speaking.face.37": {
+      "th": "9724c3026cc3f856c509e2b57aebc7e8e519ad1c69892ee0df051cc109adb569",
+      "zh_for_th": "f7283694b180afc374e708a5cf74d6e4e784be1a799104397a401fe500849f45"
+    },
+    "public_speaking.face.38": {
+      "th": "5d86d0c28b53299ec69d2b35e74e9dd9846756a227accabed51af22a0f9f1e68",
+      "zh_for_th": "987ed0759b38155c58ec54aea9fb80ce037e9f8cfaf1115e7b97082e5b841941"
+    },
+    "public_speaking.face.39": {
+      "th": "831036247bd4aab1cc19f104f6e80b4780284e98a073f5c995a470885be6352c",
+      "zh_for_th": "b8a2d51e94e4ddeaa5baa29ea3a602f07737f9ec7db3d39a4f51338f82a7fc00"
+    },
+    "public_speaking.face.4": {
+      "th": "b2a0251d5a3bf85d4c884fc27c298606ae8d19b40dc2342ae0ced8c85b033dd1",
+      "zh_for_th": "7ff0c8a21d136c13132b92484a9e9413c466a0d1ea3b0faea96232d73ee01f52"
+    },
+    "public_speaking.face.40": {
+      "th": "45bfede4308e8254e53ee4fff181868d9454848ac4dd7883084ec7a0f963f7ef",
+      "zh_for_th": "8908940117b7c2a60c6c8d2220d20f41eacf9b1ba0c04c27c53c9c2186d61591"
+    },
+    "public_speaking.face.41": {
+      "th": "10a9246ecbd63890fa8e6129a17cb831aff25f58c8278bb943ef4038dfaa6101",
+      "zh_for_th": "c5c7ac7b9a91e93e0329b9d69bc4e31c79ebd99efbc314bd92e25d41eae3e71d"
+    },
+    "public_speaking.face.42": {
+      "th": "ec3b0d68bf87a0ea639c7267f16d8f6373337b9f2f9c45329cb46b8ef1464a00",
+      "zh_for_th": "62d0ca134eefa28fd84a6c4c54934d728d861137cff94668f05741fe3d3a8ebd"
+    },
+    "public_speaking.face.43": {
+      "th": "93c164a0c6dbbf6fa767d7f0a10e1dc7dadbdb5cb5551e5b9cd716f5487a7d71",
+      "zh_for_th": "8ca5a754126fc22fa68f68a3f4d2e7d63407ddd7803dcf929b88b730804ba435"
+    },
+    "public_speaking.face.5": {
+      "th": "9310273f2880d3961482d3acf69c7cb2d20b776dd5079b7fc4c7d95c85fdddc6",
+      "zh_for_th": "0af59b69d2d9123651f35cfde999dc2eb190504e259b7770ef911e9698fb19a9"
+    },
+    "public_speaking.face.6": {
+      "th": "1045d88f278b8f27bf4c75cdc25114f0048ad807eb3b47d0ea55dd13164ef527",
+      "zh_for_th": "71b46913bc554ffc976c6b3cd3289af424b0ababd4d0328d8ddfb3d7b2c7e5ea"
+    },
+    "public_speaking.face.7": {
+      "th": "138978aa0e1e9ab0aeacefb4da2c8e9dd37f2ea6e04f73d6ce95d58171e43b5d",
+      "zh_for_th": "945a11810ca6cbf1be24132896b23edcd55885867a74c4104e2d17665e4f93cd"
+    },
+    "public_speaking.face.8": {
+      "th": "2ab527d6b238c30db106500d7ee3c66bf70c0d16d2d69dc5506e15c72337fff8",
+      "zh_for_th": "0f067be292b48936b105b9011fd043793f0326537bcb5d77107ce90227bd2bd2"
+    },
+    "public_speaking.face.9": {
+      "th": "939dc8314434061a82268988e2ef64411f4eec449b63c224cf9880ab6e478945",
+      "zh_for_th": "4982330f0e85b1add4329ff6fd3334d0fd226c217b1976a3678fb74721e44909"
+    },
+    "public_speaking.finish": {
+      "th": "5b7095993536787ef72bd0ce0be596fbafd1ccf6a9c1d8c2ba9ac50c6cf5d15c",
+      "zh_for_th": "6a2c97dd4631b996dd1f8a62a016ed845e64c522d76431534b5271cce2151559"
+    },
+    "public_speaking.first": {
+      "th": "27a0a7dee9d63bad9df66c83732140d269762a941187a0fcda9a062310d57693",
+      "zh_for_th": "96f8dbfce0a9f5cf94b54b23a4be69095891ad521dba3572acb8af8f895de78b"
+    },
+    "public_speaking.focus": {
+      "th": "0de4880de7b1d748e1a98c6e6e5ea170b36f255af9e878202fff9a00647f2b4b",
+      "zh_for_th": "6b9e45aba59d2ee292d4e8aba07d1490a1b7f5f27c3702b3de459fc6507af759"
+    },
+    "public_speaking.gentle": {
+      "th": "46844352aabf5f1380b9afebc8ebd858a70abbef994288d413bb7013053d66f8",
+      "zh_for_th": "e43ca1ebce7136ab818886cbae960c89204e17da162308a1ec0be506900d8cea"
+    },
+    "public_speaking.middle": {
+      "th": "a36f4a3efc1ed230a6a4e76558cd6fcf99efe1ffdef992e8c2c276baf0a5f3f0",
+      "zh_for_th": "dba13e592a0616bcdfb1171890e5a0566c4c31525d269b90d4a0ab0620ee03e1"
+    },
+    "public_speaking.practice": {
+      "th": "fa4e98faba873cd4c7c1ec136bc84c61c1d69f567362f88eabb3847095aad984",
+      "zh_for_th": "07e7a6dd8f09e359f5fd579695fb87e9612e076e17695471ba3f192f4a364bec"
+    },
+    "public_speaking.prep": {
+      "th": "4daf2842c2558ca8f6b00c8d61ed2d179d8185b4834465f937fd170cfad04fce",
+      "zh_for_th": "38c5d90040d30bd9d4df04543d5e796dc028c97c1834e9350dcd657d23465edd"
+    },
+    "public_speaking.reset": {
+      "th": "e7aee10fcb8039acb2a74f2aaab1631417079ec1a082a9eb611d5e8de63d2d02",
+      "zh_for_th": "06f78efaf6669e0afffef8a4d39c08ce3fa0adef2715cdf3c37c3b3186d5d339"
+    },
+    "public_speaking.slow": {
+      "th": "8fce51ad1849d81fc63c372bde036eb47dadabb78dffa951cfccefdd52e9368a",
+      "zh_for_th": "af51e9e09d99221509075d01eb4951ad53eff9abbb5d8860d35bccac8bfd4243"
+    },
+    "public_speaking.space": {
+      "th": "cb2ab18bbb99fc254f7e180a83ef8b3cb846b80a0f48a8f1811e569ed57749f2",
+      "zh_for_th": "8cee574a1a942ef2e3ade571d17282eb4cc24774e0cdad461b451cc001dbc2ed"
+    },
+    "public_speaking.start": {
+      "th": "266cbed833215f97926fc1149eae4b9c7ec0095af5cc1cbe4fb1089f9d5eed33",
+      "zh_for_th": "e541215ed2445fd85fd3ddaff87b96342abffaa0c6969ae600a6818c51073285"
+    },
+    "public_speaking.warm": {
+      "th": "5e04aed0ecb8e0663d57e0bad74c123bd9ce3bf6acda751fc41a0823dd64c26e",
+      "zh_for_th": "44b110692a0e2435760cd5d4b3b76c023c655837200fb79b64f347312fa18964"
+    }
+  },
+  "base": "f3a13cf352c5c02589314e12706e751b5e96e31b0ec17e8d16fd3e182279fe44",
+  "rules": "d30ac88b1ff0aa1654f1243c59b1bcfe5dfe8ab3fa23bb44812973914d966ba7",
+  "version": "v6.1"
+}

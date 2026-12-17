@@ -8,6 +8,7 @@ import pytest
 
 @pytest.fixture
 def release(tmp_path, monkeypatch):
+    monkeypatch.delenv('FATE_INCLUDE_MIRA', raising=False)
     monkeypatch.setenv("FATE_DEPLOY_DATABASE_URL", "postgresql://test-example@db.example.test/fate_test")
     script = Path(__file__).resolve().parents[3] / 'western-astrology-h5 4/deploy/prepare_release.py'
     spec = importlib.util.spec_from_file_location('fate_prepare_release', script)
@@ -56,6 +57,9 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
         config.write('H5_NATAL_PROVIDER=pyephem-deepseek\nDEEPSEEK_MODEL=deepseek-flash\nDEEPSEEK_API_KEY=test-deepseek-secret\n')
     (release.TH / 'data').mkdir()
     (release.TH / 'data/sabai.db').write_bytes(b'private user data')
+    preview = release.TH / 'backend/mira_web/dist'
+    preview.mkdir(parents=True)
+    (preview / 'index.html').write_text('local Mira preview', encoding='utf-8')
     release.main()
     latest = release.PRIVATE / 'latest'
     runtime = (latest / 'runtime.env').read_text()
@@ -66,11 +70,28 @@ def test_runtime_preserves_roxy_and_secrets_stay_outside_archive(release):
         names = archive.getnames()
         assert 'TH/backend/tarot_web/dist/tarot-domain.js' in names
         assert 'TH/backend/tarot_web/dist/reading.js' in names
+        assert not any(name.startswith('TH/backend/mira_web/') for name in names)
         assert not any('.env' in name or 'sabai.db' in name for name in names)
         for member in archive.getmembers():
             if member.isfile():
                 body = archive.extractfile(member).read()
                 assert all(s not in body for s in (b'test-roxy-secret', b'test-qwen-secret', b'test-deepseek-secret'))
+
+
+def test_mira_opt_in_requires_build_and_only_packages_single_file(release, monkeypatch):
+    monkeypatch.setenv('FATE_INCLUDE_MIRA', '1')
+    with pytest.raises(RuntimeError, match='Build Mira'):
+        release.main()
+    dist = release.TH / 'backend/mira_web/dist'
+    dist.mkdir(parents=True)
+    (dist.parent / 'app.config.json').write_text('{}')
+    (dist / 'debug.html').write_text('unrelated')
+    (dist / 'index.html').write_text('compiled Mira')
+    release.main()
+    with tarfile.open(release.PRIVATE / 'latest/application.tar.gz') as archive:
+        assert [m.name for m in archive if m.isfile() and m.name.startswith('TH/backend/mira_web/')] == [
+            'TH/backend/mira_web/dist/index.html',
+        ]
 
 
 def test_update_packages_without_local_runtime_settings(release, monkeypatch):

@@ -103,14 +103,14 @@ body.report-v9 .report-story-shell .chapter-answer>.tarot-reading-label{margin:0
 body.report-v9 .report-story-shell .tarot-report-plan>summary{color:var(--chapter-dark)}
 body.report-v9 .report-story-shell .chapter-answer>p{font-size:14px;line-height:2;color:#55435c;margin-bottom:17px;white-space:pre-line}
 body.report-v9 .report-story-shell .chapter-answer--masked {
-  --chapter-mask-overlap:58px;
+  --chapter-mask-overlap:30px;
   --chapter-preview-gap:4px;
   display:grid;
   grid-template-rows:auto 1fr 1fr;
 }
 body.report-v9 .report-story-shell .chapter-answer--masked>p {
   grid-row:2;
-  min-height:calc(2em + var(--chapter-mask-overlap));
+  min-height:calc(4em + var(--chapter-mask-overlap));
   margin-bottom:var(--chapter-preview-gap);
   mask-image:linear-gradient(to bottom,
     #000 calc(100% - var(--chapter-mask-overlap) - 7px),

@@ -8,7 +8,7 @@ from email.utils import formatdate
 import hashlib
 import hmac
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from ipaddress import IPv4Address, IPv4Network
+from ipaddress import IPv4Address
 import json
 import logging
 from posixpath import normpath
@@ -22,6 +22,7 @@ import httpx
 import psycopg
 from fastapi import HTTPException
 
+from .config import PRIVATE_PREVIEW_NETWORKS
 from .landing_features import VISIT_RETENTION_SECONDS
 from .meta_conversions import TAROT_PURCHASE_PIXEL_ID, send_meta_event
 
@@ -33,7 +34,6 @@ SIMULATED_MERCHANT = "local_demo"
 SUNLANDS_AMOUNT = 3200
 TAROT_SUNLANDS_DEFAULT_AMOUNT = 3200  # Satang
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
-PRIVATE_PREVIEW_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 SUNLANDS_CREATE_ORDER = "/tradeApi/trade/externalCreateOrder"
 SUNLANDS_QUERY_ORDER = "/tradeApi/trade/queryOrderDetailInfo"
 
@@ -42,6 +42,10 @@ SUNLANDS_PAY_SINGLE = "/tradeApi/trade/paySingle"
 SUNLANDS_LOAD_CHECKOUT_TIMEOUT = httpx.Timeout(8, connect=4, pool=2)
 SUNLANDS_QUOTE_TTL = 60
 SUNLANDS_QUOTE_LIMIT = 512
+TAROT_TRUEMONEY_TTL = 14 * 60
+TAROT_UNPAID_ORDER_TTL = 24 * 3600
+TAROT_TRUEMONEY = "FM_ANTOM_TRUEMONEY"
+TAROT_IDLE_RECHECK_INTERVAL = 6 * 3600
 TAROT_WALLET_SWITCH_TIMEOUT = 15
 TAROT_RECONCILIATION_WINDOW = 3 * 86400
 TAROT_RECONCILIATION_INTERVAL = 15
@@ -53,7 +57,7 @@ SUNLANDS_METHODS = (
     "FM_ANTOM_LINEPAY", "FM_PAYPAL", "FM_ANTOM_TRUEMONEY",
     "FM_ANTOM_PIX", "FM_ANTOM_PAGALEVE", "FM_ANTOM_MERCADOPAGO_BR",
 )
-FATE_CHECKOUT_WALLETS = ("FM_ANTOM_TRUEMONEY", "FM_ANTOM_LINEPAY")
+FATE_CHECKOUT_WALLETS = (TAROT_TRUEMONEY, "FM_ANTOM_LINEPAY")
 SUNLANDS_CASHIER_ENTRIES = {
     ("trade.sunlands.com", "/trade/web/trade/payDirect.action"),
     ("epay.sunlands.com", "/epay-war/ep_pay/epayPay/payDirect.action"),
@@ -464,12 +468,15 @@ class LifeCardPayments:
             raise HTTPException(409, "life_order_needs_review")
         wallet = self._sunlands_wallet(order) or {}
         paid = self.verified_sunlands_order(order)
+        wallet_status = self.sunlands_wallet_status(order)
         resume_url = None if paid or wallet.get("closedBankOrders") else self._wallet_redirect(wallet.get("redirectUrl"))
+        if order["tarot_receipt_hash"] and wallet_status.get("wallet_state") != "resume":
+            resume_url = None
         view = {"reference": order["reference"], "amount": order["amount"], "currency": "THB",
                 "order_only": True, "state": details["state"], "order_number": details["orderNumber"],
                 "pay_number": details.get("payNumber"), "stu_id": details.get("stuId"), "item_no": details["itemNo"],
                 "product_no": details["productNo"], "resume_url": resume_url, "paid": paid,
-                **self.sunlands_wallet_status(order)}
+                **wallet_status}
         if order["report_id"] is not None:
             view["payment_state"] = "paid" if paid else (
                 "unpaid" if self._unstarted_prepared_payment(details) else "pending"
@@ -663,7 +670,8 @@ class LifeCardPayments:
         cached = self._checkout_quotes.get(self._checkout_quote_key(order, language, device_type))
         return max(0, cached[0] - time.monotonic()) if cached else 0
 
-    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None, require_payable=False) -> bool | None:
+    async def prepare_sunlands_checkout(self, order, language, device_type, *, gateway=None, require_payable=False,
+                                        quote_ttl=SUNLANDS_QUOTE_TTL) -> bool | None:
         """Return None when a Tarot quote requires authoritative settlement verification."""
         key = self._checkout_quote_key(order, language, device_type)
         cached = self._checkout_quotes.get(key)
@@ -686,7 +694,7 @@ class LifeCardPayments:
         self._checkout_quotes.pop(key, None)
         if len(self._checkout_quotes) >= SUNLANDS_QUOTE_LIMIT:
             self._checkout_quotes.pop(next(iter(self._checkout_quotes)))
-        self._checkout_quotes[key] = (time.monotonic() + SUNLANDS_QUOTE_TTL, quote)
+        self._checkout_quotes[key] = (time.monotonic() + quote_ttl, quote)
         return True
 
     @asynccontextmanager
@@ -762,6 +770,17 @@ class LifeCardPayments:
             """, (time.time(), report_id, "sunlands:" + self.settings.sunlands_app_key,
                   self.settings.sunlands_base_url))
 
+    @staticmethod
+    def tarot_link_remaining(order):
+        details = json.loads(order["sunlands_order"])
+        wallet = details.get("tarotWallet") or {}
+        # Older attempts have no start time. The order creation time is a conservative lower bound.
+        started = wallet.get("startedAt", details.get("createdAt"))
+        if not isinstance(started, (int, float)) or wallet.get("linkFailed"):
+            return 0
+        age = time.time() - started
+        return TAROT_TRUEMONEY_TTL - age if 0 <= age < TAROT_TRUEMONEY_TTL else 0
+
     def sunlands_wallet_status(self, order):
         wallet = self._sunlands_wallet(order)
         if wallet is None:
@@ -771,10 +790,12 @@ class LifeCardPayments:
         method = wallet.get("method")
         can_resume = method in FATE_CHECKOUT_WALLETS and self._wallet_redirect(wallet.get("redirectUrl"))
         if can_resume and order["tarot_receipt_hash"] is not None:
+            if method == TAROT_TRUEMONEY and self.tarot_link_remaining(order) <= 2:
+                can_resume = False
             details = json.loads(order["sunlands_order"])
             checks = details.get("paymentChecks") or []
             if details.get("paymentStatus") == "CHECK_FAILED" and checks:
-                can_resume = checks[-1].get("errorCode") != "life_payment_verification_failed"
+                can_resume = can_resume and checks[-1].get("errorCode") != "life_payment_verification_failed"
         state = {"wallet_state": "resume" if can_resume else "check_only"}
         if method in FATE_CHECKOUT_WALLETS:
             state["wallet_method"] = method
@@ -812,12 +833,17 @@ class LifeCardPayments:
             return await payment_db_call(self.order_for, None, tarot_receipt_hash=order["tarot_receipt_hash"])
         return order
 
-    def _reserve_sunlands_wallet(self, reference, method, closed_bank_orders, *, meta_purchase=None,
-                                 archive_wallet=False, order_number=None, reading_language=None):
-        # Commit the attempt before contacting the wallet so a timeout or restart cannot launch it again.
+    def _reserve_sunlands_wallet(self, reference, method, previous_bank_orders, *, meta_purchase=None, archive_wallet=False,
+                                 order_number=None, reading_language=None, tarot_truemoney=False, prefetch=False,
+                                 bank_order_field="closedBankOrders"):
+        # Consume the checked bank records and commit the attempt before contacting the wallet.
         wallet = {"method": method}
-        if closed_bank_orders:
-            wallet["previousBankOrders"] = closed_bank_orders
+        if tarot_truemoney:
+            wallet["startedAt"] = time.time()
+            if prefetch:
+                wallet["prefetched"] = True
+        if previous_bank_orders:
+            wallet["previousBankOrders"] = previous_bank_orders
         if meta_purchase is not None:
             wallet["metaPurchase"] = meta_purchase
         if reading_language is not None:
@@ -835,10 +861,11 @@ class LifeCardPayments:
                   AND (sunlands_order::jsonb->'tarotWallet'='null'::jsonb OR (
                       sunlands_order::jsonb->'tarotWallet' IS NULL
                       AND sunlands_order::jsonb->>'tarotPreparationOnly'='true'
-                  ) OR sunlands_order::jsonb->'tarotWallet'->'closedBankOrders'=%s::jsonb)
+                  ) OR sunlands_order::jsonb->'tarotWallet'->(%s::text)=%s::jsonb)
                 RETURNING reference
             """, (json.dumps(wallet), archive_wallet, reference, order_number, order_number,
-                  json.dumps(closed_bank_orders))).fetchone() is not None
+                  bank_order_field,
+                  json.dumps(previous_bank_orders))).fetchone() is not None
 
     def _save_sunlands_wallet_link(self, reference, method, target):
         with self.store.connect() as db:
@@ -942,7 +969,7 @@ class LifeCardPayments:
     async def start_sunlands_payment(self, report_id, method, language, *, origin=None, tarot_receipt_hash=None,
                                      device_type=None, gateway=None, checkout=None, order_row=None, meta_purchase=None,
                                      resume_only=False, profile=None, request_started=None, expected_amount=None,
-                                     reading_language=None):
+                                     reading_language=None, prefetch=False):
         if not self.order_only:
             raise HTTPException(409, "life_payment_unavailable")
         if method not in SUNLANDS_METHODS:
@@ -987,6 +1014,14 @@ class LifeCardPayments:
                 return {"redirect_url": None, "paid": order["paid"]} if checkout else {"redirect_url": None}
             wallet = self._sunlands_wallet(row)
             details = json.loads(row["sunlands_order"])
+            missing_link = checkout == "tarot_missing_link"
+            resuming = checkout == "tarot_resume" or missing_link
+            if resuming and (not tarot_receipt_hash or method != TAROT_TRUEMONEY or not wallet
+                             or wallet.get("method") != method):
+                return {"redirect_url": None}
+            first_prepared_attempt = details.get("tarotPreparationOnly")
+            if prefetch and (not tarot_receipt_hash or method != TAROT_TRUEMONEY or not first_prepared_attempt or wallet is not None):
+                return {"redirect_url": None}
             quote_key = self._checkout_quote_key(order, language, device_type)
             cached = self._checkout_quotes.get(quote_key)
             prepared = cached[1] if cached and cached[0] > time.monotonic() else None
@@ -1005,18 +1040,38 @@ class LifeCardPayments:
                 use_full_quote = bool(prepared and details.get("tarotPreparationOnly") and method in prepared[1])
             # The quote can validate a first payment; an earlier attempt may require settlement inquiry.
             if checkout and not recovered and (checkout != "pay" or not first_payment):
-                if await self.confirm_sunlands(row, line_delivery=True, gateway=gateway):
+                if await self.confirm_sunlands(row, line_delivery=not resuming, gateway=gateway,
+                                               source=checkout if resuming else "poll"):
                     return {"redirect_url": None, "paid": True}
-                row = await payment_db_call(self.order_for, report_id, db=db)
+                row = await payment_db_call(self.order_for, report_id, tarot_receipt_hash=tarot_receipt_hash, db=db)
                 order = self._existing_sunlands_view(row, for_checkout=True)
                 if order is None:
                     raise HTTPException(409, "life_payment_required")
                 if order["paid"]:
                     return {"redirect_url": None, "paid": True}
                 wallet = self._sunlands_wallet(row)
-            closed_bank_orders = wallet.get("closedBankOrders") if wallet else None
+            bank_order_field = "closedBankOrders"
+            if resuming:
+                details = json.loads(row["sunlands_order"])
+                checks = details.get("paymentChecks") or []
+                if (not checks or not checks[-1].get("resumeUnpaid") or not wallet
+                        or not 0 <= time.time() - details.get("createdAt", 0) < TAROT_UNPAID_ORDER_TTL):
+                    return {"redirect_url": None}
+                if missing_link:
+                    if (wallet.get("redirectUrl") or not wallet.get("startedAt") or details.get("tarotWalletHistory")
+                            or "unlinkedBankOrders" not in wallet):
+                        return {"redirect_url": None}
+                    bank_order_field = "unlinkedBankOrders"
+                elif not self._wallet_redirect(wallet.get("redirectUrl")):
+                    return {"redirect_url": None}
+                elif wallet.get("failedBankOrders"):
+                    bank_order_field = "failedBankOrders"
+            renewing = bank_order_field != "closedBankOrders"
+            closed_bank_orders = wallet.get(bank_order_field) if wallet else None
+            if resuming and not renewing and (not wallet or closed_bank_orders or self.tarot_order_state(row) != "pending"):
+                return {"redirect_url": None}
             switching_tarot = (tarot_receipt_hash is not None and wallet is not None
-                               and (wallet.get("method") != method or bool(closed_bank_orders)))
+                               and (wallet.get("method") != method or bool(closed_bank_orders) or renewing))
             if wallet is not None and not closed_bank_orders and not switching_tarot:
                 wallet_method = wallet.get("method")
                 can_resume = wallet_method == method or (checkout == "resume" and wallet_method in FATE_CHECKOUT_WALLETS)
@@ -1031,7 +1086,21 @@ class LifeCardPayments:
             if checkout == "resume" or resume_only:
                 return {"redirect_url": None, "wallet_state": "retry"}
             started = time.monotonic()
-            if switching_tarot:
+            if renewing:
+                form, methods, settled, status = await self._sunlands_checkout(
+                    order, language, device_type=device_type, gateway=gateway,
+                )
+                payable = {"WAIT_FOR_PAYMENT"}
+                if missing_link:
+                    payable.update(("CREATED", "UNPAID"))
+                if wallet.get("failedBankOrders"):
+                    payable.add("CANCELLED")
+                if settled or status not in payable or method not in methods:
+                    return {"redirect_url": None}
+                meta_purchase = wallet.get("metaPurchase")
+                prefetch = bool(wallet.get("prefetched"))
+                quote_source = checkout
+            elif switching_tarot:
                 verified = await self._verify_tarot_wallet_switch(db, row, order, method, language, device_type, gateway)
                 if verified is None:
                     return {"redirect_url": None, "paid": True}
@@ -1090,6 +1159,8 @@ class LifeCardPayments:
             reserved = await payment_db_call(self._reserve_sunlands_wallet, order["reference"], method, closed_bank_orders,
                                              meta_purchase=meta_purchase, archive_wallet=switching_tarot,
                                              order_number=order["order_number"] if report_id is not None else None,
+                                             tarot_truemoney=bool(tarot_receipt_hash and method == TAROT_TRUEMONEY),
+                                             prefetch=prefetch, bank_order_field=bank_order_field,
                                              reading_language=wallet.get("readingLanguage") if wallet else reading_language)
             if profile is not None:
                 profile["marker_ms"] = elapsed_ms(reserving)
@@ -1099,11 +1170,18 @@ class LifeCardPayments:
                 return {"redirect_url": None}
             self._checkout_quotes.pop(quote_key, None)
             pay_started = time.monotonic()
+            first_truemoney = bool(tarot_receipt_hash and method == TAROT_TRUEMONEY and wallet is None)
             if profile is not None:
                 profile["before_pay_ms"] = elapsed_ms(request_started)
             try:
                 data = await self._sunlands_checkout_post(SUNLANDS_PAY_SINGLE, form, language, "life_checkout_start_failed",
                                                           gateway=gateway)
+            except HTTPException as error:
+                cause = error.__cause__
+                if first_truemoney and (isinstance(cause, (httpx.TransportError, ValueError))
+                                        or isinstance(cause, httpx.HTTPStatusError) and cause.response.status_code >= 500):
+                    return {"redirect_url": None, "missing_link": True}
+                raise
             finally:
                 if profile is not None:
                     profile["pay_ms"] = elapsed_ms(pay_started)
@@ -1117,6 +1195,11 @@ class LifeCardPayments:
             if data.get("actionType") == "REDIRECT":
                 redirect_method = data.get("redirectMethod") or "get"
                 target = self._wallet_redirect(data.get("payUrl"))
+                if renewing and target and wallet.get("redirectUrl"):
+                    old = wallet["redirectUrl"]
+                    old_code = parse_qs(urlsplit(old).query).get("codeValue")
+                    if target == old or (old_code and parse_qs(urlsplit(target).query).get("codeValue") == old_code):
+                        return {"redirect_url": None}
                 # Use only the selected channel's navigable link.
                 if (target and target != data.get("cashierUrl")
                         and isinstance(redirect_method, str) and redirect_method.lower() == "get"):
@@ -1139,6 +1222,8 @@ class LifeCardPayments:
                     return {"redirect_url": target}
                 PAYMENT_LOG.info("Sunlands paySingle method=%s has no direct channel link", method)
                 self._log_checkout_issue("wallet", order, "link_missing", method=method)
+                if first_truemoney and not data.get("payUrl"):
+                    return {"redirect_url": None, "missing_link": True}
                 raise HTTPException(503, "life_checkout_channel_link_missing")
             self._log_checkout_issue("wallet", order, "invalid_action", method=method)
             raise HTTPException(503, "life_checkout_start_failed")
@@ -1159,7 +1244,8 @@ class LifeCardPayments:
             raise HTTPException(429, "tarot_prepare_limited" if prepare_only else "too_many_requests")
 
     async def create_sunlands(self, report_id, network, mobile=None, nation_code=None, *, visit_id=None, return_url=None,
-                              tarot_receipt_hash=None, gateway=None, prepare_only=False, defer_visit_attribution=False):
+                              tarot_receipt_hash=None, gateway=None, prepare_only=False, defer_visit_attribution=False,
+                              pending_draw=None, mira_chat_limit=None, mira_visit=None):
         if not self.order_only or not self.sunlands_ready:
             raise HTTPException(503, "life_order_configuration_required")
         s = self.settings
@@ -1190,9 +1276,14 @@ class LifeCardPayments:
             details["delivery"] = "line"
         if tarot_receipt_hash or report_id is not None:
             details["tarotWallet"] = None
+        if mira_chat_limit is not None:
+            details["miraChatLimit"] = mira_chat_limit
+            if mira_visit:
+                details["miraVisit"] = mira_visit
         reservation = asyncio.create_task(asyncio.to_thread(
             self._reserve_sunlands_creation, report_id, tarot_receipt_hash, network, merchant,
-            new_amount, details, prepare_only, return_url, visit_id, defer_visit_attribution=defer_visit_attribution))
+            new_amount, details, prepare_only, return_url, visit_id, defer_visit_attribution=defer_visit_attribution,
+            pending_draw=pending_draw))
         try:
             reference, order_amount, existing = await asyncio.shield(reservation)
         except asyncio.CancelledError:
@@ -1324,7 +1415,7 @@ class LifeCardPayments:
         return self._sunlands_view(saved_order, for_checkout=prepare_only)
 
     def _reserve_sunlands_creation(self, report_id, tarot_receipt_hash, network, merchant, new_amount, details,
-                                   prepare_only, return_url, visit_id, *, defer_visit_attribution):
+                                   prepare_only, return_url, visit_id, *, defer_visit_attribution, pending_draw=None):
         s = self.settings
         with self.store.connect() as db:
             if tarot_receipt_hash:
@@ -1343,11 +1434,20 @@ class LifeCardPayments:
                 raise HTTPException(503, "life_checkout_return_unavailable")
             if tarot_receipt_hash and (order is None or s.tarot_prepare_enabled):
                 self._reserve_tarot_order(db, network, prepare_only)
+            if pending_draw and order is None:
+                # Reserve the draw and its order together, only after admission to the gateway.
+                if not (tarot_receipt_hash and prepare_only and db.execute("""
+                    INSERT INTO tarot_receipts(request_hash, report_id, pending_draw_hash, question, spread_id, language, cards)
+                    VALUES (%s, %s, %s, '', '', %s, '[]') ON CONFLICT DO NOTHING RETURNING request_hash
+                """, (tarot_receipt_hash, *pending_draw)).fetchone()):
+                    raise HTTPException(409, "tarot_receipt_conflict")
             if order:
                 reference = order["reference"]
                 details["createdAt"] = saved.get("createdAt", details["createdAt"])
                 details["attemptCount"] = saved.get("attemptCount", 1) + 1
                 details["attempts"] = saved.get("attempts") or [self._sunlands_attempt(saved)]
+                if "miraVisit" in saved:
+                    details["miraVisit"] = saved["miraVisit"]
                 if saved.get("pendingLandingVisitId"):
                     details["pendingLandingVisitId"] = saved["pendingLandingVisitId"]
                 if report_id is not None and "checkoutStartedAt" in saved:
@@ -1418,6 +1518,16 @@ class LifeCardPayments:
                       AND (sunlands_order::jsonb->>'createdAt')::double precision >= %s
                       AND COALESCE((sunlands_order::jsonb->>'tarotReconcileAfter')::double precision,
                                    (sunlands_order::jsonb->>'createdAt')::double precision + 45) <= %s
+                      -- A preview is not a click. Keep a fallback after expiry even if browser events were lost.
+                      AND (sunlands_order::jsonb #>> '{tarotWallet,prefetched}' IS DISTINCT FROM 'true'
+                          OR sunlands_order::jsonb->>'paymentStatus'='CHECK_FAILED'
+                          OR EXISTS (
+                              SELECT 1 FROM tarot_receipts t JOIN tarot_activity a ON a.report_id=t.report_id
+                              WHERE t.request_hash=life_card_payments.tarot_receipt_hash
+                                AND a.event IN ('button:payment_open','wallet_navigation','wallet_returned')
+                          )
+                          OR ((sunlands_order::jsonb #>> '{tarotWallet,startedAt}')::double precision <= %s
+                              AND COALESCE((sunlands_order::jsonb->>'tarotReconcileAfter')::double precision,0) <= %s))
                     ORDER BY next_check, reference LIMIT %s FOR UPDATE SKIP LOCKED
                 )
                 UPDATE life_card_payments p SET sunlands_order=jsonb_set(
@@ -1426,7 +1536,8 @@ class LifeCardPayments:
                 )::text FROM claimed WHERE p.reference=claimed.reference AND p.provider_order IS NULL
                 RETURNING p.*
             """, (self.settings.sunlands_base_url, "sunlands:" + self.settings.sunlands_app_key,
-                  now - TAROT_RECONCILIATION_WINDOW, now, TAROT_RECONCILIATION_BATCH, now, now - 3600)).fetchall()
+                  now - TAROT_RECONCILIATION_WINDOW, now, now - TAROT_TRUEMONEY_TTL,
+                  now - TAROT_IDLE_RECHECK_INTERVAL, TAROT_RECONCILIATION_BATCH, now, now - 3600)).fetchall()
 
     async def reconcile_sunlands_orders(self):
         orders = await asyncio.to_thread(self._claim_sunlands_reconciliation)
@@ -1502,7 +1613,7 @@ class LifeCardPayments:
             orders = await asyncio.to_thread(self._claim_tarot_purchases)
             await asyncio.gather(*(asyncio.to_thread(self._deliver_tarot_purchase, order, token) for order in orders))
 
-    def _closed_sunlands_bank_orders(self, order, line, pay):
+    def _failed_sunlands_bank_orders(self, order, line, pay, *, resume_truemoney=False):
         wallet = self._sunlands_wallet(order)
         method = wallet.get("method") if wallet else None
         amount = Decimal(order["amount"]) / 100
@@ -1514,27 +1625,53 @@ class LifeCardPayments:
             return None
         previous = set(wallet.get("previousBankOrders", ()))
         closed = set()
-        found_current = False
+        current_count = 0
         for attempt in attempts:
             number = _platform_number(attempt.get("bankOrderNumber")) if isinstance(attempt, dict) else None
-            if (not number or number in closed or attempt.get("payStatus") != "CANCELLED"
-                    or attempt.get("tradeStatus") != "fail"):
+            if not number or number in closed or attempt.get("tradeStatus") != "fail":
+                return None
+            same_method = attempt.get("methodCode") == method and _sunlands_money(attempt.get("amount")) == amount
+            if attempt.get("payStatus") != "CANCELLED" and not (
+                resume_truemoney and method == TAROT_TRUEMONEY and same_method and attempt.get("payStatus") == "WAIT_FOR_CALLBACK"
+            ):
                 return None
             closed.add(number)
-            if number not in previous and attempt.get("methodCode") == method and _sunlands_money(attempt.get("amount")) == amount:
-                found_current = True
-        return sorted(previous | closed) if found_current else None
+            if number not in previous:
+                if resume_truemoney and not same_method:
+                    return None
+                if same_method:
+                    current_count += 1
+        if not current_count or (resume_truemoney and current_count != 1):
+            return None
+        return sorted(previous | closed)
 
     @staticmethod
-    def _settled_tarot_bank_orders(pay, amount):
+    def _unlinked_truemoney_orders(pay, amount):
+        # An unanswered first launch can already have a bank record. Keep it separate from the new link.
+        attempts = pay.get("payDetails", [])
+        if (pay.get("currency") != "THB" or _sunlands_money(pay.get("totalAmount")) != amount
+                or not isinstance(attempts, list) or len(attempts) > 1):
+            return None
+        if not attempts:
+            return []
+        attempt = attempts[0]
+        if (not isinstance(attempt, dict) or attempt.get("methodCode") != TAROT_TRUEMONEY
+                or _sunlands_money(attempt.get("amount")) != amount
+                or attempt.get("payStatus") != "WAIT_FOR_CALLBACK"
+                or attempt.get("tradeStatus") not in (None, "", "pending")):
+            return None
+        number = _platform_number(attempt.get("bankOrderNumber"))
+        return [number] if number else None
+
+    @staticmethod
+    def _settled_tarot_bank_orders(pay):
         attempts = pay.get("payDetails")
         if not isinstance(attempts, list):
             return set()
         return {number for attempt in attempts if isinstance(attempt, dict)
                 and (number := _platform_number(attempt.get("bankOrderNumber")))
                 and attempt.get("methodCode") in FATE_CHECKOUT_WALLETS
-                and attempt.get("payStatus") == "PAYMENT_SUCCESS" and attempt.get("tradeStatus") == "success"
-                and _sunlands_money(attempt.get("amount")) == amount}
+                and attempt.get("payStatus") == "PAYMENT_SUCCESS" and attempt.get("tradeStatus") == "success"}
 
     async def confirm_sunlands(self, order, notification=None, *, line_delivery=False, source="poll", gateway=None):
         if not order:
@@ -1550,14 +1687,17 @@ class LifeCardPayments:
         if not self._recoverable_sunlands_order(order, details, source=source):
             self._sunlands_view(order)
         number = order["sunlands_order_number"]
+        is_tarot = order["tarot_receipt_hash"] is not None
         amount = Decimal(order["amount"]) / 100
         provider_order = order["sunlands_gateway"] + "/" + number
         if notification is not None:
             expected = {"callBackType": "pay", "subOrderStatusCode": "PAID", "orderNumber": number,
-                        "userId": details.get("stuId"), "itemNo": details["itemNo"], "currency": "THB"}
+                        "userId": details.get("stuId"), "itemNo": details["itemNo"]}
+            if not is_tarot:
+                expected["currency"] = "THB"
             try:
                 valid = (all(notification.get(key) == value for key, value in expected.items())
-                         and Decimal(notification.get("amount", "")) == amount
+                         and (is_tarot or Decimal(notification.get("amount", "")) == amount)
                          and notification.get("orderType") in {"NORMAL", "OVERSEAS_NORMAL"}
                          and bool(_platform_number(notification.get("subOrderNumber"))))
             except InvalidOperation:
@@ -1565,12 +1705,12 @@ class LifeCardPayments:
             if not valid:
                 raise HTTPException(409, "life_payment_verification_failed")
         wallet = self._sunlands_wallet(order)
-        is_tarot = order["tarot_receipt_hash"] is not None
         if details.get("paymentStatus") == "PAID" and order["provider_order"] == provider_order:
             if notification is not None and notification["subOrderNumber"] != details.get("verifiedSubOrderNumber"):
                 raise HTTPException(409, "life_payment_verification_failed")
             if not (is_tarot and (
-                source == "admin" or (notification is not None and (wallet or {}).get("previousBankOrders"))
+                source == "admin" or (notification is not None and (
+                    (wallet or {}).get("previousBankOrders") or details.get("tarotWalletHistory")))
             )):
                 return True
 
@@ -1580,8 +1720,11 @@ class LifeCardPayments:
         error_code = "life_payment_check_unavailable"
         paid = False
         closed_bank_orders = None
+        failed_bank_orders = None
+        unlinked_bank_orders = None
+        failed_link = False
         settled_bank_orders = set()
-        excess = False
+        received = remaining = None
         try:
             response = await self._sunlands_post(SUNLANDS_QUERY_ORDER, urlencode(form).encode(),
                                                   "application/x-www-form-urlencoded", gateway=gateway)
@@ -1612,7 +1755,6 @@ class LifeCardPayments:
             checks = {"orderSerialNo": result.get("orderSerialNo") == number,
                       "stuId": str(result.get("stuId")) == details.get("stuId"),
                       "channelCode": result.get("channelCode") == expected_channel,
-                      "currency": result.get("currency") == details.get("currency") == "THB",
                       "orderDetails": bool(line), "itemNo": line.get("itemNo") == details["itemNo"],
                       "subOrderNumber": bool(check["subOrderNumber"]),
                       "orderType": result.get("orderType") in {"NORMAL", "OVERSEAS_NORMAL"}}
@@ -1620,44 +1762,51 @@ class LifeCardPayments:
                 checks["subOrderNumber"] = details["subOrderNumbers"] == [check["subOrderNumber"]]
             if notification is not None:
                 checks["callback.subOrderNumber"] = notification["subOrderNumber"] == check["subOrderNumber"]
-            verified_tarot_identity = is_tarot and all(checks.values()) and pay.get("currency") == "THB"
-            for key, value in (("totalAmount", result.get("totalAmount")), ("item.totalAmount", line.get("totalAmount"))):
-                try:
-                    checks[key] = Decimal(str(value)) == amount
-                except InvalidOperation:
-                    checks[key] = False
-            try:
-                received, remaining = (Decimal(str(result.get(key))) for key in ("paidAmount", "unpaidAmount"))
-                checks["balance"] = (received.is_finite() and remaining.is_finite()
-                                     and received >= 0 and remaining >= 0 and received + remaining == amount)
-                if not received.is_finite() or not remaining.is_finite():
-                    received = remaining = None
-            except InvalidOperation:
-                checks["balance"] = False
-                received = remaining = None
-            if verified_tarot_identity and result.get("orderStatus") == "PAID":
-                settled_bank_orders = self._settled_tarot_bank_orders(pay, amount)
-                excess = received is not None and received > amount
-            if result.get("orderStatus") == "PAID":
-                checks.update(paidAmount=received == amount and remaining == 0,
-                              subOrderStatus=line.get("subOrderStatus") == "PAID",
-                              payCurrency=pay.get("currency") == "THB")
-                for key in ("paidAmount", "totalAmount"):
-                    try:
-                        checks["pay." + key] = Decimal(str(pay.get(key))) == amount
-                    except InvalidOperation:
-                        checks["pay." + key] = False
-            elif result.get("orderStatus") != "UNPAID":
+            order_status = result.get("orderStatus")
+            if order_status == "PAID":
+                checks["subOrderStatus"] = line.get("subOrderStatus") == "PAID"
+            elif order_status != "UNPAID":
                 checks["orderStatus"] = False
+            if is_tarot and order_status == "PAID":
+                # For paid Tarot orders, amounts and currency are for the audit trail only.
+                if all(checks.values()):
+                    settled_bank_orders = self._settled_tarot_bank_orders(pay)
+            else:
+                checks["currency"] = result.get("currency") == details.get("currency") == "THB"
+                received = _sunlands_money(result.get("paidAmount"))
+                remaining = _sunlands_money(result.get("unpaidAmount"))
+                checks["totalAmount"] = _sunlands_money(result.get("totalAmount")) == amount
+                checks["item.totalAmount"] = _sunlands_money(line.get("totalAmount")) == amount
+                checks["balance"] = received is not None and remaining is not None and received + remaining == amount
+                if order_status == "PAID":
+                    checks["payCurrency"] = pay.get("currency") == "THB"
+                    checks["paidAmount"] = received == amount and remaining == 0
+                    for key in ("paidAmount", "totalAmount"):
+                        checks["pay." + key] = _sunlands_money(pay.get(key)) == amount
             check["validationErrors"] = [key for key, valid in checks.items() if not valid]
             if check["validationErrors"]:
                 error_code = "life_payment_verification_failed"
             else:
-                paid = result["orderStatus"] == "PAID"
+                paid = order_status == "PAID"
                 check["status"] = "PAID" if paid else "PENDING"
                 if (not paid and received == 0 and remaining == amount and notification is None
                         and (is_tarot or not (wallet or {}).get("closedBankOrders"))):
-                    closed_bank_orders = self._closed_sunlands_bank_orders(order, line, pay)
+                    if is_tarot and wallet and wallet.get("method") == TAROT_TRUEMONEY:
+                        # A failed channel link cannot be reused, even while the cashier awaits its callback.
+                        attempts = pay.get("payDetails")
+                        failed_link = isinstance(attempts, list) and any(
+                            isinstance(attempt, dict) and attempt.get("methodCode") == TAROT_TRUEMONEY
+                            and attempt.get("tradeStatus") == "fail"
+                            and attempt.get("bankOrderNumber") not in wallet.get("previousBankOrders", ())
+                            for attempt in attempts
+                        )
+                    if source in {"tarot_resume", "tarot_missing_link"} and is_tarot:
+                        check["resumeUnpaid"] = line.get("subOrderStatus") == "UNPAID" and _sunlands_money(pay.get("paidAmount")) == 0
+                        failed_bank_orders = self._failed_sunlands_bank_orders(order, line, pay, resume_truemoney=True)
+                        if source == "tarot_missing_link" and check["resumeUnpaid"]:
+                            unlinked_bank_orders = failed_bank_orders or self._unlinked_truemoney_orders(pay, amount)
+                    else:
+                        closed_bank_orders = self._failed_sunlands_bank_orders(order, line, pay)
                     if closed_bank_orders and closed_bank_orders != (wallet or {}).get("closedBankOrders"):
                         # A cancelled bank flow alone does not prove the cashier attempt has closed.
                         if source == "wallet_retry":
@@ -1696,11 +1845,12 @@ class LifeCardPayments:
             reported_settlement = bool(settled_bank_orders)
             settled_bank_orders.update(previously_settled)
             audit_changed = False
-            duplicate_settlement = excess or (reported_settlement and len(settled_bank_orders) > 1)
+            duplicate_settlement = reported_settlement and len(settled_bank_orders) > 1
             if duplicate_settlement:
                 review = {"code": "duplicate_settlement", "bankOrderNumbers": sorted(settled_bank_orders)}
-                if excess:
-                    review["reportedPaidAmount"] = str(received)
+                reported_amount = _sunlands_money(check["responseSummary"].get("paidAmount"))
+                if reported_amount is not None:
+                    review["reportedPaidAmount"] = str(reported_amount)
                 previous = saved.get("tarotPaymentReview", {})
                 review = {**previous, **review}
                 if review != previous:
@@ -1723,6 +1873,16 @@ class LifeCardPayments:
             saved["paymentChecks"] = [*saved.get("paymentChecks", [])[-9:], check]
             saved["paymentStatus"] = check["status"]
             if check["status"] == "PENDING" and wallet and saved.get("tarotWallet") == wallet:
+                if unlinked_bank_orders is not None:
+                    saved["tarotWallet"]["unlinkedBankOrders"] = unlinked_bank_orders
+                else:
+                    saved["tarotWallet"].pop("unlinkedBankOrders", None)
+                if failed_link:
+                    saved["tarotWallet"]["linkFailed"] = True
+                if failed_bank_orders:
+                    saved["tarotWallet"]["failedBankOrders"] = failed_bank_orders
+                else:
+                    saved["tarotWallet"].pop("failedBankOrders", None)
                 if closed_bank_orders:
                     saved["tarotWallet"]["closedBankOrders"] = closed_bank_orders
                     if not is_tarot:

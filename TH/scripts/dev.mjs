@@ -1,14 +1,45 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { randomBytes, X509Certificate } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import { join, resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import { python } from './python.mjs';
 // Resolve the existing services from their source directory, even when launched at the repository root.
+const launchDirectory = process.cwd();
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
-const e2e = process.argv.includes('--e2e');
+const lanIndex = process.argv.indexOf('--lan-payment');
+if (lanIndex !== -1 && !process.argv.includes('--local-payment-live')) {
+  console.error('--lan-payment 仅用于 --tarot --local-payment-live，需提供本机内网 IPv4:端口 和 TLS 证书目录。');
+  process.exit(1);
+}
+const miraOnly = process.argv.includes('--mira');
+const miraAi = process.argv.includes('--ai-report');
+if (miraAi && (!miraOnly || process.argv.includes('--e2e'))) {
+  console.error('--ai-report 只用于 --mira 本地体验，不能与 --e2e 一起使用。');
+  process.exit(1);
+}
+if (miraOnly) {
+  const cwd = 'backend/mira_web';
+  const vite = 'node_modules/vite/bin/vite.js';
+  if (process.argv.includes('--tarot')) {
+    console.error('--mira 与 --tarot 需要分别启动。');
+    process.exit(1);
+  }
+  if (!existsSync(`${cwd}/${vite}`)) {
+    console.error('请在项目根目录运行 npm ci --prefix TH/backend/mira_web 安装米拉页面依赖。');
+    process.exit(1);
+  }
+  const result = spawnSync(process.execPath, [vite, 'build'], { cwd, stdio: 'inherit', windowsHide: true });
+  if (result.status !== 0) process.exit(result.status ?? 1);
+}
+// Serve Mira and the real static-library API on one origin with an isolated test schema.
+const e2e = miraOnly || process.argv.includes('--e2e');
 const tarotOnly = process.argv.includes('--tarot');
-const localPaymentTest = process.argv.includes('--local-payment-test');
+const miraWallet = miraOnly && process.argv.includes('--local-payment-test');
+const localPaymentTest = !miraOnly && process.argv.includes('--local-payment-test');
 const localPaymentLive = process.argv.includes('--local-payment-live');
 const isolatedPayment = localPaymentTest || localPaymentLive;
 const upstreamIndex = process.argv.indexOf('--api-upstream');
@@ -86,8 +117,30 @@ if (postgresContainer) {
     process.exit(1);
   }
 }
-const apiPort = launchEnv.SABAI_API_PORT || '8000';
-const apiOnly = process.argv.includes('--api-only') || tarotOnly;
+let apiHost = '127.0.0.1';
+let apiPort = miraOnly ? (miraWallet ? '5187' : '5186') : launchEnv.SABAI_API_PORT || '8000';
+const lanArgs = [];
+let lan;
+if (lanIndex !== -1) {
+  const [host, port, extra] = (process.argv[lanIndex + 1] || '').split(':');
+  const adapter = Object.values(networkInterfaces()).flat().find(n => !n.internal && n.family === 'IPv4' && n.address === host);
+  if (extra !== undefined || !adapter?.cidr || !/^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/.test(host)
+      || !/^[1-9]\d{3,4}$/.test(port) || +port < 1024 || +port > 65535 || !process.argv[lanIndex + 2]) {
+    console.error('--lan-payment 需要本机私有 IPv4:端口 和 TLS 证书目录。');
+    process.exit(1);
+  }
+  const dir = resolve(launchDirectory, process.argv[lanIndex + 2]);
+  const cert = join(dir, 'preview.crt'), key = join(dir, 'preview.key');
+  if (!existsSync(cert) || !existsSync(key) || !new X509Certificate(readFileSync(cert)).checkIP(host)) {
+    console.error('需要与内网地址匹配的 preview.crt 和 preview.key。');
+    process.exit(1);
+  }
+  apiHost = host;
+  apiPort = port;
+  lan = { dir, cidr: adapter.cidr };
+  lanArgs.push('--no-proxy-headers', '--ssl-certfile', cert, '--ssl-keyfile', key);
+}
+const apiOnly = process.argv.includes('--api-only') || tarotOnly || miraOnly;
 if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
   const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
     env: launchEnv, stdio: 'inherit', windowsHide: true,
@@ -107,6 +160,17 @@ if (isolatedPayment) {
   apiEnv.TAROT_LOCAL_PAYMENT_LIVE = String(localPaymentLive);
   // Do not let the Python settings loader discover the regular .env.
   apiEnv.PYTHON_DOTENV_DISABLED = '1';
+  if (lan) {
+    const password = randomBytes(8).toString('hex');
+    const access = join(lan.dir, `tarot-access-${process.pid}.txt`);
+    writeFileSync(access, `tarot\n${password}\n`, { flag: 'wx', mode: 0o600 });
+    // The private profile owns wallet selection, order preparation and link prefetch.
+    Object.assign(apiEnv, {
+      TAROT_LIVE_LAN_INTERFACE: lan.cidr, TAROT_LIVE_LAN_PASSWORD: password,
+      TAROT_SUNLANDS_RETURN_URL: `https://${apiHost}:${apiPort}/tarot/`,
+    });
+    console.log(`真实支付，仅限同网段，有效期 2 小时。临时账号和口令文件 ${access}`);
+  }
 }
 if ((apiEnv.APP_ENV || 'development') === 'development' && apiEnv.H5_CHECKOUT_ENABLED?.toLowerCase() === 'true') {
   // Return to the preview origin that holds the browser's report key.
@@ -122,15 +186,18 @@ const children = [
   ], { stdio: 'inherit', env: previewEnv }) :
   spawn(
     python,
-    e2e ? ['-m', 'backend.tests.postgres_fixture', apiPort] : [
+    e2e ? ['-m', 'backend.tests.postgres_fixture', apiPort,
+      ...(miraOnly ? ['--mira'] : []), ...(miraAi ? ['--ai-report'] : []),
+      ...(miraWallet ? ['--local-payment-test'] : [])] : [
       '-m',
       'uvicorn',
       'backend.app.main:create_app',
       '--factory',
       '--host',
-      '127.0.0.1',
+      apiHost,
       '--port',
       apiPort,
+      ...lanArgs,
       ...(isolatedPayment ? ['--workers', '1'] : []),
       ...(isolatedPayment || launchEnv.SABAI_NO_RELOAD === '1' ? [] : ['--reload', '--reload-dir', 'backend']),
     ],

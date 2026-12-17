@@ -115,6 +115,20 @@ body[data-view="home"] .studio-footnote { display: none; }
 body[data-view="draw"] .compact-draw { gap: 7px; }
 body[data-view="draw"] .draw-topbar h1,
 html[lang="th"] body[data-view="draw"] .draw-topbar h1 { font-weight: 400; color: #f2e4ef; }
+body[data-view="draw"] .compact-draw .draw-topbar h1.draw-question {
+  font-size: 19px;
+  line-height: 1.45;
+  max-height: 4.35em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+body[data-view="draw"] .draw-focus {
+  margin: 0 auto 4px;
+  max-width: 34em;
+  max-height: 5.6em;
+  overflow: auto;
+  color: #f4d7a7;
+}
 body[data-view="draw"] .draw-details-button { border-color: #c5a27738; background: #301f3980; color: #e0c9df; }
 body[data-view="draw"] .draw-stage {
   display: flex;

@@ -277,11 +277,26 @@
     if (paidReading) {
       rendered.forEach((card, i) => {
         const story = paidReading.cards[i];
+        card.keyword = story.keyword;
         card.sections = [
           {...card.sections[0], text: story.meaning},
           {...card.sections[1], text: story.interpretation},
         ];
       });
+    }
+    const guidance = paidReading?.guidance;
+    if (guidance) {
+      const days = lang === 'th' ? ['วันที่ 1', 'วันที่ 2–3', 'วันที่ 4–6', 'วันที่ 7']
+        : ['第 1 天', '第 2～3 天', '第 4～6 天', '第 7 天'];
+      const phases = lang === 'th' ? ['ช่วงแรก', 'ช่วงถัดมา', 'ช่วงท้าย'] : ['前期', '中期', '后期'];
+      deep.stages = guidance.stages.map((text,index) => ({title:phases[index],text}));
+      deep.plan = guidance.week.map((text,index) => ({title:days[index],text}));
+      if (paidReading.report_style === 'mira_three_paragraphs') {
+        const closing = guidance.farewell.split(/\r?\n/);
+        deep.actions = closing.slice(0, 3);
+        deep.avoid = closing.slice(3, 6);
+        deep.farewell = closing[6];
+      } else deep.farewell = guidance.farewell;
     }
     const synthesis = paidReading?.synthesis?.length
       ? [paidReading.summary, ...paidReading.synthesis, paidReading.next_step]
@@ -327,6 +342,8 @@
     const analytics = !fullReportTest && report.analyticsId ? window.TarotAnalytics : null;
     analytics?.journey('report_requested',{},report);
     const controller = new AbortController();
+    const cancel = () => controller.abort();
+    opening?.signal?.addEventListener('abort', cancel, {once:true});
     const timeout = setTimeout(() => controller.abort(), (fullReportTest || report.drawReference) ? 85000 : 58000);
     try {
       const hasReportId = /^MIRA-[A-Z0-9-]{1,43}$/.test(report.id);
@@ -360,8 +377,8 @@
         const result = await fetch(url, request);
         if (!result.ok) {
           const error = await result.json().catch(()=>null);
-          const recovering = error === null && [502, 503, 504].includes(result.status);
-          throw new Error(recovering ? 'tarot_report_recovering' : error?.code || 'upstream_unavailable');
+          const code = error?.code || (typeof error?.detail === 'string' && error.detail) || 'upstream_unavailable';
+          throw Object.assign(new Error(code), {status:result.status});
         }
         if (!result.headers.get('content-type')?.includes('text/event-stream')) return result.json();
         return (await readTarotEvents(result,event=>{
@@ -396,16 +413,24 @@
         })).report;
       }
       let overview;
+      let retries = 0;
       while (true) {
         try {
           overview = await readOverview();
           break;
         } catch (error) {
           const disconnected = error instanceof TypeError || error?.message === 'Tarot stream ended before the result';
-          if (fullReportTest || !hasReportId || controller.signal.aborted ||
-              (!disconnected && error?.message !== 'tarot_report_recovering')) throw error;
+          if (fullReportTest || !hasReportId || controller.signal.aborted) throw error;
+          const recovering = disconnected || error?.message === 'tarot_report_recovering';
+          if (!recovering) {
+            const transient = ['upstream_unavailable','preview_timeout','preview_unavailable'].includes(error?.message)
+              && (!error.status || [500,502,503,504].includes(error.status));
+            if (!transient || retries >= 2) throw error;
+            retries++;
+          }
           // Rejoin the same persisted report without reopening a completed card.
-          await new Promise(resolve=>setTimeout(resolve, 1000));
+          await new Promise(resolve=>setTimeout(resolve, recovering ? 1000 : retries * 1000));
+          if (controller.signal.aborted) throw controller.signal.reason;
         }
       }
       if (fullReportTest) {
@@ -424,11 +449,13 @@
       if((frozenHeadline!==undefined&&frozenHeadline!==overview.summary)||
           [...frozen].some(([index,{text,partial}])=>partial?!previews[index].startsWith(text):previews[index]!==text))
         throw new Error('tarot_frozen_conflict');
+      analytics?.journey('preview_received', {}, report);
       return {language,summary:overview.summary,previews};
     } catch (error) {
-      analytics?.journey('report_client_error', {code: error?.name === 'AbortError' ? 'preview_timeout' : 'preview_request_failed'},report);
+      if (!opening?.signal?.aborted) analytics?.journey('report_client_error', {code: error?.name === 'AbortError' ? 'preview_timeout' : 'preview_request_failed'},report);
       throw error;
     } finally {
+      opening?.signal?.removeEventListener('abort', cancel);
       clearTimeout(timeout);
     }
   }
@@ -443,21 +470,36 @@
     ];
     if (report.id) lines.push(t('报告编号：', 'เลขที่รายงาน: ') + report.id);
     if (report.claimCode) lines.push(t('领取码：', 'รหัสรับรายงาน: ') + report.claimCode);
-    if (paidReading?.summary) lines.push('', paidReading.summary);
+    if (paidReading?.summary) lines.push('', paidReading.headline || paidReading.summary);
     const separator = '————————————————';
     reading.cardReadings.forEach((card, i) => {
       const heading = t(`${card.position}：【${card.name}】（${card.orientation}）`, `${card.position}: ${card.name} (${card.orientation})`);
       lines.push('', separator, '', `${i + 1}. ${heading}`);
       if (paidReading) {
+        if (paidReading.guidance) lines.push(card.keyword);
         lines.push('', card.sections[1].text);
         return;
       }
       const sections = full ? card.sections : card.sections.slice(0, 2);
       for (const section of sections) lines.push('', section.title+t('：', ':'), section.text);
     });
-    const synthesis = paidReading ? paidReading.synthesis || [] : reading.synthesis;
+    const three = paidReading?.report_style === 'mira_three_paragraphs';
+    if (three) lines.push('', t('【总体判断】', '【ภาพรวมของคำตอบ】'), paidReading.summary);
+    const synthesis = paidReading ? [!three && paidReading.headline && paidReading.summary, ...(paidReading.synthesis || [])].filter(Boolean) : reading.synthesis;
     if (synthesis.length) lines.push('', separator, '', t('【整体综合】', '【สรุปภาพรวม】'), ...synthesis);
+    if (reading.deep.stages) lines.push('', t('【阶段走势】', '【แนวโน้มแต่ละช่วง】'),
+      ...reading.deep.stages.map(step => step.title+' · '+step.text));
     if (paidReading?.next_step) lines.push('', t('【我该怎么做】', '【ฉันควรทำอย่างไรต่อ】'), paidReading.next_step);
+    if (reading.deep.farewell) {
+      lines.push('', t('【七天行动安排】', '【สิ่งที่ลองทำในเจ็ดวัน】'),
+        ...reading.deep.plan.map(step => step.title+' · '+step.text));
+      if (reading.deep.actions) {
+        const numbered = (text, i) => (i + 1) + '. ' + text;
+        lines.push('', t('【建议你做的 3 件事】', '【3 สิ่งที่แนะนำให้ทำ】'), ...reading.deep.actions.map(numbered),
+          '', t('【不建议你做的 3 件事】', '【3 สิ่งที่ควรเลี่ยง】'), ...reading.deep.avoid.map(numbered));
+      }
+      lines.push('', t('【米拉最后想对你说】', '【สิ่งที่มิราอยากฝากถึงคุณ】'), reading.deep.farewell, t('—— 米拉', '— มิรา'));
+    }
     lines.push('', t('娱乐与自我探索用，非事实预测。', 'เพื่อความบันเทิงและสำรวจตัวเอง ไม่ใช่การทำนายข้อเท็จจริง'));
     return lines.join('\n');
   }

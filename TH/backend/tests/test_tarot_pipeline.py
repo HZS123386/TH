@@ -9,14 +9,16 @@ from threading import Barrier, Event
 import httpx
 import pytest
 
-from backend.app.bazi_reports import (InvalidBaziReport, report_progress_context, report_timing_context,
+from backend.app.bazi_reports import (InvalidBaziReport, replace_report_fields, report_progress_context, report_timing_context,
                                      report_progress_publication_allowed)
 from backend.app.config import ProviderConfig, Settings
 from backend.app.storage import Storage
-from backend.app.tarot_readings import (TarotWriter, TarotReadings, TarotOverviewRequest, WORD_CARD_MEANINGS,
-                                       TarotRequest, formal_report_job_key, publish_full_card_excerpts)
-from backend.tests.test_tarot_readings import (COPIES, FULL_CARD_PROSE, FULL_NEXT_STEP, SYNTHESES, staged_draw,
+from backend.app.tarot_readings import (MIRA_THREE, TarotWriter, TarotReadings, TarotOverviewRequest, TarotContinuation, WORD_CARD_MEANINGS,
+                                       TarotRequest, check_frozen_card, formal_report_job_key, publish_full_card_excerpts,
+                                       resume_continuation, validated_continuations)
+from backend.tests.test_tarot_readings import (COPIES, FULL_CARD_PROSE, FULL_NEXT_STEP, GUIDANCE, SYNTHESES, staged_draw,
                                              wait_for_formal, REAL_HTTPX_CLIENT)
+from backend.tests.mira_model_fixture import three_paragraph_draft
 
 pytest_plugins = ["backend.tests.test_tarot_readings"]
 
@@ -33,7 +35,8 @@ def slot_story(language="zh", count=3):
     return {"headline": COPIES[language][0], "cards": {
         f"card_{index + 1}": {"interpretation": FULL_CARD_PROSE[language][index], "keyword": COPIES[language][3]}
         for index in range(count)
-    }, "summary": COPIES[language][1], "synthesis": SYNTHESES[language], "next_step": FULL_NEXT_STEP[language]}
+    }, "summary": COPIES[language][1], "synthesis": SYNTHESES[language], "next_step": FULL_NEXT_STEP[language],
+        "guidance": GUIDANCE[language]}
 
 
 @pytest.mark.parametrize("language", ["zh", "th"])
@@ -72,7 +75,318 @@ def test_slot_contract_rejects_ambiguous_model_metadata(problem):
 def test_staged_contract_keeps_card_identity():
     writer = TarotWriter(None, Settings(tarot_report_provider="doubao"), asyncio.Semaphore(1))
     bundle = {**slot_bundle(), "tarot_phase": "preview"}
-    assert writer.response_format(bundle)["json_schema"]["schema"]["properties"]["cards"]["type"] == "array"
+    fields = writer.response_format(bundle)["json_schema"]["schema"]["properties"]
+    assert fields["cards"]["type"] == "array"
+    assert fields["headline"]["maxLength"] == 263
+    assert writer.response_format(slot_bundle())["json_schema"]["schema"]["properties"]["headline"]["maxLength"] == 160
+
+
+def continuation_case():
+    language = "th"
+    bundle, story = slot_bundle(language), slot_story(language)
+    openings = []
+    cards = []
+    for i, drawn in enumerate(bundle["cards"]):
+        pick = {key: drawn[key] for key in ("id", "reversed")}
+        prose = story["cards"][f"card_{i + 1}"]
+        text = prose["interpretation"]
+        openings.append({**pick, "interpretation": text[:15]})
+        cards.append({**pick, **prose, "interpretation": text[15:]})
+    story["cards"] = cards
+    bundle.update(tarot_phase="continuation", frozen_preview={"headline": story.pop("headline"), "cards": openings})
+    return bundle, story
+
+
+@pytest.mark.parametrize("length", [160, 161, 263, 264])
+def test_staged_preview_headline_survives_continuation(length):
+    bundle, suffix = continuation_case()
+    opening = bundle["frozen_preview"]
+    opening["headline"] = ("มองเห็นทางข้างหน้า" * 20)[:length]
+    preview = {**bundle, "tarot_phase": "preview"}
+    raw = json.dumps(opening)
+    if length > 263:
+        with pytest.raises(InvalidBaziReport, match="tarot_structure"):
+            TarotWriter.validate(raw, preview)
+        return
+
+    accepted = TarotWriter.validate(raw, preview)
+    assert accepted["headline"] == opening["headline"]
+    opening["source"] = "word"
+    assert TarotWriter.validate(json.dumps(suffix), bundle)["headline"] == opening["headline"]
+
+
+def test_library_continuation_keeps_original_headline_limit():
+    bundle, suffix = continuation_case()
+    bundle["frozen_preview"].update(source="library", headline="ก" * 161)
+    with pytest.raises(InvalidBaziReport, match="tarot_structure"):
+        TarotWriter.validate(json.dumps(suffix), bundle)
+
+
+@pytest.mark.parametrize("tarot_settings", ["staged-openai"], indirect=True)
+@pytest.mark.parametrize("length, attempts", [(263, 1), (264, 2)])
+def test_staged_preview_retries_only_above_headline_limit(tarot_client, length, attempts):
+    client, prompts, behavior = tarot_client
+    draft, request = staged_draw()
+    assert client.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+    headline = ("先看对方是否愿意继续沟通。" * 24)[:length]
+    behavior["invalid_scalar_once"] = ("headline", headline)
+    response = client.post("/api/tarot/readings", json=request)
+    assert response.status_code == 200, response.text
+    previews = [item for item in prompts if item["tarot_phase"] == "preview"]
+    assert len(previews) == attempts
+    assert response.json()["summary"] == (headline if attempts == 1 else COPIES["zh"][0])
+    if attempts == 2:
+        assert previews[1]["correction"]["fields"] == {"headline": ["headline"]}
+
+
+@pytest.mark.parametrize("language", ["zh", "th"])
+def test_mira_preview_uses_localized_draw_references(language):
+    writer = TarotWriter(None, Settings(tarot_report_provider="doubao"), asyncio.Semaphore(1))
+    bundle = slot_bundle(language)
+    bundle["tarot_phase"] = "preview"
+    names = (["力量", "皇帝", "正义"] if language == "zh" else ["ไพ่พลังใจ", "ไพ่จักรพรรดิ", "ไพ่ความยุติธรรม"])
+    position = "现在" if language == "zh" else "ปัจจุบัน"
+    for card, number in zip(bundle["cards"], (8, 4, 11), strict=True):
+        card.update(id=number, position_name=position)
+    data = writer.model_input(bundle)
+    assert [card["card"] for card in data["cards"]] == names
+    assert data["cards"][1]["orientation"] == ("逆位" if language == "zh" else "กลับหัว")
+    assert data["cards"][1]["position"] == position
+    schema = writer.response_format(bundle)["json_schema"]["schema"]
+    assert schema["$defs"]["TarotStagedCard"]["required"] == ["interpretation"]
+    text = ["ไพ่ Strength", "[[card_2]] [[orientation_2]] [[position_2]]", "Justice"]
+    draft = {"headline": COPIES[language][0],
+             "cards": [{"interpretation": item + FULL_CARD_PROSE[language][i][:60]} for i, item in enumerate(text)]}
+    normalized = writer.normalize_model_output(json.dumps(draft), bundle)
+    story = writer.validate(normalized, bundle)
+    for card, name in zip(story["cards"], names, strict=True):
+        assert card["interpretation"].startswith(name)
+    assert position in story["cards"][1]["interpretation"]
+    for invalid in ("[[card_1]]", "[[card_4]]", "ไพ่ราชินีพระจันทร์", "月亮女王", "Strength"):
+        draft["cards"][1]["interpretation"] = invalid + FULL_CARD_PROSE[language][1][:60]
+        with pytest.raises(InvalidBaziReport) as error:
+            writer.validate(writer.normalize_model_output(json.dumps(draft), bundle), bundle)
+        assert list(error.value.repair_fields.values()) == [("cards", 1, "interpretation")]
+
+
+@pytest.mark.parametrize("lang", ["zh", "th"])
+@pytest.mark.parametrize("drawn", [True, False])
+def test_mira_preserves_reader_name_with_and_without_matching_card(lang, drawn):
+    from backend.app.tarot_readings import render_references, validated_preview_parts
+
+    writer = TarotWriter(None, Settings(), asyncio.Semaphore(1))
+    question = "我和 Sun 还能继续聊吗？" if lang == "zh" else "ฉันกับ Sun จะได้คุยกันอีกไหม"
+    bundle = {**slot_bundle(lang), "question": question, "tarot_phase": "preview"}
+    if drawn:
+        bundle["cards"][0].update(id=19, meaning=WORD_CARD_MEANINGS[lang][19][False])
+    card = ("太阳" if lang == "zh" else "ไพ่พระอาทิตย์") if drawn else ("愚者" if lang == "zh" else "ไพ่ผู้เริ่มต้น")
+    text = ("[[card_1]]提醒你先看看 Sun 愿不愿意接着聊。" if lang == "zh"
+            else "[[card_1]] ชวนให้ดูว่า Sun พร้อมคุยต่อหรือเปล่า")
+    draft = {"headline": "Sun " + COPIES[lang][0],
+             "cards": [{"interpretation": text}, *[{"interpretation": part[:65]} for part in FULL_CARD_PROSE[lang][1:]]]}
+    raw = json.dumps(draft)
+    heading, parts = validated_preview_parts(raw, bundle, {}, None, set())
+    story = writer.validate(writer.normalize_model_output(raw, bundle), bundle)
+    assert heading == story["headline"] == draft["headline"]
+    assert dict(parts)[0]["interpretation"] == story["cards"][0]["interpretation"] == text.replace("[[card_1]]", card)
+    assert render_references("ไพ่ Sun", bundle, 0) == (card if drawn else "[[invalid_card]]")
+    assert render_references("Sun 这张牌", bundle, 1).startswith("[[invalid_card]]")
+    assert render_references("SUN", bundle, 1) == "Sun"
+    assert render_references("Sunrise Sun88", bundle) == "Sunrise Sun88"
+    assert render_references("Sun", {**bundle, "question": "Sunrise Sun88"}, 1) == "[[invalid_card]]"
+    assert render_references("Moon", {**bundle, "background": "Moon"}, 0) == "Moon"
+    assert render_references("Star", {**bundle, "clarified_question": "Star"}, 0) == "Star"
+    assert render_references("The Sun", bundle, 1) == "[[invalid_card]]"
+
+
+def test_mira_preview_repairs_last_sentence_and_keeps_prefix():
+    bundle = {**slot_bundle(), "tarot_phase": "preview"}
+    text = "先看看这件事接下来的变化。" * 14
+    draft = {"headline": COPIES["zh"][0],
+             "cards": [{**{k: c[k] for k in ("id", "reversed")}, "interpretation": FULL_CARD_PROSE["zh"][i][:50]}
+                       for i, c in enumerate(bundle["cards"])]}
+    draft["cards"][2]["interpretation"] = text + "你可以挑一个合适的时机，把最重要的事情说清楚，再看看具体的回应。"
+    with pytest.raises(InvalidBaziReport) as error:
+        TarotWriter.validate(json.dumps(draft), bundle)
+    assert error.value.repair_fields == {"card_3_interpretation": ("cards", 2, "interpretation")}
+    assert error.value.repair_spans["card_3_interpretation"][0] == len(text)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"id": 12}, {"reversed": False}, {"keyword": "ตั้งตรง"}, {"keyword": "中文"},
+    {"interpretation": "ก"}, {"interpretation": "ก" * 405}, {"interpretation": "เมื่อวานคุณส่งข้อความไปสามครั้งแล้ว"},
+    {"interpretation": "คำอ่าน (ไม่สมบูรณ์)"}, {"interpretation": "นี่คือข้อความที่เขียนเป็นภาษาไทย（เพิ่ม）"},
+    {"interpretation": "repeat"},
+])
+def test_paid_continuation_stops_at_the_first_invalid_card(invalid):
+    bundle, story = continuation_case()
+    preview = bundle["frozen_preview"]
+    preview["source"] = "library"
+    if invalid.get("interpretation") == "repeat":
+        invalid = {"interpretation": preview["cards"][1]["interpretation"] + story["cards"][1]["interpretation"]}
+    story["cards"][1].update(invalid)
+    raw = json.dumps(story, ensure_ascii=False)
+    ready = validated_continuations(raw, bundle, [])
+    assert [item["id"] for item in ready] == [story["cards"][0]["id"]]
+    assert validated_continuations(raw, bundle, ready) == []
+    with pytest.raises(InvalidBaziReport) as rejected:
+        TarotWriter.validate(raw, bundle)
+    assert {path[:2] for path in rejected.value.repair_fields.values()} == {("cards", 1)}
+
+
+def test_paid_continuation_waits_for_closed_card_and_preserves_it_on_resume():
+    bundle, story = continuation_case()
+    preview = bundle["frozen_preview"]
+    preview["source"] = "library"
+    raw = json.dumps(story, ensure_ascii=False)
+    boundary = raw.index('}, {')
+    assert validated_continuations(raw[:boundary], bundle, []) == []
+    ready = validated_continuations(raw[:boundary + 1], bundle, [])
+    assert len(ready) == 1
+    assert len(validated_continuations(raw, bundle, ready)) == 2
+    resume = resume_continuation(ready, 3, "th")
+    assert set(resume["fields"]) == {"card_2", "card_3", "summary", "synthesis", "next_step", "guidance"}
+    values = {name: story[path[0]] if len(path) == 1 else story["cards"][path[1]]
+              for name, path in resume["fields"].items()}
+    merged = replace_report_fields(json.loads(resume["draft"]), resume["fields"], values)
+    card = TarotWriter.validate(json.dumps(merged), bundle)["cards"][0]
+    prefix = preview["cards"][0]["interpretation"]
+    saved = {"card": preview["cards"][0], "text": prefix, "public_end": len(prefix), "paid": ready[0]}
+    check_frozen_card(card, saved)
+    for change in ({"keyword": "แก้ไข"}, {"interpretation": card["interpretation"] + " ใหม่"}):
+        with pytest.raises(InvalidBaziReport, match="tarot_frozen_conflict"):
+            check_frozen_card({**card, **change}, saved)
+
+
+@pytest.mark.parametrize("language", ["zh", "th"])
+def test_mira_three_paragraph_contract_and_recovery(language):
+    bundle = slot_bundle(language)
+    writer = TarotWriter(None, Settings(), asyncio.Semaphore(1))
+    original_prompt = writer.prompt(bundle)
+    picks = [{k: card[k] for k in ("id", "reversed")} for card in bundle["cards"]]
+    preview = {"source": "library", "headline": COPIES[language][0],
+               "cards": [{**pick, "interpretation": part} for pick, part in zip(picks, FULL_CARD_PROSE[language])]}
+    bundle.update(tarot_phase="continuation", frozen_preview=preview, report_style=MIRA_THREE)
+    assert "three new paragraphs" in writer.prompt(bundle) and "three new paragraphs" not in original_prompt
+    data = writer.model_input(bundle)
+    assert all(card["image_reference"] for card in data["cards"])
+    assert "image_reference" not in bundle["cards"][0]
+    for part in data["frozen_preview"]["cards"]:
+        assert len(part["interpretation"]) + part["max_continuation_characters"] + 2 == 420
+    story = three_paragraph_draft(language, picks)
+    raw = json.dumps(story, ensure_ascii=False)
+    ready = validated_continuations(raw, bundle, [])
+    assert len(ready) == 3 and ready[0]["interpretation"].startswith("\n\n")
+    retry = resume_continuation(ready, len(picks), language, MIRA_THREE)
+    assert json.loads(retry["draft"])["cards"] == story["cards"]
+    assert set(retry["fields"]) == {"summary", "synthesis", "next_step", "guidance"}
+    final = TarotWriter.validate(raw, bundle)
+    assert final["headline"] == preview["headline"]
+    for i, part in enumerate(ready):
+        assert final["cards"][i]["interpretation"] == preview["cards"][i]["interpretation"] + part["interpretation"]
+
+
+@pytest.mark.parametrize("invalid", [
+    "开头太短。\n\n只有两段。", "只有一句话的逐牌解读。",
+    "第一段占了这整段文字的绝大多数内容，也没有给判断留下空间。\n\n第二段。\n\n如果聊就聊，如果走就走。",
+    "塔顶落下。\n\n你可以从对方会不会接话来判断。\n\n先主动打声招呼。",
+])
+def test_mira_three_paragraph_format_repair_preserves_ready_cards(invalid):
+    bundle = slot_bundle("zh")
+    bundle.update(tarot_phase="continuation", report_style=MIRA_THREE,
+                  frozen_preview={"source": "library", "headline": COPIES["zh"][0],
+                                  "cards": [{"interpretation": part} for part in FULL_CARD_PROSE["zh"]]})
+    story = three_paragraph_draft("zh", bundle["cards"])
+    story["cards"][1]["interpretation"] = invalid
+    story["guidance"]["farewell"] = "这里缺少了应该展示的两组建议。"
+    story["synthesis"] = story["synthesis"][:1]
+    raw = json.dumps(story, ensure_ascii=False)
+    assert len(validated_continuations(raw, bundle, [])) == 1
+    with pytest.raises(InvalidBaziReport) as rejected:
+        TarotWriter.validate(raw, bundle)
+    assert set(rejected.value.repair_fields.values()) == {
+        ("cards", 1, "interpretation"), ("guidance", "farewell"), ("synthesis",),
+    }
+
+
+def test_continuation_instructions_match_validation_limits():
+    writer = TarotWriter(None, Settings(), asyncio.Semaphore(1))
+    prompt = writer.prompt(continuation_case()[0])
+    schema = TarotContinuation.model_json_schema()
+    fields = schema["properties"]
+    synthesis = fields["synthesis"]
+    assert f"{synthesis['minItems']}-{synthesis['maxItems']} paragraphs" in prompt
+    for field in (fields["summary"], fields["next_step"], synthesis["items"],
+                  schema["$defs"]["CardReading"]["properties"]["keyword"]):
+        assert f"{field['minLength']}-{field['maxLength']} characters" in prompt
+
+
+def test_continuation_repairs_only_overlong_fields_including_remaining_card_space():
+    bundle, story = continuation_case()
+    story.update(summary="ก" * 561, synthesis=["ข" * 300, "ค" * 301], next_step="ง" * 261)
+    story["cards"][0]["keyword"] = "จ" * 51
+    story["cards"][1]["interpretation"] = "ฉ" * 405
+    story["cards"][2]["interpretation"] = "ช" * 404
+    with pytest.raises(InvalidBaziReport, match="tarot_structure") as failure:
+        TarotWriter.validate(json.dumps(story, ensure_ascii=False), bundle)
+    assert failure.value.repair_fields == {
+        "summary": ("summary",), "synthesis_2": ("synthesis", 1), "next_step": ("next_step",),
+        "card_1_keyword": ("cards", 0, "keyword"), "card_2_interpretation": ("cards", 1, "interpretation"),
+    }
+
+
+def test_continuation_does_not_repair_mismatched_cards_or_invalid_structure_as_length():
+    bundle, story = continuation_case()
+    story["next_step"] = "ก" * 261
+    for invalid in ({**story, "cards": story["cards"][::-1]}, {**story, "summary": None},
+                    {**story, "headline": "unexpected"}):
+        with pytest.raises(InvalidBaziReport, match="tarot_structure") as failure:
+            TarotWriter.validate(json.dumps(invalid), bundle)
+        assert not failure.value.repair_fields
+
+
+def generate_continuation(settings, bundle):
+    body = TarotRequest(language="th", topic="general", question="ควรตัดสินใจอย่างไรดี",
+                        spread_id=bundle["spread"],
+                        cards=[{"id": card["id"], "reversed": card["reversed"]} for card in bundle["cards"]])
+    service = TarotReadings(Storage(settings.database_url), settings, asyncio.Semaphore(1))
+    return asyncio.run(service.generate(body, "test", "test", staged=("continuation", bundle["frozen_preview"])))
+
+
+@pytest.mark.parametrize(("field", "value", "expected"), [
+    ("next_step", "ก" * 261, {"next_step": ["next_step"]}),
+    ("synthesis", [SYNTHESES["th"][0], "ก" * 301], {"synthesis_2": ["synthesis", 1]}),
+    ("synthesis", SYNTHESES["th"] + ["ก" * 10], {"synthesis": ["synthesis"]}),
+])
+def test_continuation_merges_only_requested_replacements(tarot_settings, tarot_transport, field, value, expected):
+    prompts, behavior = tarot_transport
+    behavior["invalid_scalar_once"] = (field, value)
+    bundle, _ = continuation_case()
+    result = generate_continuation(tarot_settings, bundle)
+    assert len(prompts) == 2
+    assert prompts[1]["correction"]["fields"] == expected
+    assert prompts[0]["frozen_preview"] == prompts[1]["frozen_preview"]
+    assert "max_continuation_characters" in behavior["instructions"][0]
+    assert result["headline"] == bundle["frozen_preview"]["headline"]
+    assert result["next_step"] == FULL_NEXT_STEP["th"]
+    assert result["synthesis"] == (SYNTHESES["th"][:2] if "synthesis_2" in expected else SYNTHESES["th"])
+    for card, opening, text in zip(result["cards"], bundle["frozen_preview"]["cards"], FULL_CARD_PROSE["th"], strict=True):
+        assert card["interpretation"] == opening["interpretation"] + " " + text[15:].lstrip()
+
+
+@pytest.mark.parametrize(("replacement", "error"), [
+    ({"next_step": FULL_NEXT_STEP["th"], "summary": "unexpected"}, "repair_schema"),
+    ({"next_step": "ก" * 261}, "tarot_structure"),
+    ({"next_step": "This replacement is in the wrong language."}, "tarot_prose"),
+])
+def test_continuation_rejects_bad_replacement_without_third_call(tarot_settings, tarot_transport, replacement, error):
+    prompts, behavior = tarot_transport
+    behavior.update(invalid_scalar_once=("next_step", "ก" * 261), sentence_replacements=replacement)
+    bundle, _ = continuation_case()
+    with pytest.raises(InvalidBaziReport, match=error):
+        generate_continuation(tarot_settings, bundle)
+    assert len(prompts) == 2
+    assert prompts[1]["correction"]["fields"] == {"next_step": ["next_step"]}
 
 
 def test_closed_slots_publish_in_their_authoritative_positions():
@@ -86,6 +400,43 @@ def test_closed_slots_publish_in_their_authoritative_positions():
                                on_headline=headlines.append)
     assert headlines == [story["headline"]]
     assert [(index, card["id"], card["reversed"]) for index, card in published] == [(1, 5, True), (0, 0, False)]
+
+
+@pytest.mark.parametrize("language", ["zh", "th"])
+def test_guidance_contract_rejects_incomplete_week_and_preserves_old_preview(language):
+    writer = TarotWriter(None, Settings(tarot_report_provider="doubao"), asyncio.Semaphore(1))
+    bundle = slot_bundle(language)
+    story = slot_story(language)
+    schema = writer.response_format(bundle)["json_schema"]["schema"]
+    assert "guidance" in schema["required"]
+    assert schema["$defs"]["TarotGuidance"]["required"] == ["stages", "week", "farewell"]
+    story["guidance"] = {**story["guidance"], "week": story["guidance"]["week"][:3]}
+    with pytest.raises(InvalidBaziReport, match="tarot_structure"):
+        writer.validate(writer.normalize_model_output(json.dumps(story), bundle), bundle)
+    continuation, suffix = continuation_case()
+    result = writer.validate(json.dumps(suffix), continuation)
+    assert result["guidance"] == GUIDANCE["th"]
+    assert result["headline"] == continuation["frozen_preview"]["headline"]
+    for prefix, card in zip(continuation["frozen_preview"]["cards"], result["cards"], strict=True):
+        assert card["interpretation"].startswith(prefix["interpretation"])
+
+
+def test_guidance_repair_targets_only_the_bad_day():
+    writer = TarotWriter(None, Settings(), asyncio.Semaphore(1))
+    story = slot_story()
+    story["guidance"] = {**story["guidance"], "week": [*story["guidance"]["week"][:3], "你一定会得到想要的回应。"]}
+    with pytest.raises(InvalidBaziReport, match="tarot_prose") as raised:
+        writer.validate(writer.normalize_model_output(json.dumps(story), slot_bundle()), slot_bundle())
+    assert list(raised.value.repair_fields.values()) == [("guidance", "week", 3)]
+
+
+def test_visible_card_title_is_checked_even_if_the_full_card_text_is_valid():
+    writer = TarotWriter(None, Settings(), asyncio.Semaphore(1))
+    story = slot_story()
+    story["cards"]["card_2"]["keyword"] = "你一定会成功"
+    with pytest.raises(InvalidBaziReport, match="tarot_prose") as raised:
+        writer.validate(writer.normalize_model_output(json.dumps(story), slot_bundle()), slot_bundle())
+    assert list(raised.value.repair_fields.values()) == [("cards", 1, "keyword")]
 
 
 def test_prose_failure_identifies_only_the_field_to_repair():

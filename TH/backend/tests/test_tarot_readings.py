@@ -32,6 +32,19 @@ from backend.tests.test_life_reports import sunlands_phone_response
 
 REAL_HTTPX_CLIENT = httpx.AsyncClient
 
+GUIDANCE = {
+    "zh": {
+        "stages": ["先厘清眼下最想知道的事。", "接下来观察安排能否落实。", "最后再根据结果调整节奏。"],
+        "week": ["写下自己最在意的条件。", "核实其中一件小事。", "记录和预期不同的信号。", "看看还有哪些信息需要补充。"],
+        "farewell": "希望你在等待回音的日子里也能安心做自己喜欢的事。",
+    },
+    "th": {
+        "stages": ["เริ่มจากเรื่องที่ยังค้างใจ", "ลองดูว่าแผนเริ่มชัดขึ้นไหม", "ค่อยเลือกตามสิ่งที่เกิดขึ้น"],
+        "week": ["เขียนเรื่องที่สำคัญที่สุด", "ลองตรวจสอบสิ่งที่สงสัย", "จดสิ่งที่ต่างจากที่คิดไว้", "ทบทวนว่ายังอยากรู้อะไรอีก"],
+        "farewell": "ขอให้คุณได้ทำสิ่งที่ชอบในวันที่ยังรอคำตอบอยู่นะ",
+    },
+}
+
 
 class HeldTarotStream(httpx.AsyncByteStream):
     def __init__(self, story, gate, *, interrupt=False):
@@ -57,7 +70,7 @@ class HeadlineHeldTarotStream(httpx.AsyncByteStream):
         self.story, self.gate, self.processed = story, gate, processed
 
     async def __aiter__(self):
-        ordered = {name: self.story[name] for name in ("headline", "cards", "summary", "synthesis", "next_step")}
+        ordered = {name: self.story[name] for name in ("headline", "cards", "summary", "synthesis", "next_step", "guidance")}
         raw = json.dumps(ordered, ensure_ascii=False)
         boundary = raw.index(', "cards":')
         for text, last in ((raw[:boundary] + ',', False), (raw[boundary + 1:], True)):
@@ -136,6 +149,11 @@ def expected_card_prose(language, reversed):
 @pytest.fixture
 def tarot_settings(postgres_url, request):
     model = getattr(request, "param", "test")
+    if model in ("openai", "staged-openai"):
+        return Settings(database_url=postgres_url, tarot_report_provider="openai", providers={
+            "openai": ProviderConfig(key="test", base_url="https://writer.example/v1",
+                                     model="gpt-6.1-sol", reasoning_effort="low"),
+        }, tarot_staged_test=model == "staged-openai")
     if model in ("doubao", "staged-doubao"):
         return Settings(database_url=postgres_url, tarot_report_provider="doubao", providers={
             "qwen": ProviderConfig(key="writer-test-key", base_url="https://writer.example/v1", model="qwen3.7-plus"),
@@ -166,6 +184,7 @@ def tarot_transport(tarot_settings, monkeypatch):
             assert "enable_thinking" not in payload and payload["stream_options"] == {"include_usage": True}
         bundle = json.loads(payload["messages"][1]["content"])
         behavior.setdefault("models", []).append(payload["model"])
+        behavior.setdefault("efforts", []).append(payload.get("reasoning_effort"))
         if behavior.get("flash_unavailable") and payload["model"] == "qwen3.7-flash":
             return httpx.Response(404)
         if behavior.get("flash_bad_stream") and payload["model"] == "qwen3.7-flash":
@@ -175,7 +194,7 @@ def tarot_transport(tarot_settings, monkeypatch):
             phase = bundle.get("tarot_phase")
             assert contract["strict"] and contract["name"] == (f"tarot_staged_{phase}" if phase else "tarot_full_report")
             if not phase:
-                order = ["headline", "cards", "summary", "synthesis", "next_step"]
+                order = ["headline", "cards", "summary", "synthesis", "next_step", "guidance"]
                 assert list(contract["schema"]["properties"]) == contract["schema"]["required"] == order
             if phase != "preview":
                 assert contract["schema"]["properties"]["synthesis"]["items"]["type"] == "string"
@@ -256,7 +275,7 @@ def tarot_transport(tarot_settings, monkeypatch):
         ]}
         if bundle["include_synthesis"]:
             story.update(headline=headline, synthesis=SYNTHESES[bundle["language"]],
-                         next_step=FULL_NEXT_STEP[bundle["language"]])
+                         next_step=FULL_NEXT_STEP[bundle["language"]], guidance=GUIDANCE[bundle["language"]])
             for index, card in enumerate(story["cards"]):
                 card.pop("position_signal")
                 card.pop("action")
@@ -299,7 +318,7 @@ def tarot_client(tarot_settings, tarot_transport):
         yield client, prompts, behavior
 
 
-@pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
+@pytest.mark.parametrize("tarot_settings", ["doubao", "openai"], indirect=True)
 def test_tarot_uses_its_own_provider_for_analysis_preview_and_full_report(tarot_client, tarot_settings):
     client, _, behavior = tarot_client
     question = "我最近的感情怎样？"
@@ -326,7 +345,13 @@ def test_tarot_uses_its_own_provider_for_analysis_preview_and_full_report(tarot_
     readings = TarotReadings(Storage(tarot_settings.database_url), tarot_settings, asyncio.Semaphore(1))
     report = asyncio.run(readings.read(TarotRequest.model_validate(request), "tarot:test"))
     assert report["synthesis"] and report["cards"][0]["id"] == CARD_IDS["justice"]
-    assert behavior["models"] == ["doubao-test", "doubao-test", "doubao-test"]
+    if tarot_settings.tarot_report_provider == "openai":
+        assert behavior["models"] == ["gpt-6.1-sol"] * 3
+        assert behavior["efforts"] == ["low", "low", "medium"]
+        assert tarot_settings.providers["openai"].reasoning_effort == "low"
+    else:
+        assert behavior["models"] == ["doubao-test"] * 3
+        assert behavior["efforts"] == [None] * 3
     assert tarot_settings.bazi_report_provider == "qwen"
 
 
@@ -443,6 +468,11 @@ def test_tarot_report_reuses_the_saved_question_plan_and_order(tarot_client, pos
     with Storage(postgres_url).connect() as db:
         assert db.execute("SELECT 1 FROM tarot_receipts WHERE report_id=%s", (reference["report_id"],)).fetchone() is None
         usage = db.execute("SELECT report_id, phase FROM report_model_usage WHERE reading='tarot'").fetchall()
+        attempts = db.execute("""SELECT context FROM tarot_activity
+                               WHERE event='model_attempt' AND visitor_hash='server' AND report_id=%s""",
+                              (reference["report_id"],)).fetchall()
+        assert len(attempts) == len(usage) > 0
+        assert all(item["context"]["duration_ms"] >= 0 and "request_id" not in item["context"] for item in attempts)
     assert len(usage) == len(behavior["models"])
     assert all(row == {"report_id": reference["report_id"], "phase": "preview"} for row in usage)
 
@@ -679,7 +709,7 @@ def test_tarot_formal_schema_generates_the_opening_before_cards():
     writer = TarotWriter(None, Settings(tarot_report_provider="doubao"), asyncio.Semaphore(1))
     bundle = {"language": "zh", "include_synthesis": True, "spread": "relationship-assessment"}
     schema = writer.response_format(bundle)["json_schema"]["schema"]
-    assert list(schema["properties"]) == schema["required"] == ["headline", "cards", "summary", "synthesis", "next_step"]
+    assert list(schema["properties"]) == schema["required"] == ["headline", "cards", "summary", "synthesis", "next_step", "guidance"]
     assert "headline → cards → summary → synthesis → next_step" in writer.prompt(bundle)
 
 
@@ -900,6 +930,34 @@ def test_formal_tarot_records_terminal_failure_on_non_retryable_provider_error(t
     assert call["client_request_id"] == behavior["last_client_request_id"]
     assert call["supplier_request_id"] == "fixture-supplier-request"
     assert any(event["event"] == "model_slot_releasing" for event in events)
+
+
+@pytest.mark.parametrize(("writer_status", "terminal_code"), [
+    (503, "tarot_report_retry_exhausted"),
+    (401, "tarot_report_generation_failed"),
+])
+def test_local_full_report_returns_persisted_failure_without_another_model_call(
+        tarot_client, tarot_settings, postgres_url, writer_status, terminal_code):
+    client, _, behavior = tarot_client
+    tarot_settings.tarot_full_report_test = True
+    draft, body = staged_draw()
+    assert client.post("/api/tarot/draw-drafts", json=draft).status_code == 204
+    behavior["writer_status"] = writer_status
+    path = "/api/tarot/readings?full_report_test=true"
+    if writer_status == 503:
+        first = client.post(path, json=body)
+        assert first.status_code == 503 and first.json()["code"] == "upstream_unavailable"
+    failed = client.post(path, json=body)
+    assert failed.status_code == 409 and failed.json()["code"] == terminal_code
+    store = Storage(postgres_url)
+    assert wait_for_formal(store, draft["report_id"])["failure_code"] == terminal_code
+    del behavior["writer_status"]
+    repeated = client.post(path, json=body)
+    assert repeated.status_code == 409 and repeated.json()["code"] == terminal_code
+    with store.connect() as db:
+        count = db.execute("SELECT count(*) AS n FROM report_model_usage WHERE report_id=%s",
+                           (draft["report_id"],)).fetchone()["n"]
+    assert count == (2 if writer_status == 503 else 1)
 
 
 def test_formal_recovery_rechecks_capacity_after_looking_up_due_jobs(tarot_settings, monkeypatch):
@@ -1188,9 +1246,9 @@ def test_formal_tarot_recovery_respects_existing_text(tarot_client, tarot_settin
         assert [card["interpretation"] for card in prompts[0]["frozen_preview"]["cards"]] == original
 
 
-@pytest.mark.parametrize("tarot_settings", ["staged-doubao"], indirect=True)
+@pytest.mark.parametrize("tarot_settings", ["staged-doubao", "staged-openai"], indirect=True)
 @pytest.mark.parametrize("fail_first", [False, True])
-def test_tarot_staged_preview_survives_reads_and_paid_retry(tarot_client, postgres_url, fail_first):
+def test_tarot_staged_preview_survives_reads_and_paid_retry(tarot_client, postgres_url, fail_first, tarot_settings):
     client, prompts, behavior = tarot_client
     store = Storage(postgres_url)
     draft, request = staged_draw()
@@ -1283,6 +1341,9 @@ def test_tarot_staged_preview_survives_reads_and_paid_retry(tarot_client, postgr
         tarot_public_text(altered, frozen=frozen)
     assert unlocked["reading"]["synthesis"] == SYNTHESES["zh"]
     assert [call["tarot_phase"] for call in prompts] == ["preview"] + ["continuation"] * (3 if fail_first else 1)
+    if tarot_settings.tarot_report_provider == "openai":
+        assert behavior["efforts"] == ["low"] + ["medium"] * (3 if fail_first else 1)
+        assert tarot_settings.providers["openai"].reasoning_effort == "low"
     with store.connect() as db:
         row = db.execute("SELECT COUNT(*) AS total FROM life_card_payments WHERE tarot_receipt_hash=%s",
                          (receipt_hash,)).fetchone()
@@ -1919,7 +1980,7 @@ def test_full_tarot_keeps_natural_conditions_and_supplied_timeframe(
               "cards": [{**card, "meaning": WORD_CARD_MEANINGS[language][card["id"]][False]}]}
     story = {"summary": COPIES[language][1], "headline": summary, "next_step": FULL_NEXT_STEP[language],
              "cards": [{**card, "interpretation": interpretation, "keyword": COPIES[language][3]}],
-             "synthesis": [closing]}
+             "synthesis": [closing], "guidance": GUIDANCE[language]}
 
     result = TarotWriter.validate(json.dumps(story), bundle)
     assert result["headline"] == summary
@@ -1993,13 +2054,18 @@ def test_full_tarot_distinguishes_assertions_from_reading(language, background, 
               "cards": [{**card, "position": "present", "meaning": WORD_CARD_MEANINGS[language][card["id"]][False]}]}
     headline, summary, _, keyword, _, _ = COPIES[language]
     story = {"headline": headline, "summary": summary, "synthesis": SYNTHESES[language],
-             "next_step": FULL_NEXT_STEP[language], "cards": [{**card, "interpretation": line, "keyword": keyword}]}
+             "next_step": FULL_NEXT_STEP[language], "guidance": GUIDANCE[language],
+             "cards": [{**card, "interpretation": line, "keyword": keyword}]}
     if accepted:
         assert TarotWriter.validate(json.dumps(story), bundle)["cards"][0]["interpretation"] == line
     else:
         with pytest.raises(InvalidBaziReport, match="tarot_grounding") as failure:
             TarotWriter.validate(json.dumps(story), bundle)
         assert list(failure.value.repair_fields.values()) == [("cards", 0, "interpretation")]
+        issue = failure.value.diagnostic_issues[0]
+        assert issue["field"] == "cards.0.interpretation" and issue["sentence"] >= 1
+        assert issue["type"] in ("unsupported_fact", "unsupported_counterpart")
+        assert line not in json.dumps(issue, ensure_ascii=False)
 
 
 @pytest.mark.parametrize(("question", "background", "line", "accepted"), [
@@ -2015,7 +2081,8 @@ def test_tarot_requires_a_real_or_introduced_romantic_counterpart(question, back
     bundle = {"topic": "connection", "language": "th", "include_synthesis": True, "question": question,
               "background": background, "cards": [{**card, "meaning": WORD_CARD_MEANINGS["th"][card["id"]][False]}]}
     story = {"headline": COPIES["th"][0], "summary": COPIES["th"][1], "synthesis": SYNTHESES["th"],
-             "next_step": line, "cards": [{**card, "interpretation": FULL_CARD_PROSE["th"][0], "keyword": COPIES["th"][3]}]}
+             "next_step": line, "guidance": GUIDANCE["th"],
+             "cards": [{**card, "interpretation": FULL_CARD_PROSE["th"][0], "keyword": COPIES["th"][3]}]}
     if accepted:
         assert TarotWriter.validate(json.dumps(story), bundle)["next_step"] == line
     else:
@@ -2037,7 +2104,15 @@ def test_full_tarot_repairs_only_two_claims_in_same_paragraph(tarot_client, taro
         "card_2_sentence_3": "如果以后聊得来，再决定要不要约个时间通电话。",
     }
     readings = TarotReadings(Storage(tarot_settings.database_url), tarot_settings, asyncio.Semaphore(1))
-    report = asyncio.run(readings.read(request, "tarot:sentence-repair"))
+    report = asyncio.run(readings.read(request, "tarot:sentence-repair", report_id="MIRA-REPAIR", phase="checkout"))
+    with readings.store.connect() as db:
+        calls = db.execute("""SELECT context FROM tarot_activity WHERE event='model_attempt'
+                            AND report_id='MIRA-REPAIR' ORDER BY occurred_at""").fetchall()
+    failed, passed = [item["context"] for item in calls]
+    assert failed["code"] == "tarot_grounding" and not failed["validated"] and passed["validated"]
+    assert [issue["sentence"] for issue in failed["issues"]] == [1, 3]
+    assert all(issue["field"] == "cards.1.interpretation" for issue in failed["issues"])
+    assert "前任" not in json.dumps(calls, ensure_ascii=False)
     assert len(prompts) == 2
     correction = prompts[1]["correction"]
     assert json.loads(correction["draft"])["cards"]["card_2"]["interpretation"] == (

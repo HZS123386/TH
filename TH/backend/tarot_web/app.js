@@ -622,6 +622,10 @@ function openPaymentPicker(){
  if(!picker||picker.open)return;
  $('[data-action="open-payment-picker"]')?.focus({preventScroll:true});
  picker.showModal();
+ analytics?.overlay('checkout');
+ picker.addEventListener('close',()=>{
+  if(!$('#tarot-payment-dialog')?.open)analytics?.overlay(null);
+ },{once:true});
 }
 
 async function loadCheckoutOptions(timeout){
@@ -822,7 +826,8 @@ function render(){stopQuestionViewportFollow?.();const previousView=currentView,
  }
  $('#app').innerHTML=currentView==='home'?home():currentView==='question'?questionPage():currentView==='guide'?tarotGuidePage():currentView==='spread'?spreadAnalysisPage():currentView==='draw'?drawPage():currentView==='reflection'?reflectionPage():currentView==='report'?reportPage(activeReport):chatPage(activeReport);
  analytics?.scope(activeReport?.analyticsId??(['spread','draw','reflection'].includes(currentView)?draft?.analyticsId:undefined),activeReport?.id);
- analytics?.page(['question','guide'].includes(currentView)?'home':currentView,activeReport?.id??draft?.analyticsId);
+ const page=currentView==='question'?'home':currentView==='report'&&paymentStates.get(activeReport)?.reading?'report_full':currentView;
+ analytics?.page(page,activeReport?.id??draft?.analyticsId);
  if(currentView==='spread')void loadQuestionAnalysis(draft);
  if(currentView==='report'){
   recordReportPaint(activeReport);

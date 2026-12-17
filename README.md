@@ -1,12 +1,15 @@
 # FATE 海外玄学
 
-APP、落地页和共用后台统一位于本仓库。当前本机目录为 `D:/desktop/FATE`；脚本根据自身位置寻找项目，换电脑时可整体移动。原桌面项目的配置、数据库、依赖和构建均已迁入，旧工作区与备份保存在 `output/`。
+App、占星 H5、塔罗和共用后台都在当前仓库。脚本按自身位置定位相邻项目，以下路径均以仓库根目录为起点。
 
-在仓库根目录执行 `pnpm dev` 或 `node TH/scripts/dev.mjs`，会构建并启动 H5、App 网页预览和共用后端。构建完成后再次启动可用 `pnpm dev:ready`。配置统一读取 `TH/.env`；本机 Flutter SDK 路径由其中的 `FATE_FLUTTER_BIN` 指定。退出启动终端时按 Ctrl+C 可停止这三个服务。
+在仓库根目录执行 `pnpm dev` 或 `node TH/scripts/dev.mjs`，会构建占星 H5、塔罗和 App 网页预览并启动共用后端。`pnpm dev:ready` 会跳过已有的网页构建，前端源码改动后请重新构建。配置读取 `TH/.env`，App 使用的 Flutter SDK 路径由 `FATE_FLUTTER_BIN` 指定。按 Ctrl+C 可停止本次启动的服务。
 
 | 目录 | 内容 |
 | --- | --- |
-| `western-astrology-h5 4/web-client/` | 实际运行的 Flutter H5，包含资料表单、免费试读、收银台、完整报告和导出 |
+| `western-astrology-h5 4/src/h5/` | 占星 H5 的 React 页面，包括出生表单、生成进度、支付与报告领取 |
+| `western-astrology-h5 4/web-client/` | H5 仍使用 `web/` 模板和 `assets/` 资源、文案 |
+| `TH/backend/tarot_web/` | 塔罗 React 页面及业务脚本，构建见 [Vite 配置](TH/vite.tarot.config.ts) |
+| `TH/h5_admin/` | 运营后台与统计，报告展示会加载塔罗独立脚本 |
 | `TH/app/` | Flutter App，包含首页、星盘、报告、账户和原生平台工程 |
 | `TH/backend/app/` | 共用 FastAPI 后端、排盘、报告、支付确认和持久化 |
 | `TH/data/` | 本机只读出生地索引及运行资源，保留在本机且不提交 Git |
@@ -60,7 +63,7 @@ node TH/scripts/dev.mjs
 - 共用后端健康检查：<http://127.0.0.1:8000/health>
 - H5 运营后台：<http://127.0.0.1:8000/admin/>，页面、接口、测试和资料统一在 `TH/h5_admin/`，配置与数据口径见 [后台说明](TH/h5_admin/README.md)。
 
-H5 的真实入口是 `western-astrology-h5 4/web-client/lib/main.dart`，构建输出为 `western-astrology-h5 4/site/`。`dist/` 保留原有素材；修改页面请沿用 `web-client/` 的实际调用链。后端默认定位本仓库内的 `site/`，无需引用旧目录。
+占星 H5 的 [Vite 配置](western-astrology-h5%204/vite.h5.config.ts) 指向 [generation-shell.tsx](western-astrology-h5%204/src/h5/generation-shell.tsx)，首页渲染 [birth-form.tsx](western-astrology-h5%204/src/h5/birth-form.tsx)。[构建脚本](western-astrology-h5%204/scripts/build-flutter.mjs) 将 React 产物、网页模板和资源组装到 `western-astrology-h5 4/site/`。`dist/` 保留原有素材。只更新占星预览时，可在后端运行期间从根目录执行 `pnpm dev:h5`。
 
 ## 固定部署输出
 

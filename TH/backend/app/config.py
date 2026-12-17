@@ -1,10 +1,16 @@
 import os
 from dataclasses import dataclass, field
+from ipaddress import IPv4Interface, IPv4Network
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from psycopg.conninfo import conninfo_to_dict
+
+
+PRIVATE_PREVIEW_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+PROVIDER_URLS = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "",
+                 "kimi": "https://api.moonshot.cn/v1", "doubao": "https://ark.cn-beijing.volces.com/api/v3"}
 
 
 @dataclass
@@ -14,6 +20,15 @@ class ProviderConfig:
     model: str = ""
     proxy_url: str = field(default="", repr=False)
     reasoning_effort: str = ""
+
+    @classmethod
+    def from_mapping(cls, name, env):
+        prefix = name.upper()
+        return cls(
+            key=env.get(f"{prefix}_API_KEY", ""), base_url=env.get(f"{prefix}_BASE_URL", PROVIDER_URLS[name]),
+            model=env.get(f"{prefix}_MODEL", ""), proxy_url=env.get(f"{prefix}_PROXY_URL", ""),
+            reasoning_effort=env.get(f"{prefix}_REASONING_EFFORT", ""),
+        )
 
     @property
     def enabled(self) -> bool:
@@ -85,6 +100,9 @@ class Settings:
     tarot_prepare_enabled: bool = False
     tarot_payment_test_mode: bool = False
     tarot_local_payment_live: bool = False
+    tarot_live_lan_interface: str = ""
+    tarot_live_lan_password: str = field(default="", repr=False)
+    tarot_local_live_wallet_links: bool = False
     tarot_prepare_percent: int = 100
     tarot_gateway_orders_per_minute: int = 60
     tarot_full_report_test: bool = False
@@ -115,6 +133,10 @@ class Settings:
         return self.tarot_payment_test_mode or self.tarot_local_payment_live
 
     def __post_init__(self):
+        lan = self.tarot_live_lan_interface
+        if lan or self.tarot_live_lan_password:
+            if not self.tarot_local_payment_live or not lan or len(self.tarot_live_lan_password) < 16:
+                raise RuntimeError("LAN checkout requires protected local live mode.")
         if self.tarot_payment_test_mode and self.tarot_local_payment_live:
             raise RuntimeError("Choose only one local payment mode.")
         if self.tarot_staged_test or self.tarot_local_payment_isolated:
@@ -127,6 +149,12 @@ class Settings:
                 raise RuntimeError("Tarot test modes require an isolated local development database.")
         if self.tarot_local_payment_isolated:
             page = urlsplit(self.tarot_sunlands_return_url)
+            valid_origin = page.scheme == "http" and page.hostname in {"127.0.0.1", "localhost"}
+            if lan:
+                interface = IPv4Interface(lan)
+                valid_origin = (page.port is not None and 1024 <= page.port <= 65535
+                                and self.tarot_sunlands_return_url == f"https://{interface.ip}:{page.port}/tarot/"
+                                and any(interface.network.subnet_of(net) for net in PRIVATE_PREVIEW_NETWORKS))
             if (os.environ.get("PGSERVICE") or os.environ.get("PGSERVICEFILE")
                     or os.environ.get("PGHOSTADDR") not in (None, "", "127.0.0.1", "::1")
                     or not self.tarot_checkout_enabled or not self.sunlands_order_only
@@ -135,7 +163,7 @@ class Settings:
                     or self.tarot_meta_capi_access_token or self.tarot_unlock_meta_capi_access_token
                     or self.payso_test_api_key or self.payso_test_secret_key or self.payso_test_merchant_id
                     or self.sunlands_merchant_notify_uri or self.sunlands_h5_return_url or self.tarot_sunlands_dev_return_url
-                    or page.scheme != "http" or page.hostname not in {"127.0.0.1", "localhost"}
+                    or not valid_origin
                     or page.username or page.password or page.path != "/tarot/" or page.query or page.fragment):
                 raise RuntimeError("Local payment modes require isolated local settings.")
         if self.tarot_payment_test_mode and (
@@ -151,22 +179,13 @@ class Settings:
     @classmethod
     def from_env(cls):
         load_dotenv()
-        defaults = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "",
-                    "kimi": "https://api.moonshot.cn/v1", "doubao": "https://ark.cn-beijing.volces.com/api/v3"}
         return cls(
             database_url=os.getenv("DATABASE_URL", ""),
             app_env=os.getenv("APP_ENV", "development"),
             thai_landing_dir=os.getenv("THAI_LANDING_DIR", str(Path(__file__).resolve().parents[3] / "western-astrology-h5 4" / "site")),
             session_hours=int(os.getenv("SESSION_HOURS", "168")),
             default_provider=os.getenv("DEFAULT_PROVIDER", "mock"),
-            providers={
-                name: ProviderConfig(
-                    os.getenv(f"{name.upper()}_API_KEY", ""), os.getenv(f"{name.upper()}_BASE_URL", default), os.getenv(f"{name.upper()}_MODEL", ""),
-                    proxy_url=os.getenv(f"{name.upper()}_PROXY_URL", ""),
-                    reasoning_effort=os.getenv(f"{name.upper()}_REASONING_EFFORT", ""),
-                )
-                for name, default in defaults.items()
-            },
+            providers={name: ProviderConfig.from_mapping(name, os.environ) for name in PROVIDER_URLS},
             embeddings=ProviderConfig(os.getenv("EMBEDDING_API_KEY", ""), os.getenv("EMBEDDING_BASE_URL", ""), os.getenv("EMBEDDING_MODEL", "")),
             chat_per_minute=max(0, int(os.getenv("CHAT_TURNS_PER_MINUTE", "8"))),
             chat_per_day=max(0, int(os.getenv("CHAT_TURNS_PER_DAY", "200"))),
@@ -226,6 +245,9 @@ class Settings:
             tarot_prepare_enabled=os.getenv("TAROT_PREPARE_ENABLED", "false").lower() == "true",
             tarot_payment_test_mode=os.getenv("TAROT_PAYMENT_TEST_MODE", "false").lower() == "true",
             tarot_local_payment_live=os.getenv("TAROT_LOCAL_PAYMENT_LIVE", "false").lower() == "true",
+            tarot_live_lan_interface=os.getenv("TAROT_LIVE_LAN_INTERFACE", ""),
+            tarot_live_lan_password=os.getenv("TAROT_LIVE_LAN_PASSWORD", ""),
+            tarot_local_live_wallet_links=os.getenv("TAROT_LOCAL_LIVE_WALLET_LINKS", "false").lower() == "true",
             tarot_prepare_percent=min(100, max(0, int(os.getenv("TAROT_PREPARE_PERCENT", "100")))),
             tarot_gateway_orders_per_minute=max(1, int(os.getenv("TAROT_GATEWAY_ORDERS_PER_MINUTE", "60"))),
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",

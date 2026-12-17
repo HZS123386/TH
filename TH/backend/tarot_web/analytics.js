@@ -12,7 +12,8 @@
       localStorage.setItem(storageKey, visitor);
     }
   } catch {
-    return;
+    // Storage can be disabled even when the page can still send activity.
+    visitor = id();
   }
 
   const pending = new Map();
@@ -26,11 +27,16 @@
   const retryLimit = 240;
   const lineLite = ['fatespread.top', 'www.fatespread.top'].includes(location.hostname) ||
     /^\/tarot-free(?:\/|$)/.test(location.pathname);
-  const lineJourneyEvents = new Set(['draw_complete', 'report_requested', 'preview_received',
+  const lineJourneyEvents = new Set(['draw_start', 'draw_complete', 'report_requested', 'preview_received',
     'report_client_error', 'button:line_open']);
-  const conversionClicks = new Set(['button:payment_open', 'button:payment_submit', 'button:line_open', 'button:line_register']);
-  const protectedEvents = new Set(['visit', 'measurement_start', 'question_submitted', 'question_skipped',
-    'draw_start', 'draw_complete', 'report_requested', 'report_client_error', 'button:report_preview_retry',
+  const payClick = 'button:payment_open';
+  const clickAudit = 'payment_click_audit';
+  const quota = event => event === payClick || event === clickAudit ? event : 'activity';
+  const retryAfter = new Map();
+  let auditFlushAt = 0;
+  const conversionClicks = new Set([payClick, 'button:payment_submit', 'button:line_open', 'button:line_register']);
+  const protectedEvents = new Set(['visit', clickAudit, 'measurement_start', 'question_submitted', 'question_skipped',
+    'draw_start', 'draw_complete', 'draw_save_error', 'report_requested', 'report_client_error', 'button:report_preview_retry',
     'preview_visible', 'full_visible', 'preview_received', 'wallet_link_ready', 'wallet_navigation', 'wallet_returned', ...conversionClicks]);
   let session;
   let measurementId, reportId;
@@ -40,7 +46,7 @@
     if (!session) {
       try {
         const saved = JSON.parse(sessionStorage.getItem(sessionKey));
-        if (/^[a-f0-9]{32}$/.test(saved?.id) && Date.now() - saved.last < sessionLifetime) session = saved;
+        if (saved?.visitor === visitor && /^[a-f0-9]{32}$/.test(saved.id) && Date.now() - saved.last < sessionLifetime) session = saved;
       } catch {}
       if (!session) {
         const params = new URLSearchParams(location.search);
@@ -49,11 +55,12 @@
         let referrerOrigin = '';
         try {
           const referrer = new URL(document.referrer);
-          if (/^https?:$/.test(referrer.protocol)) referrerOrigin = referrer.origin.slice(0, 256);
+          referrerOrigin = referrer.origin.length <= 256 && /^https?:\/\/[A-Za-z0-9.\[\]:-]+$/.test(referrer.origin)
+            ? referrer.origin : undefined;
         } catch {}
         const clickTag = ['gclid', 'gbraid', 'wbraid', 'msclkid', 'fbclid'].find(key =>
           /^[A-Za-z0-9_-]{1,256}$/.test(params.get(key) || ''));
-        session = { id: id(), attribution: { source: tag('utm_source', 80), medium: tag('utm_medium', 80),
+        session = { id: id(), visitor, attribution: { source: tag('utm_source', 80), medium: tag('utm_medium', 80),
           campaign: tag('utm_campaign', 100), term: tag('utm_term', 100), content: tag('utm_content', 100),
           ad_set: tag('adset_id', 100) || tag('utm_adset', 100), creative: tag('ad_id', 100),
           campaign_id: tag('campaign_id', 80).replace(/[^A-Za-z0-9_.~-]/g, ''),
@@ -73,6 +80,33 @@
   let retryDelay = 1500;
 
   const pixel = window.TarotPixel;
+  const activePayments = new WeakMap();
+  const metaId = /^[A-Za-z0-9_.:-]{1,128}$/;
+  let observingPixel = false;
+
+  // Read only the SDK's existing AddToCart for this exact DOM event. Never fire a second Pixel event.
+  function observePaymentPixel() {
+    if (!pixel?.checkoutId || navigator.globalPrivacyControl === true || navigator.doNotTrack === '1') return false;
+    if (observingPixel) return true;
+    try {
+      const fired = window.fbq?.getFbeventsModules?.('SignalsFBEventsEvents')?.fired;
+      if (typeof fired?.listen !== 'function') return false;
+      fired.listen((_method, params) => {
+        try {
+          const click = activePayments.get(window.event);
+          if (!click || params.get('id') !== pixel.checkoutId || params.get('ev') !== 'AddToCart') return;
+          const eid = params.get('eid');
+          if (typeof eid !== 'string' || !metaId.test(eid)) return;
+          const ids = click.context.meta_event_ids ??= [];
+          if (ids.length >= 5 || ids.includes(eid)) return;
+          ids.push(eid);
+          save(click);
+        } catch { /* SDK changes must not interrupt checkout or tracking. */ }
+      });
+      observingPixel = true;
+    } catch { return false; }
+    return true;
+  }
   const revealKey = pixel && `${pixel.id}:TarotReveal`;
   const canResumeReveal = ['', '#home', '#draw'].includes(location.hash);
   const revealSessionKey = pixel && `fate-tarot-reveal-clicked:${pixel.id}`;
@@ -180,12 +214,26 @@
     });
   }
 
+  function dueAt(item, leaving = false) {
+    return Math.max(retryAfter.get(quota(item.entry.event)) || 0, item.retryAt || 0,
+      item.nextAttemptAt || 0, leaving ? 0 : item.flushAt || 0);
+  }
+
+  let scheduledAt = 0;
   function schedule(delay = 400) {
-    if (!pending.size || sending || sendTimer) return;
+    if (!pending.size || sending || suspended) return;
+    let earliest = Infinity;
+    for (const item of pending.values()) {
+      if (!inFlight.has(item)) earliest = Math.min(earliest, dueAt(item));
+    }
+    const next = Math.max(Date.now() + delay, earliest);
+    if (!Number.isFinite(next) || (sendTimer && scheduledAt <= next)) return;
+    clearTimeout(sendTimer);
+    scheduledAt = next;
     sendTimer = setTimeout(() => {
       sendTimer = null;
       send();
-    }, delay);
+    }, next - Date.now());
   }
 
   function priority(event) {
@@ -213,6 +261,10 @@
       stored.sort((a, b) => priority(a.entry.event) - priority(b.entry.event) || b.savedAt - a.savedAt);
       for (const item of stored.splice(retryLimit)) localStorage.removeItem(retryPrefix + item.entry.id);
       for (const item of stored.reverse()) {
+        if (item.retryAt > Date.now() && item.retryAt <= Date.now() + retryLifetime) {
+          const key = quota(item.entry.event);
+          retryAfter.set(key, Math.max(retryAfter.get(key) || 0, item.retryAt));
+        } else delete item.retryAt;
         if (!pending.has(item.entry.id)) pending.set(item.entry.id, item);
       }
     } catch {}
@@ -232,12 +284,32 @@
   }
 
   let pendingWrites = 0;
-  function queue(entry) {
+  function queue(entry, paymentEvent) {
     const context = eventContext.get(entry) || {timestamp_ms: Date.now(), measurement_id: measurementId,
       report_id: entry.report_id || reportId, page: (overlay || page)?.name};
+    if (paymentEvent) context.click_trigger = paymentEvent.isTrusted ? 'browser' : 'script';
     const {id: sessionId, attribution} = visitSession();
     const item = {entry, context, scope: {id: sessionId, attribution}, visitor, savedAt: Date.now()};
-    if (protectedEvents.has(entry.event) || entry.active === false) {
+    save(item);
+    if (entry.event === payClick) {
+      const dispatch = () => {
+        if (paymentEvent) activePayments.delete(paymentEvent);
+        if (dueAt(item) > Date.now()) schedule();
+        else if (pending.get(entry.id) === item && !inFlight.has(item)) {
+          void sendBatch([item], false).then(retry => schedule(retry ? retryDelay : 400));
+        }
+      };
+      if (paymentEvent && observePaymentPixel()) {
+        // The SDK handles the same click later in capture. Save first, flush after dispatch or on pagehide.
+        activePayments.set(paymentEvent, item);
+        setTimeout(dispatch, 0);
+      } else queueMicrotask(dispatch);
+    } else schedule();
+  }
+
+  function save(item) {
+    const {entry} = item;
+    if (protectedEvents.has(entry.event) || entry.visible_ms != null) {
       try {
         localStorage.setItem(retryPrefix + entry.id, JSON.stringify(item));
         if (++pendingWrites % 40 === 0) scheduleRestore();
@@ -248,29 +320,67 @@
       pending.delete(discard?.entry.id || pending.keys().next().value);
     }
     pending.set(entry.id, item);
-    schedule();
+  }
+
+  function compactContext(item) {
+    const {timestamp_ms, measurement_id, report_id, click_trigger, meta_event_ids} = item.context || {};
+    const stamp = Number.isSafeInteger(timestamp_ms) && timestamp_ms > 0 && timestamp_ms <= 4102444800000;
+    return {timestamp_ms: stamp ? timestamp_ms : item.savedAt,
+      click_trigger: click_trigger === 'browser' || click_trigger === 'script' ? click_trigger : undefined,
+      meta_event_ids: Array.isArray(meta_event_ids)
+        ? meta_event_ids.filter(value => typeof value === 'string' && metaId.test(value)).slice(0, 5) : undefined,
+      measurement_id: /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(measurement_id) ? measurement_id : undefined,
+      report_id: /^MIRA-[A-Z0-9-]{1,43}$/.test(report_id) ? report_id : undefined};
+  }
+
+  function queueAudit(item, leaving) {
+    // Persist immediately, then coalesce snapshots across clicks in the same visit.
+    if (auditFlushAt <= Date.now()) auditFlushAt = Date.now() + 2000;
+    const audit = {entry: {...item.audit}, context: compactContext(item), scope: {id: item.scope.id},
+      visitor, savedAt: item.savedAt, flushAt: auditFlushAt};
+    save(audit);
+    if (leaving && dueAt(audit, true) <= Date.now()) void sendBatch([audit], true);
+    else schedule();
   }
 
   async function send(leaving = false) {
     if ((!leaving && sending) || !pending.size) return;
+    if (!leaving && startedAt != null && pending.get(current.id)?.entry.visible_ms === 0) checkpoint();
     clearTimeout(sendTimer);
     sendTimer = null;
     const cutoff = Date.now() - retryLifetime;
     const queued = [];
     for (const [id, item] of pending) {
       if (item.savedAt < cutoff) pending.delete(id);
-      else if (!inFlight.has(item)) queued.push(item);
+      else if (!inFlight.has(item) && dueAt(item, leaving) <= Date.now()) queued.push(item);
     }
-    if (!queued.length) return;
-    const scopeId = leaving ? session?.id : queued[0].scope.id;
+    if (!queued.length) {
+      if (!leaving) schedule();
+      return;
+    }
+    const firstClick = queued.find(item => item.entry.event === payClick);
+    const scopeId = leaving ? session?.id : (firstClick || queued[0]).scope.id;
     const scoped = queued.filter(item => item.scope.id === scopeId);
     if (!scoped.length) return;
-    const visit = scoped.find(item => item.entry.event === 'visit');
-    // Prefer conversion clicks when leaving and retain the original session during replay.
-    let batches = [visit && !lineLite ? [visit] : scoped.slice(0, 40)];
+    const isolated = scoped.filter(item => item.entry.event === payClick);
+    const audits = scoped.filter(item => item.entry.event === clickAudit);
+    const ordinary = scoped.filter(item => quota(item.entry.event) === 'activity');
+    const visit = ordinary.find(item => item.entry.event === 'visit');
+    // Send the visit and first screen together, including when a saved batch is replayed.
+    if (visit) ordinary.unshift(...ordinary.splice(ordinary.indexOf(visit), 1));
+    const batches = [];
+    for (const item of isolated) {
+      batches.push([item]);
+      if (!leaving && batches.length >= 4) break;
+    }
     if (leaving) {
-      scoped.sort((a, b) => Number(b === visit) - Number(a === visit) || priority(a.entry.event) - priority(b.entry.event));
-      batches = Array.from({length: Math.ceil(scoped.length / 40)}, (_, i) => scoped.slice(i * 40, i * 40 + 40));
+      ordinary.sort((a, b) => Number(b === visit) - Number(a === visit) || priority(a.entry.event) - priority(b.entry.event));
+    }
+    for (const group of [audits, ordinary]) {
+      for (let offset = 0; offset < group.length; offset += 40) {
+        batches.push(group.slice(offset, offset + 40));
+        if (!leaving) break;
+      }
     }
     if (!leaving) sending = true;
     const retry = (await Promise.all(batches.map(batch => sendBatch(batch, leaving)))).some(Boolean);
@@ -282,28 +392,79 @@
   async function sendBatch(batch, leaving) {
     for (const item of batch) inFlight.add(item);
     const observations = batch.map(item => item.entry);
+    const click = batch.length === 1 && batch[0].entry.event === payClick ? batch[0] : null;
+    const delivery = !!click || observations[0].event === clickAudit;
     let retry = false;
     try {
+      if (click) {
+        click.audit ??= {id: id(), event: clickAudit, click_id: click.entry.id, attempts: 0, failures: 0};
+        click.audit.attempts++;
+        save(click);
+      }
       const scope = batch[0].scope;
-      const response = await fetch('/api/tarot/activity', {
+      const request = fetch('/api/tarot/activity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Tarot-Visitor': visitor },
         body: JSON.stringify({ observations, session_id: scope.id, attribution: scope.attribution,
           event_context: Object.fromEntries(batch.map(item => [item.entry.id, item.context])) }),
         keepalive: true,
+        redirect: delivery ? 'error' : 'follow',
         signal: leaving ? undefined : AbortSignal.timeout?.(10000),
       });
-      retry = response.status >= 500 || response.status === 429;
+      if (click) queueAudit(click, leaving);
+      const response = await request;
+      // The activity API acknowledges writes with 204. A proxy's 200 HTML page is not a receipt.
+      const confirmed = delivery ? response.status === 204 : response.ok;
+      retry = response.status >= 500 || [408, 425, 429].includes(response.status) ||
+        (delivery && response.ok && !confirmed);
+      if (retry) {
+        const header = response.headers.get('Retry-After');
+        const wait = header && !/^\d+$/.test(header) ? (Date.parse(header) - Date.now()) / 1000 : Number(header);
+        if (Number.isFinite(wait) && wait > 0) {
+          const key = quota(observations[0].event);
+          const until = Math.max(retryAfter.get(key) || 0, Date.now() + Math.min(wait * 1000, retryLifetime));
+          retryAfter.set(key, until);
+          for (const item of batch) {
+            item.retryAt = until;
+            if (pending.get(item.entry.id) === item) save(item);
+          }
+        }
+      }
+      if (click && !confirmed) {
+        if (response.status === 422) {
+          if (!click.repaired) {
+            click.repaired = true;
+            click.scope = {id: scope.id};
+            click.context = compactContext(click);
+            click.entry = {id: click.entry.id, event: payClick};
+          } else {
+            // Keep the original ID across a temporary schema mismatch, without a tight retry loop.
+            click.nextAttemptAt = Date.now() + Math.min(900000, 60000 * 2 ** Math.min(click.audit.failures - 1, 4));
+          }
+          retry = true;
+        }
+        recordFailure(click, response.status, leaving);
+      }
       if (!retry) {
         for (const item of batch) {
           const key = retryPrefix + item.entry.id;
           if (pending.get(item.entry.id) === item) pending.delete(item.entry.id);
           try {
             const stored = storedPending(key);
-            if (stored?.savedAt === item.savedAt && stored.context.checkpoint_ms === item.context.checkpoint_ms) {
+            if (stored?.savedAt === item.savedAt && stored.context?.checkpoint_ms === item.context?.checkpoint_ms &&
+                stored.entry.attempts === item.entry.attempts && stored.entry.failures === item.entry.failures) {
               localStorage.removeItem(key);
             }
           } catch {}
+        }
+        // A malformed sibling must not hide an otherwise valid click from the visit-based dashboard.
+        if (!lineLite && response.status === 422 && batch.length > 1) {
+          const visit = batch.find(item => item.entry.event === 'visit');
+          if (visit) {
+            const isolated = {...visit, context: compactContext(visit)};
+            save(isolated);
+            retry = await sendBatch([isolated], leaving);
+          }
         }
         const total = Number(response.headers.get('X-Tarot-Visit-Total'));
         if (observations.some(entry => entry.event === 'visit') && response.ok
@@ -314,10 +475,21 @@
       }
     } catch {
       retry = true;
+      if (click) recordFailure(click, 0, leaving);
     } finally {
       for (const item of batch) inFlight.delete(item);
     }
     return retry;
+  }
+
+  function recordFailure(click, status, leaving) {
+    click.audit.failures++;
+    click.audit.last_error = status;
+    if (status !== 422 && !click.retryAt) {
+      click.nextAttemptAt = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(click.audit.failures - 1, 5));
+    }
+    save(click);
+    queueAudit(click, leaving);
   }
 
   function checkpoint(stop = false) {
@@ -344,7 +516,6 @@
   }
 
   function syncView() {
-    if (lineLite) return;
     const next = overlay || page;
     const visible = !suspended && document.visibilityState === 'visible';
     if (next !== current || !visible) checkpoint(true);
@@ -377,14 +548,16 @@
   }
   if (!lineLite) window.addEventListener('scroll', measureReadingDepth, {passive: true});
 
-  // Observe real activation before React or the fallback handler replaces the UI.
-  // Only fixed IDs are sent; labels, form values, report keys and URLs stay out.
-  if (!lineLite) document.addEventListener('click', event => {
-    if (!event.isTrusted || suspended || document.visibilityState !== 'visible') return;
+  // Capture before the UI changes. Only payment_open includes scripted activations.
+  if (!lineLite) window.addEventListener('click', event => {
+    if (suspended || document.visibilityState !== 'visible') return;
     const button = event.target instanceof Element ? event.target.closest('[data-tarot-button]') : null;
     if (!button || button.matches(':disabled') || button.closest('[inert], [aria-disabled="true"]')) return;
     const buttonId = button.getAttribute('data-tarot-button');
-    if (/^[a-z0-9_-]{1,64}$/.test(buttonId ?? '')) queue({ id: id(), event: `button:${buttonId}` });
+    if (!/^[a-z0-9_-]{1,64}$/.test(buttonId ?? '')) return;
+    const action = `button:${buttonId}`;
+    if (action === payClick) queue({id: id(), event: action}, event);
+    else if (event.isTrusted) queue({id: id(), event: action});
   }, { capture: true });
 
   document.addEventListener('visibilitychange', () => {
@@ -408,6 +581,9 @@
   });
   window.addEventListener('online', () => {
     restorePending();
+    for (const item of pending.values()) {
+      if (item.audit?.last_error === 0) delete item.nextAttemptAt;
+    }
     clearTimeout(sendTimer);
     sendTimer = null;
     retryDelay = 1500;
@@ -438,9 +614,12 @@
     },
     journey(event, values = {}, report) {
       if (lineLite && !lineJourneyEvents.has(event)) return;
-      const entry = {id: id(), event, ...(lineLite ? {} : values)};
-      if (report?.analyticsId || (lineLite && report)) eventContext.set(entry, {timestamp_ms: Date.now(),
-        measurement_id: report.analyticsId, report_id: report.id, page: 'report'});
+      const entry = {id: id(), event, ...(lineLite
+        ? (event === 'report_client_error' ? {code: values.code === 'preview_timeout' ? 'preview_timeout' : 'preview_request_failed'} : {})
+        : values)};
+      if (report && (report.analyticsId || lineLite || event === 'draw_save_error')) eventContext.set(entry, {
+        timestamp_ms: Date.now(), measurement_id: report.analyticsId, report_id: report.id,
+        page: event === 'draw_save_error' ? (overlay || page)?.name : 'report'});
       queue(entry);
     },
     question(text, topic) {
@@ -469,8 +648,8 @@
     },
     action(event) {
       if (suspended || document.visibilityState !== 'visible') return;
-      if (lineLite && event !== 'line_open_clicked') return;
-      queue({id: id(), event: lineLite ? 'button:line_open' : event});
+      if (lineLite && !['line_open_clicked', 'line_message_copied'].includes(event)) return;
+      queue({id: id(), event: lineLite && event === 'line_open_clicked' ? 'button:line_open' : event});
     },
     reportVisible(event, reportId, durationMs) {
       if (!suspended && document.visibilityState === 'visible' && /^MIRA-[A-Z0-9-]{1,43}$/.test(reportId)) {

@@ -20,8 +20,9 @@ SKIP = {'__pycache__', '.pytest_cache', '.ruff_cache', 'tests', 'node_modules', 
 
 def copy_tree(source: Path, target: Path):
     shutil.copytree(source, target, symlinks=False,
-                    ignore=lambda _directory, names: [
+                    ignore=lambda directory, names: [
                         name for name in names if name in SKIP or name.startswith('.env')
+                        or (name == 'mira_web' and Path(directory) == TH / 'backend')
                         or name.lower().endswith(('.env', '.pyc', '.pyo', '.pem', '.key',
                                                  '.db', '.sqlite', '.sqlite3', '-wal', '-shm'))
                     ])
@@ -154,6 +155,14 @@ def prepare(release: Path, version: str):
     for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
         shutil.copy2(ROOT / 'deploy' / name, context / name)
     copy_tree(TH / 'backend', context / 'TH' / 'backend')
+    if os.environ.get('FATE_INCLUDE_MIRA') == '1':
+        # Vite inlines all Mira resources. Keep its source, tests and local settings out of releases.
+        entry = Path('backend/mira_web/dist/index.html')
+        if not (TH / entry).is_file():
+            raise RuntimeError('Build Mira with npm run build --prefix TH/backend/mira_web before packaging.')
+        target = context / 'TH' / entry
+        target.parent.mkdir(parents=True)
+        shutil.copy2(TH / entry, target)
     copy_tree(TH / 'h5_admin', context / 'TH' / 'h5_admin')
     copy_tree(TH / 'scripts', context / 'TH' / 'scripts')
     for directory in ('content', 'locales', 'data'):

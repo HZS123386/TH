@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FATE 米拉移动端设计规范</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --base: #0a0913;
+      --surface: #171323;
+      --raised: #251d35;
+      --text: #f8f4fc;
+      --muted: #c8bed4;
+      --accent: #decbff;
+      --action-start: #482775;
+      --action-mid: #382958;
+      --action-end: #263759;
+      --action-ink: #faf3ff;
+      --border: #e1cffb32;
+      font-family: "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+      color: var(--text);
+      background: var(--base);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(100% - 40px, 930px); margin: 0 auto; }
+    h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
+    p, li, dd { color: var(--muted); font-size: 15px; line-height: 1.72; }
+    a { color: var(--accent); text-underline-offset: .22em; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+    strong { color: var(--text); font-weight: 650; }
+    code { font-size: .91em; font-variant-numeric: tabular-nums; }
+
+    .cover {
+      position: relative;
+      isolation: isolate;
+      overflow: clip;
+      padding: 58px 0 24px;
+      border-bottom: 1px solid var(--border);
+    }
+    .cover::after {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: 0 0 0 38%;
+      background: radial-gradient(ellipse at 80% 36%, #d8c9f713, transparent 67%);
+    }
+    h1 { max-width: 18em; font-size: clamp(28px, 6vw, 46px); line-height: 1.25; font-weight: 650; }
+    .intro { margin-top: 12px; max-width: 40em; font-size: 16px; }
+    nav { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 18px; }
+    nav a { display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; font-weight: 620; }
+
+    .section { padding: 32px 0; border-bottom: 1px solid var(--border); }
+    .section:last-child { border: 0; padding-bottom: 54px; }
+    h2 { margin-bottom: 16px; font-size: 23px; font-weight: 655; }
+    h3 { font-size: 16px; font-weight: 655; line-height: 1.4; }
+    .paired { display: grid; grid-template-columns: minmax(112px, .24fr) minmax(0, 1fr); gap: 12px 24px; }
+    .paired dt { color: var(--text); font-size: 14px; font-weight: 635; line-height: 1.72; }
+    .paired dd { max-width: 48em; }
+
+    .swatches { margin-bottom: 18px; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+    .swatches li { min-width: 0; }
+    .swatch {
+      display: block;
+      margin-bottom: 5px;
+      width: 100%;
+      height: 44px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--swatch);
+    }
+    .swatches strong { display: block; font-size: 13px; }
+    .swatches code { display: block; font-size: 12px; white-space: nowrap; }
+    .swatch-action { display: grid; place-items: center; color: var(--action-ink); font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .color-note { margin-bottom: 14px; }
+
+    .journey { padding: 0; display: grid; list-style: none; gap: 9px; }
+    .journey > li { padding: 12px 16px 12px 43px; position: relative; background: var(--surface); border-radius: 10px; }
+    .journey > li::before { content: ""; position: absolute; top: 19px; left: 16px; width: 11px; height: 11px; border: 1px solid var(--accent); transform: rotate(45deg); }
+    .journey h3 { margin-bottom: 4px; }
+    .journey p { max-width: 47em; }
+    .criteria { padding-left: 1.2em; display: grid; gap: 10px; max-width: 47em; }
+    .criteria li::marker { color: var(--accent); }
+
+    @media (max-width: 650px) {
+      .swatches { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 500px) {
+      main { width: calc(100% - 32px); }
+      .cover { padding-top: 36px; }
+      .cover::after { left: 28%; }
+      .section { padding: 26px 0; }
+      .paired { grid-template-columns: 1fr; gap: 0; }
+      .paired dd + dt { margin-top: 12px; }
+      .swatches { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto; animation: none; transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="cover">
+      <h1>FATE 米拉移动端设计规范</h1>
+      <p class="intro">给年轻用户的一次 AI 塔罗体验。第一眼看见米拉，亲手选牌，先得到一段免费解读，再决定是否追问或解锁。</p>
+      <nav aria-label="规范目录">
+        <a href="#references">设计参考</a>
+        <a href="#visual">视觉规范</a>
+        <a href="#screens">逐屏优先级</a>
+        <a href="#copy">文案策略</a>
+        <a href="#acceptance">验收标准</a>
+        <a href="#verified">本次实测</a>
+        <a href="#portrait">人像素材</a>
+      </nav>
+    </header>
+
+    <section class="section" id="references" aria-labelledby="references-title">
+      <h2 id="references-title">如何使用设计参考</h2>
+      <dl class="paired">
+        <dt>入口人像</dt>
+        <dd>首页把「让问题在心中浮现」与放大的米拉近景并排。人像的上下与左右边缘逐渐融入夜色，正脸落在最清楚的位置。</dd>
+        <dt>聊天头部</dt>
+        <dd>解读页顶部用名字、在线状态与中泰文切换承接。米拉的头像随她发送的解读出现在气泡旁。</dd>
+        <dt>牌轮与反馈</dt>
+        <dd>参考视频中随操作增长的进度条和随输入变化的图形。实际选牌数驱动细进度条，牌背从牌轮飞入对应牌框，选满后点亮翻牌按钮。牌框到牌面的过渡保留选牌顺序。</dd>
+      </dl>
+    </section>
+
+    <section class="section" id="visual" aria-labelledby="visual-title">
+      <h2 id="visual-title">颜色、字体与间距</h2>
+      <ul class="swatches" aria-label="FATE 颜色值">
+        <li><span class="swatch" style="--swatch:var(--base)" aria-hidden="true"></span><strong>背景</strong><code>#0A0913</code></li>
+        <li><span class="swatch" style="--swatch:var(--surface)" aria-hidden="true"></span><strong>内容面</strong><code>#171323</code></li>
+        <li><span class="swatch" style="--swatch:var(--raised)" aria-hidden="true"></span><strong>浮层</strong><code>#251D35</code></li>
+        <li><span class="swatch" style="--swatch:var(--text)" aria-hidden="true"></span><strong>正文</strong><code>#F8F4FC</code></li>
+        <li><span class="swatch" style="--swatch:var(--muted)" aria-hidden="true"></span><strong>次要文字</strong><code>#C8BED4</code></li>
+        <li><span class="swatch" style="--swatch:var(--accent)" aria-hidden="true"></span><strong>键盘焦点</strong><code>#DECBFF</code></li>
+        <li><span class="swatch swatch-action" style="--swatch:linear-gradient(113deg,var(--action-start),var(--action-mid) 53%,var(--action-end))" aria-hidden="true">฿32</span><strong>主操作</strong><code>#482775</code><code>#263759</code></li>
+      </ul>
+      <p class="color-note">近黑紫作为底色，文字用柔白。主要按钮从深紫过渡到靛蓝，边缘用淡紫细线，进度采用较亮的紫色。LINE 入口与对话使用同系淡紫 <code>#EDE1FF</code>。主操作文字使用 <code>#FAF3FF</code>。</p>
+      <dl class="paired">
+        <dt>字体</dt>
+        <dd>中文版标题和正文统一使用 PingFang SC，依次回退到 Noto Sans SC 和系统无衬线字体。泰文使用 Noto Sans Thai，回退到设备的泰文字体。保留泰文字形上下空间和自然换行，选牌计数、牌数与价格采用等宽数字。</dd>
+        <dt>间距</dt>
+        <dd>中文首页标题 30–39 px。页面容器贴合手机可视高度，示例、输入框和提交按钮连成一组，聊天正文在屏内滚动。相邻主要操作保留至少 8 px 间隔，底部留出系统安全区。</dd>
+        <dt>动效</dt>
+        <dd>稀疏星点在独立背景层缓慢漂移。牌背移入约 240 ms，进度条用 180 ms 跟随实际张数，牌面从原牌框位置依次翻出。开启减少动态效果时保留静态星空，并即时显示选牌状态和牌面。</dd>
+      </dl>
+    </section>
+
+    <section class="section" id="screens" aria-labelledby="screens-title">
+      <h2 id="screens-title">逐屏优先级</h2>
+      <ol class="journey">
+        <li><h3>入口与抽牌</h3><p>标题和米拉人像共同占据首屏顶部。牌阵选择、已选计数和牌框紧接其下，弧形牌轮放在牌框下方。默认三个空框，四张牌阵显示四个。牌背从左向右填入，牌名在翻牌后揭晓。</p></li>
+        <li><h3>翻牌与提问</h3><p>选满后启用「翻开我的牌」。从九个示例中随机显示三条，一行一条。点击「换一批」可看其余问题，同一轮内各示例只出现一次。点选后填入下方的输入框，可直接编辑，提交按钮紧接在输入框下。</p></li>
+        <li><h3>免费解读与陪聊</h3><p>紧凑头部为正文留出空间。原问题在右，米拉的免费结论与建议在左。结论下方完整展示抽到的牌面、牌名和牌位，再放置「免费逐张看解读」按钮。逐张解读以独立气泡依次送达，两次免费追问也在短暂输入提示后各自发出完整回复。</p></li>
+        <li><h3>完整解读与 LINE</h3><p>最后一张免费预览送达后，用「解锁我的下一步建议」和一次性价格 ฿32 承接。付款弹窗交代解读会在原对话的每张牌下展开。购买后可点「查看我的行动建议」直达建议。两次免费追问结束后提供解锁或加 LINE，已购买时只保留 LINE。</p></li>
+      </ol>
+    </section>
+
+    <section class="section" id="copy" aria-labelledby="copy-title">
+      <h2 id="copy-title">文案怎样推动下一步</h2>
+      <dl class="paired">
+        <dt>降低表达成本</dt>
+        <dd>「这段关系值得我继续投入吗？」这样的问法让用户快速认出自己在意的事。点选后可以用自己的话改写，提交前就知道会先得到一段免费解读。</dd>
+        <dt>把共鸣落到一件事上</dt>
+        <dd>问「我该先开口，还是继续等？」时，免费解读直接给一句可以尝试的开场，并提醒给对方留出回应空间。九个示例各有与问题对应的建议。</dd>
+        <dt>让用户知道买到什么</dt>
+        <dd>逐张解读后，再用「想重新开口？看看第一句怎么说、该留意哪些回应」连接用户现在的选择。支付弹窗写明一次性 ฿32，包含本次全部牌的解读和行动建议，付款确认后在原对话展开。</dd>
+        <dt>给暂时不买的人留出口</dt>
+        <dd>「想晚点再问？可以先加 FATE 的 LINE。」把添加好友的理由讲清楚，二维码和直接添加放在同一弹窗里。</dd>
+      </dl>
+    </section>
+
+    <section class="section" id="acceptance" aria-labelledby="acceptance-title">
+      <h2 id="acceptance-title">验收标准</h2>
+      <ul class="criteria">
+        <li><strong>手机布局</strong> 从 320 px 起检查中泰两种语言。三张和四张的选牌框均在牌轮上方完整展示。提问页的三条示例、换一批、输入框和提交均可触达。</li>
+        <li><strong>触控和焦点</strong> 常用可点击目标达到 44 × 44 px，相邻操作留至少 8 px 间隔。检查牌轮滑动与点选、选满启用，以及键盘焦点能从示例进入提交按钮。</li>
+        <li><strong>阅读</strong> 在实际叠加背景上核对文字对比度。正文至少为 4.5∶1，大字至少为 3∶1，主操作核对深紫、过渡紫和靛蓝三个渐变色。</li>
+        <li><strong>动效与状态</strong> 检查连续点选时，计数即时更新，牌背落在正确的空框，收牌动效不阻挡下一次操作。减少动态效果时牌背即时入位。切换语言时保留所选牌阵、牌的顺序和问题草稿。</li>
+        <li><strong>解读与去向</strong> 按钮「免费逐张看解读」排在完整牌面、牌名和牌位下方。购买处列明一次性 ฿32 和原对话内交付。LINE 弹窗同时提供二维码和直接添加按钮。演示付款仅模拟解锁。</li>
+      </ul>
+    </section>
+
+    <section class="section" id="verified" aria-labelledby="verified-title">
+      <h2 id="verified-title">本次浏览器实测</h2>
+      <ul class="criteria">
+        <li><strong>抽牌</strong> 在 390 × 844 px 中文和 320 × 640 px 泰文 Chrome 视口验证三张和四张流程。每张牌入框后计数与进度对应，最后一张入框后启用翻牌。</li>
+        <li><strong>触控</strong> 所测牌轮单牌点击区最窄 44 px，相邻牌的点击区间隔 8 px。语言按钮为 44 × 44 px，问题示例最小高 44 px，报告中的逐张解读按钮高 52 px。</li>
+        <li><strong>窄屏</strong> 在 320 × 640 px 和 320 × 568 px 泰文四牌视口中，三条示例、底部输入和提交完整可用。已切换三批查看全部九条，输入保留且页面无横向溢出。聊天的逐张消息仍在屏内滚动。</li>
+        <li><strong>对比度</strong> 主操作文字对深紫、过渡紫、靛蓝三个色值的最低对比度为 10.61∶1。禁用翻牌按钮为 7.13∶1，选中示例为 11.45∶1。</li>
+      </ul>
+    </section>
+
+    <section class="section" id="portrait" aria-labelledby="portrait-title">
+      <h2 id="portrait-title">人像素材</h2>
+      <p>首页与聊天气泡头像共用新版 <a href="../assets/mira-portrait.webp">米拉人像</a>。首页保留紫色斗篷和手持塔罗牌，以人物轮廓裁去白底，底边渐隐融入星空。气泡旁以脸部为中心裁成 32 px 圆角方形。</p>
+    </section>
+  </main>
+</body>
+</html>

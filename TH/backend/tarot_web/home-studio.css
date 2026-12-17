@@ -444,7 +444,6 @@ body[data-view="spread"]:has(.spread-sheet[open]) { overflow: hidden; }
 body[data-view="reflection"] .flow-nav { margin-bottom: 25px; gap: 12px; }
 body[data-view="reflection"] .progress { font-size: 14px; gap: 19px; }
 body[data-view="reflection"] .back-button { min-height: 36px; font-size: 14px; }
-body[data-view="reflection"] .flow-heading { margin-bottom: 22px; }
 body[data-view="reflection"] .flow-heading { margin-bottom: 16px; }
 body[data-view="reflection"] .flow-heading h1 { font-size: 29px; line-height: 1.55; color: #f4e6f6; }
 body[data-view="reflection"] .flow-heading > p:not(.eyebrow) { max-width: 480px; font-size: 16px; line-height: 1.8; color: #c4b2cd; }
@@ -493,6 +492,33 @@ html[lang="th"] body[data-view="reflection"] .reflection-card > small { font-siz
   body[data-view="reflection"] .flow-nav { flex-wrap: wrap; row-gap: 8px; }
   body[data-view="reflection"] .progress { gap: 15px; }
   html[lang="th"] body[data-view="reflection"] .flow-heading h1 { font-size: 23px; }
+}
+@media (max-width: 760px) and (max-height: 760px) {
+  body[data-view="reflection"] .reflection-shell {
+    --reflection-gap: clamp(6px, 6svh - 30px, 16px);
+    width: min(590px, calc(100% - 24px));
+    margin-block: var(--reflection-gap) max(12px, env(safe-area-inset-bottom));
+  }
+  body[data-view="reflection"] .flow-nav { margin-bottom: var(--reflection-gap); }
+  body[data-view="reflection"] .flow-heading { margin-bottom: 0; }
+  body[data-view="reflection"] .flow-heading h1,
+  html[lang="th"] body[data-view="reflection"] .flow-heading h1 { margin: 0 0 4px; font-size: 22px; line-height: 1.35; }
+  body[data-view="reflection"] .flow-heading > p:not(.eyebrow) { font-size: 14px; line-height: 1.5; }
+  body[data-view="reflection"] .reflection-cards {
+    grid-template-columns: repeat(3, minmax(0, 104px));
+    gap: 8px;
+    margin-block: var(--reflection-gap);
+  }
+  body[data-view="reflection"] .reflection-card { display: grid; grid-template-rows: 1fr auto; }
+  body[data-view="reflection"] .reflection-card .classic-card-face {
+    max-width: clamp(64px, 21svh - 55px, 88px);
+    margin-inline: auto;
+  }
+  body[data-view="reflection"] .reflection-card > small { margin-top: 4px; line-height: 1.4; }
+  body[data-view="reflection"] .field-label { line-height: 1.5; }
+  body[data-view="reflection"] #question-text { margin-top: 6px; min-height: 66px; padding: 8px 12px; line-height: 1.5; }
+  body[data-view="reflection"] .field-meta { margin-block: 4px var(--reflection-gap); line-height: 1.4; }
+  body[data-view="reflection"] #question-form > .payment-note { margin-top: var(--reflection-gap); }
 }
 @media (prefers-reduced-motion: reduce) {
   body[data-view="home"] .draw-first-entry { transition: none; }
