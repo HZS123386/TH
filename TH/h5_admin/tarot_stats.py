@@ -11,12 +11,15 @@ from fastapi import HTTPException
 from psycopg import sql
 from pydantic import Field
 
+from backend.app.config import SUNLANDS_LIVE_GATEWAYS
 from backend.app.schemas import Input
 from backend.app.tarot_analytics import TAROT_ACTIONS, TAROT_BUTTONS, TAROT_BUTTON_EVENTS, TAROT_PAGES
 
 TarotMode = Literal["h5_payment", "line_friend"]
+TarotProduct = Literal["t32", "t59"]
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 PAGE_SIZE = 20
+LIVE_GATEWAYS_SQL = ", ".join(sql.Literal(url).as_string() for url in SUNLANDS_LIVE_GATEWAYS)
 LINE_AD_PLATFORMS = ("facebook", "instagram")
 USER_ACTIONS = (
     "measurement_start", "question_submitted", "question_skipped", "draw_start", "draw_complete",
@@ -31,15 +34,14 @@ JOURNEY_EVENTS = (
 )
 
 ACTIVITY_COHORT = """
-WITH visits AS MATERIALIZED (
+, visits AS MATERIALIZED (
     SELECT v.id, v.visitor_hash, v.device_type, v.context, ad.platform AS ad_platform,
         EXTRACT(EPOCH FROM COALESCE(v.occurred_at,v.recorded_at))::double precision AS created
-    FROM tarot_activity v
+    FROM openings v
     LEFT JOIN (VALUES ('fb','facebook'),('facebook','facebook'),('ig','instagram'),('instagram','instagram')) ad(tag,platform)
       ON %(mode)s='line_friend' AND v.context->'attribution'->>'entry'='ad'
       AND ad.tag=LOWER(BTRIM(v.context->'attribution'->>'source'))
-    WHERE v.event='session_opened' AND v.conversion_mode=%(mode)s
-      AND COALESCE(v.occurred_at,v.recorded_at) >= to_timestamp(%(start)s)
+    WHERE COALESCE(v.occurred_at,v.recorded_at) >= to_timestamp(%(start)s)
       AND COALESCE(v.occurred_at,v.recorded_at) < to_timestamp(%(end)s)
       AND (%(device)s='all' OR v.device_type=%(device)s)
       AND (%(source)s='all' OR ad.platform=%(source)s OR CASE WHEN %(source)s='unknown'
@@ -53,6 +55,7 @@ WITH visits AS MATERIALIZED (
            e.event=ANY(%(user_actions)s::text[]) AS user_action
     FROM visits v JOIN tarot_activity e ON e.session_id=v.id AND e.visitor_hash=v.visitor_hash
     WHERE e.event NOT IN ('visit','session_opened')
+      AND (%(product)s='all' OR COALESCE(e.context->>'product',%(product)s)=%(product)s)
 ), dwell AS (
     SELECT session_id, visitor_hash, SUM(visible_ms) AS visible_ms,
            MAX(COALESCE(checkpoint,happened)) FILTER(WHERE user_action OR visible_ms IS NOT NULL) AS last_active,
@@ -122,16 +125,15 @@ WITH visits AS MATERIALIZED (
     SELECT DISTINCT ON (e.report_id,e.visitor_hash)
            e.report_id,e.visitor_hash,e.session_id,e.measurement_id,(e.context->>'duration_ms')::int AS waiting_ms
     FROM report_ids r JOIN tarot_activity e USING (report_id)
-    JOIN tarot_activity v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
-    WHERE e.event='preview_visible' AND v.event='session_opened' AND v.conversion_mode=%(mode)s
+    JOIN openings v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
+    WHERE e.event='preview_visible'
       AND (NOT %(exclude_test)s OR v.context->>'test'='false')
     ORDER BY e.report_id,e.visitor_hash,COALESCE(e.occurred_at,e.recorded_at),e.recorded_at,e.id
 ), returned_reports AS (
     SELECT e.visitor_hash,e.report_id,MIN(COALESCE(e.occurred_at,e.recorded_at)) AS returned_at
     FROM report_ids r JOIN tarot_activity e USING(report_id)
-    JOIN tarot_activity v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
+    JOIN openings v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
     WHERE %(mode)s='h5_payment' AND e.event='wallet_returned'
-      AND v.event='session_opened' AND v.conversion_mode=%(mode)s
       AND (NOT %(exclude_test)s OR v.context->>'test'='false')
     GROUP BY e.visitor_hash,e.report_id
 ), generation AS (
@@ -175,9 +177,46 @@ CHECKOUT_ORDERS = """
         WHERE receipt.checkout_requested
 """
 
+OPENINGS = """
+WITH openings AS NOT MATERIALIZED (
+    SELECT * FROM tarot_activity WHERE event='session_opened' AND conversion_mode=%(mode)s
+      AND (%(product)s='all' OR COALESCE(context->>'product',%(database_product)s)=%(product)s)
+)
+"""
+
+# Only the local wallet database needs to resolve old, unlabelled orders by product number.
+LOCAL_PRODUCT = """
+    CASE WHEN details->>'productNo'='1932612160015' THEN 't59'
+         WHEN details->>'productNo' IN ('1932612160016','1932611120001') THEN 't32'
+         ELSE 'unknown' END
+"""
+
+PRODUCT_OPENINGS = """
+WITH local_orders AS (
+    SELECT report_id, COALESCE(details->>'tarotProduct',""" + LOCAL_PRODUCT + """) AS product
+    FROM (""" + CHECKOUT_ORDERS + """) orders WHERE NOT mira
+), historical AS (
+    SELECT e.session_id,e.visitor_hash,
+           CASE WHEN MIN(o.product)=MAX(o.product) THEN MIN(o.product) END AS product
+    FROM local_orders o
+    JOIN tarot_activity e ON e.report_id=o.report_id
+    JOIN tarot_activity v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
+    WHERE v.event='session_opened' AND v.conversion_mode='h5_payment'
+      AND v.context->>'product' IS NULL
+    GROUP BY e.session_id,e.visitor_hash
+), openings AS MATERIALIZED (
+    SELECT v.id,v.visitor_hash,v.device_type,v.context,v.occurred_at,v.recorded_at
+    FROM tarot_activity v LEFT JOIN historical h ON h.session_id=v.id AND h.visitor_hash=v.visitor_hash
+    WHERE v.event='session_opened' AND v.conversion_mode='h5_payment'
+      AND COALESCE(v.context->>'product',h.product,'unknown')=%(product)s
+)
+"""
+
 PAYMENT_SETTLEMENT = """
 , checkout_orders AS NOT MATERIALIZED (
     SELECT * FROM (""" + CHECKOUT_ORDERS + """) orders WHERE NOT mira
+      AND (%(product)s='all' OR COALESCE(details->>'tarotProduct',%(database_product)s,
+                                         """ + LOCAL_PRODUCT + """)=%(product)s)
 ), period_payments AS (
         -- Only the unsegmented dashboard can reconcile orders without a visit.
         SELECT report_id, reference, amount, paid_at
@@ -192,10 +231,9 @@ PAYMENT_SETTLEMENT = """
                BOOL_OR(a.event='report_requested') OVER (PARTITION BY a.report_id,a.visitor_hash) AS requested
         FROM (SELECT report_id FROM report_ids UNION SELECT report_id FROM period_payments) r
         JOIN tarot_activity a USING (report_id)
-        JOIN tarot_activity v ON v.id=a.session_id AND v.visitor_hash=a.visitor_hash
+        JOIN openings v ON v.id=a.session_id AND v.visitor_hash=a.visitor_hash
         WHERE a.event IN ('report_requested','preview_visible','full_visible','wallet_link_ready')
           AND a.measurement_id IS NOT NULL
-          AND v.event='session_opened' AND v.conversion_mode='h5_payment'
           AND (NOT %(exclude_test)s OR v.context->>'test'='false')
         ORDER BY a.report_id,a.visitor_hash,COALESCE(a.occurred_at,a.recorded_at),a.id
 ), checkout_owners AS (
@@ -231,9 +269,8 @@ PAYMENT_SETTLEMENT = """
                COALESCE(click.context->>'browser','历史未区分') AS payment_browser
         FROM checkout_owners owner
         JOIN tarot_activity click ON click.report_id=owner.report_id AND click.visitor_hash=owner.visitor_hash
-        JOIN tarot_activity visit ON visit.id=click.session_id AND visit.visitor_hash=click.visitor_hash
-        WHERE click.event='button:payment_open' AND visit.event='session_opened'
-          AND visit.conversion_mode='h5_payment'
+        JOIN openings visit ON visit.id=click.session_id AND visit.visitor_hash=click.visitor_hash
+        WHERE click.event='button:payment_open'
         ORDER BY owner.report_id, clicked_at, click.id
 ), settlement AS (
         SELECT owner.*, p.reference, p.amount, CASE WHEN verified THEN p.amount END AS paid_amount,
@@ -250,11 +287,10 @@ PAYMENT_SETTLEMENT = """
                p.stored OR draft.staged_reading IS NOT NULL AS full_stored,
                CASE WHEN formal.reading IS NULL THEN COALESCE(formal.failure_code,
                     CASE WHEN draft.staged_failed THEN 'staged_generation_failed' END) END AS full_error,
-               EXISTS (SELECT 1 FROM tarot_activity seen JOIN tarot_activity visit
+               EXISTS (SELECT 1 FROM tarot_activity seen JOIN openings visit
                        ON visit.id=seen.session_id AND visit.visitor_hash=seen.visitor_hash
                        WHERE seen.event='full_visible' AND seen.report_id=owner.report_id
-                         AND seen.visitor_hash=owner.visitor_hash AND visit.event='session_opened'
-                         AND visit.conversion_mode='h5_payment') AS full_seen
+                         AND seen.visitor_hash=owner.visitor_hash) AS full_seen
         FROM checkout_orders p JOIN checkout_owners owner ON owner.report_id=p.report_id
         LEFT JOIN tarot_draw_drafts draft ON draft.draft_hash=p.staged_draft_hash
         LEFT JOIN tarot_report_previews formal ON formal.report_id=p.report_id AND formal.input_hash=p.preview_input_hash
@@ -444,6 +480,7 @@ class TarotDateFilters(Input):
 
 class TarotJourneyFilters(TarotDateFilters):
     mode: TarotMode
+    product: TarotProduct | None = None
     path: Literal["all", "draw_first", "question_first"] = "all"
     device: Literal["all", "mobile", "desktop", "tablet", "unknown"] = "all"
     source: Literal["all", "ad", "organic", "direct", "unknown", "other", "facebook", "instagram"] = "all"
@@ -452,6 +489,8 @@ class TarotJourneyFilters(TarotDateFilters):
     page: int = Field(default=1, ge=1, le=100000)
 
     def params(self, visit=None):
+        if self.mode != "h5_payment" and self.product is not None:
+            raise HTTPException(422, "admin_tarot_product_invalid")
         if self.mode != "line_friend" and self.source in LINE_AD_PLATFORMS:
             raise HTTPException(422, "admin_tarot_source_invalid")
         return {**self.date_params(), "user_actions": list(USER_ACTIONS), "visit": visit}
@@ -489,7 +528,7 @@ WITH visits AS MATERIALIZED (
     WHERE o.mira AND (NOT %(exclude_test)s OR (
         COALESCE(o.details->'miraVisit'->>'test','false')='false'
         AND COALESCE(v.context->>'test','false')='false'
-        AND COALESCE(o.sunlands_gateway,o.details->>'gateway')='https://api-prod.sunlands.com'))
+        AND COALESCE(o.sunlands_gateway,o.details->>'gateway') IN (""" + LIVE_GATEWAYS_SQL + """)))
 ), sales AS (
     SELECT visit_id, COUNT(*) AS orders,
            COUNT(*) FILTER (WHERE verified) AS paid,
@@ -551,6 +590,29 @@ SELECT EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::double precision AS as_of,
        COUNT(*) FILTER(WHERE corrected) AS corrected
 FROM actions
 """
+
+
+def paid_report_alerts(store, site, database_product=None):
+    """Current verified orders without a completed report, independent of the visit date filter."""
+    with store.connect() as db:
+        db.execute("SET TRANSACTION READ ONLY")
+        db.execute("SET LOCAL statement_timeout = '5s'")
+        return db.execute("""
+            SELECT right(o.reference, 6) AS suffix, o.paid_at,
+                   (f.failure_code IS NOT NULL OR COALESCE(d.staged_failed, false)) AS manual
+            FROM (""" + CHECKOUT_ORDERS + """) o
+            LEFT JOIN tarot_report_previews f ON f.report_id=o.report_id AND f.input_hash=o.preview_input_hash
+            LEFT JOIN tarot_draw_drafts d ON d.draft_hash=o.staged_draft_hash
+            WHERE o.verified AND NOT o.stored AND f.reading IS NULL AND d.staged_reading IS NULL
+              AND o.sunlands_gateway IN (""" + LIVE_GATEWAYS_SQL + """)
+              AND COALESCE(o.details#>>'{miraVisit,test}','false') <> 'true'
+              AND o.mira=(%(site)s='mira')
+              AND (o.mira OR COALESCE(o.details->>'tarotProduct', %(product)s,
+                  """ + LOCAL_PRODUCT + """)=%(site)s)
+              AND (f.failure_code IS NOT NULL OR d.staged_failed OR
+                   COALESCE(o.paid_at,o.receipt_created) <= EXTRACT(EPOCH FROM now())-600)
+            ORDER BY manual DESC, o.paid_at, o.reference
+        """, {"site": site, "product": database_product}).fetchall()
 
 
 def query_mira(store, filters: TarotDateFilters):
@@ -646,7 +708,7 @@ SELECT pagination.*,
         HAVING COUNT(*)>0
     ) AS event_stats), '[]'::jsonb) AS existing_stats,
     (SELECT COUNT(*) FROM tarot_activity
-      WHERE (event='session_opened' AND conversion_mode IS NULL OR event='visit' AND session_id IS NULL)
+      WHERE %(product)s='all' AND (event='session_opened' AND conversion_mode IS NULL OR event='visit' AND session_id IS NULL)
         AND COALESCE(occurred_at,recorded_at)>=to_timestamp(%(start)s)
         AND COALESCE(occurred_at,recorded_at)<to_timestamp(%(end)s)) AS unknown_visits
     {breakdown}
@@ -695,6 +757,7 @@ PAYMENT_BROWSER_SUMMARY = """
               SELECT e.session_id,e.visitor_hash,e.id,e.event,e.context,true
               FROM tarot_activity e
               WHERE e.event IN ('button:payment_open','payment_click_audit') AND e.conversion_mode='h5_payment'
+                AND (%(product)s='all' OR COALESCE(e.context->>'product',%(database_product)s)=%(product)s)
                 AND %(source)s IN ('all','unknown') AND %(path)s='all' AND %(conversion)s='all'
                 AND (%(device)s='all' OR e.device_type=%(device)s)
                 AND (NOT %(exclude_test)s OR e.context->>'test'='false')
@@ -741,11 +804,14 @@ def paid_model_attempts(db, reports):
     """, (reports,)).fetchall()
 
 
-def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=False, include_line_history=False):
+def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=False, include_line_history=False,
+                   database_product: TarotProduct | None = None):
     params = filters.params(visit)
+    params.update(product=filters.product or "all", database_product=database_product)
     order = ORDERS[filters.sort] + ",visit_id,measurement_id,report_id"
     settlement = PAYMENT_SETTLEMENT if filters.mode == "h5_payment" else LINE_SETTLEMENT
-    cohort = ACTIVITY_COHORT + settlement + REPORT_COHORT
+    openings = PRODUCT_OPENINGS if filters.product and not database_product else OPENINGS
+    cohort = openings + ACTIVITY_COHORT + settlement + REPORT_COHORT
     with store.connect() as db:
         db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         db.execute("SET LOCAL statement_timeout = '12s'")
@@ -775,6 +841,7 @@ def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=Fa
                 ), events AS (
                   SELECT e.* FROM owner o JOIN tarot_activity e USING(session_id,visitor_hash)
                   WHERE e.event<>'visit'
+                    AND (%s='all' OR COALESCE(e.context->>'product',%s)=%s)
                   UNION ALL
                   SELECT e.* FROM tarot_activity e
                   WHERE e.visitor_hash='server' AND e.report_id=ANY(%s::text[])
@@ -783,7 +850,7 @@ def query_journeys(store, filters: TarotJourneyFilters, *, visit=None, export=Fa
                   CASE WHEN event='button:payment_open' THEN id END AS click_id,
                   EXTRACT(EPOCH FROM COALESCE(occurred_at,recorded_at))::double precision AS at
                 FROM events ORDER BY COALESCE(occurred_at,recorded_at),id LIMIT 2000
-            """, (visit, filters.mode, reports)).fetchall()
+            """, (visit, filters.mode, params["product"], params["product"], params["product"], reports)).fetchall()
             if filters.mode == "h5_payment":
                 # Keep only the first local return per selected report. Other visits have their own timeline.
                 local_returns = {r["report_id"]: r["measurement_id"] for r in rows

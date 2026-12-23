@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-function launch(t, args, { privateEnv = true, liveEnv = true, inherited = {} } = {}) {
+function launch(t, args, { privateEnv = true, liveEnv = true, livePort = '8001', inherited = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fate-tarot-launch-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts'));
-  mkdirSync(join(root, 'backend/tarot_web/dist'), { recursive: true });
-  writeFileSync(join(root, 'backend/tarot_web/dist/index.html'), '');
+  const site = args.includes('--tarot-copy') ? 'tarot_web_copy' : 'tarot_web';
+  mkdirSync(join(root, 'backend', site, 'dist'), { recursive: true });
+  writeFileSync(join(root, 'backend', site, 'dist/index.html'), '');
   for (const script of ['dev.mjs', 'python.mjs']) {
     copyFileSync(new URL(`./${script}`, import.meta.url), join(root, 'scripts', script));
   }
@@ -32,6 +33,7 @@ function launch(t, args, { privateEnv = true, liveEnv = true, inherited = {} } =
           'TAROT_PAYMENT_TEST_MODE', 'TAROT_LOCAL_PAYMENT_LIVE', 'PYTHON_DOTENV_DISABLED', 'PGHOSTADDR', 'PGSERVICE',
           'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'HTTPS_PROXY', 'WEB_CONCURRENCY', 'TZ',
         ];
+        if (process.env.TAROT_WEB_COPY === 'true') names.push('TAROT_WEB_COPY', 'TAROT_SUNLANDS_RETURN_URL');
         const env = Object.fromEntries(names.map(name => [name, process.env[name]]));
         console.log(JSON.stringify({ args: process.argv.slice(1), env }));
       \`, '--', ...args], options);
@@ -60,7 +62,8 @@ function launch(t, args, { privateEnv = true, liveEnv = true, inherited = {} } =
       'SUNLANDS_APP_SECRET=live-profile-placeholder',
       'TAROT_PAYMENT_TEST_MODE=true',
       'TAROT_LOCAL_PAYMENT_LIVE=false',
-      'SABAI_API_PORT=8001',
+      `SABAI_API_PORT=${livePort}`,
+      `TAROT_SUNLANDS_RETURN_URL=http://127.0.0.1:${livePort}/tarot/`,
     ].join('\n'));
   }
   return spawnSync(process.execPath, ['--require', recorder, join(root, 'scripts/dev.mjs'), '--skip-build', ...args], {
@@ -68,6 +71,32 @@ function launch(t, args, { privateEnv = true, liveEnv = true, inherited = {} } =
     env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...inherited },
   });
 }
+
+test('the T32 preview uses the original Tarot build and isolated wallet without the Mira entry', t => {
+  const result = launch(t, ['--tarot', '--e2e'], { inherited: { SABAI_API_PORT: '5187', TAROT_WEB_COPY: 'true' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    args: ['-m', 'backend.tests.postgres_fixture', '5187', '--tarot'],
+    env: {},
+  });
+});
+
+test('the T59 preview uses its own build, port, test schema and offline wallet', t => {
+  const result = launch(t, ['--tarot-copy'], { inherited: { DATABASE_URL: 'postgresql://127.0.0.1/fate_business' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    args: ['-m', 'backend.tests.postgres_fixture', '5189', '--tarot-copy'],
+    env: { TAROT_WEB_COPY: 'true' },
+  });
+});
+
+test('the copy cannot start against the original site or a remote API', t => {
+  for (const option of ['--tarot', '--mira', '--api-upstream']) {
+    const result = launch(t, ['--tarot-copy', option]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--tarot-copy/);
+  }
+});
 
 test('local Tarot payment testing launches loopback with only the private profile and reload disabled', t => {
   const result = launch(t, ['--tarot', '--local-payment-test']);
@@ -174,6 +203,31 @@ test('local live payment uses its isolated profile and launches a single loopbac
       PYTHON_DOTENV_DISABLED: '1',
     },
   });
+});
+
+test('T59 live checkout uses its own loopback port and return URL with the isolated merchant profile', t => {
+  const result = launch(t, ['--tarot-copy', '--local-payment-live'], { inherited: {
+    SABAI_API_PORT: '5189', TAROT_SUNLANDS_RETURN_URL: 'https://example.invalid/tarot/',
+    DATABASE_URL: 'postgresql://example.invalid/fate_business',
+  } });
+  assert.equal(result.status, 0, result.stderr);
+  const { args, env } = JSON.parse(result.stdout);
+  assert.deepEqual(args, ['-m', 'uvicorn', 'backend.app.main:create_app', '--factory',
+    '--host', '127.0.0.1', '--port', '8002', '--workers', '1']);
+  assert.equal(env.TAROT_WEB_COPY, 'true');
+  assert.equal(env.TAROT_SUNLANDS_RETURN_URL, 'http://127.0.0.1:8002/tarot/');
+  assert.equal(env.TAROT_LOCAL_PAYMENT_LIVE, 'true');
+  assert.equal(env.TAROT_PAYMENT_TEST_MODE, 'false');
+  assert.equal(env.DATABASE_URL, 'postgresql://127.0.0.1/fate_test_tarot_live');
+  assert.equal(env.SUNLANDS_APP_SECRET, 'live-profile-placeholder');
+  assert.equal(env.PYTHON_DOTENV_DISABLED, '1');
+});
+
+test('T59 live checkout refuses a profile without room for the adjacent port', t => {
+  const result = launch(t, ['--tarot-copy', '--local-payment-live'], { livePort: '65535' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /SABAI_API_PORT/);
+  assert.equal(result.stdout, '');
 });
 
 test('LAN checkout rejects ordinary and mock profiles, wildcard, loopback and off-site hosts', t => {

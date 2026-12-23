@@ -1,14 +1,16 @@
+import asyncio
 import hashlib
 import hmac
 import json
 import secrets
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from uuid import uuid4
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
 
 from .accounts import (
     DUMMY_PASSWORD_HASH, H5_LOGIN_RETENTION_AFTER_EXPIRY, H5_LOGIN_SECONDS,
@@ -22,6 +24,53 @@ class Storage:
             raise RuntimeError("DATABASE_URL must point to the FATE PostgreSQL database.")
         self._database_url = database_url
         self.database_name = conninfo_to_dict(database_url).get("dbname") or "PostgreSQL"
+        self._tarot_status_pool = None
+        self._tarot_checkout_pool = None
+        self._tarot_lock_pool = None
+        self.tarot_lock_slots = None
+
+    @asynccontextmanager
+    async def _tarot_pool(self, name, size, *, min_size=0):
+        pool = ConnectionPool(
+            self._database_url, open=False, name=name, min_size=min_size, max_size=size,
+            kwargs={"row_factory": dict_row, "connect_timeout": 5, "prepare_threshold": None},
+            timeout=5, check=ConnectionPool.check_connection,
+        )
+        pool.open()
+        try:
+            yield pool
+        finally:
+            await asyncio.to_thread(pool.close)
+
+    @asynccontextmanager
+    async def tarot_pools(self):
+        # Gateway calls can hold advisory locks while short transactions must still commit independently.
+        async with (self._tarot_pool("tarot-status", 8, min_size=2) as status,
+                    self._tarot_pool("tarot-checkout", 8) as checkout,
+                    self._tarot_pool("tarot-lock", 16) as locks):
+            self._tarot_status_pool, self._tarot_checkout_pool, self._tarot_lock_pool = status, checkout, locks
+            self.tarot_lock_slots = asyncio.BoundedSemaphore(locks.max_size)
+            try:
+                yield
+            finally:
+                self.tarot_lock_slots = None
+                self._tarot_status_pool = self._tarot_checkout_pool = self._tarot_lock_pool = None
+
+    def tarot_status_connection(self):
+        return self._tarot_connection(self._tarot_status_pool)
+
+    def tarot_checkout_connection(self):
+        return self._tarot_connection(self._tarot_checkout_pool)
+
+    def tarot_lock_connection(self):
+        return self._tarot_connection(self._tarot_lock_pool)
+
+    @contextmanager
+    def _tarot_connection(self, pool):
+        with pool.connection() if pool is not None else self.connect() as db:
+            if pool is not None:
+                db.execute("SET LOCAL lock_timeout = '5s'")
+            yield db
 
     @contextmanager
     def connect(self):
@@ -33,13 +82,16 @@ class Storage:
         with psycopg.connect(self._database_url, connect_timeout=2, autocommit=True) as db:
             db.execute("SELECT 1")
 
-    def verify_schema(self):
+    def verify_schema(self, *, tarot_only=False):
         try:
             with self.connect() as db:
-                version = db.execute("SELECT version_num FROM alembic_version").fetchone()
+                versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         except psycopg.Error:
             raise RuntimeError("PostgreSQL is unavailable or the FATE schema has not been installed.") from None
-        if version is None or version["version_num"] != "20261214_tarot_library_plan":
+        allowed = {"20261214_tarot_library_plan"}
+        if tarot_only:
+            allowed.add("20261223_tarot_wallet")
+        if len(versions) != 1 or versions[0]["version_num"] not in allowed:
             raise RuntimeError("Apply the FATE PostgreSQL migrations before starting the backend.")
 
     def login(self, hours: int):

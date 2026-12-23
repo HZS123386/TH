@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#171222">
+  <meta name="description" content="FATE มิรา ทาโรต์ บอกเรื่องที่อยากปรึกษาแล้วเริ่มหยิบไพ่ อ่านคำแปลพื้นฐานฟรี รับคำอ่านฉบับเต็มผ่าน LINE">
+  <title>FATE · คลายความสงสัย มองก้าวต่อไปให้ชัด</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 60 60'%3E%3Crect width='60' height='60' rx='15' fill='%23171222'/%3E%3Ctext x='30' y='44' text-anchor='middle' font-size='45' fill='%23e7c998'%3E✦%3C/text%3E%3C/svg%3E">
+  <!--home-styles-->
+  <style>
+    #startup { display:none; padding:24px; text-align:center; color:#f7eff9; background:#100b1b }
+    html[data-deep-link] #startup, html[data-startup] #startup { display:block }
+    html[data-startup] #startup { position:fixed; inset:auto 0 0; z-index:50; padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px)) }
+    #startup button { margin:8px auto 0; min-height:48px; padding:10px 24px; border:1px solid #e7d4b5; border-radius:30px; color:#e7d4b5; font:inherit }
+    html[lang=th] #startup [lang=zh-CN], html[lang=zh-CN] #startup [lang=th],
+    html:not([data-startup]) #startup button, html:not([data-startup=failed]) #startup .failed,
+    html:not([data-deep-link]) #startup .pending, html[data-startup=failed] #startup .pending { display:none }
+  </style>
+  <script>
+    (() => {
+      const html = document.documentElement;
+      const params = new URLSearchParams(location.search);
+      let lang = params.get('lang');
+      if (lang !== 'zh' && lang !== 'th') {
+        try {
+          lang = JSON.parse(localStorage.getItem('fate-mira-react-v2') || '{}').language ||
+            JSON.parse(localStorage.getItem('fate-mira-h5-v1') || '{}').lang;
+        } catch {}
+      }
+      if (lang === 'zh') html.lang = 'zh-CN';
+      if (params.get('payment_return') === '1' || /^#(report|payment-return|draw|spread|reflection|archive|guide|chat)\b/.test(location.hash)) {
+        html.dataset.deepLink = '';
+      }
+      setTimeout(() => {
+        if (document.getElementById('startup') && !html.dataset.startup) html.dataset.startup = 'slow';
+      }, 6000);
+    })();
+  </script>
+</head>
+<body class="campaign-v2 consultation-v3 ritual-v4 report-v5 value-v6 report-v8 report-v9 report-v12" data-view="home">
+  <noscript><p style="padding:24px;color:#e7c998;background:#171222">FATE requires JavaScript / FATE ต้องใช้ JavaScript</p></noscript>
+  <!--home-welcome-->
+  <div id="root"></div>
+  <aside id="startup">
+      <p role="status">
+        <span class="pending"><span lang="th">กำลังโหลด…</span><span lang="zh-CN">正在加载…</span></span>
+        <span class="failed"><span lang="th">โหลดหน้าไม่สำเร็จ</span><span lang="zh-CN">页面加载失败</span></span>
+      </p>
+      <button type="button" data-tarot-button="startup_reload" onclick="location.reload()"><span lang="th">โหลดใหม่</span><span lang="zh-CN">重新加载</span></button>
+  </aside>
+  <script>
+    (() => {
+      const html = document.documentElement;
+      const root = document.getElementById('root');
+      const template = document.getElementById('home-' + html.lang);
+      if (template && !html.hasAttribute('data-deep-link')) root.append(template.content);
+      document.querySelectorAll('template[id^="home-"]').forEach(node => node.remove());
+      if (!root.firstElementChild) return;
+      const field = root.querySelector('#question-text');
+      const send = root.querySelector('.composer-submit');
+      const count = root.querySelector('#character-count');
+      const key = 'fate-mira-react-v2';
+      const draftKey = key + ':question-draft';
+      const presetKey = draftKey + ':preset';
+      const update = (edited = false) => {
+        if (edited) {
+          try {
+            sessionStorage.setItem(draftKey, field.value);
+            if (root.dataset.preset) sessionStorage.setItem(presetKey, root.dataset.preset);
+            else sessionStorage.removeItem(presetKey);
+          } catch {}
+        }
+        send.hidden = !field.value.trim();
+        count.textContent = field.value.length + '/180';
+      };
+      try {
+        const draft = JSON.parse(localStorage.getItem(key) || '{}').draft;
+        const pending = sessionStorage.getItem(draftKey);
+        const text = pending ?? (draft?.question && (draft.originalQuestion || draft.question));
+        const preset = pending === null ? draft?.presetId : sessionStorage.getItem(presetKey);
+        if (preset) root.dataset.preset = preset;
+        if (typeof text === 'string') field.value = text.slice(0, 180);
+      } catch {}
+      update();
+      // Before React attaches, Android can already resize the layout for the keyboard.
+      if (window.ResizeObserver) {
+        const layout = new ResizeObserver(() => {
+          if (!root.oninput || !field.isConnected) {
+            layout.disconnect();
+          } else if (document.activeElement === field) {
+            field.closest('.composer-box').scrollIntoView({block: 'nearest', behavior: 'instant'});
+          }
+        });
+        layout.observe(root.querySelector('#app'));
+      }
+      // Preserve native edits and the first action while the app downloads.
+      root.oninput = () => {
+        delete root.dataset.preset;
+        delete root.dataset.action;
+        update(true);
+      };
+      root.homeClicks = [];
+      root.onclick = event => {
+        const button = event.target.closest('[data-tarot-button]');
+        if (!button) return;
+        const id = button.dataset.tarotButton;
+        if (event.isTrusted && !window.TarotAnalytics && document.visibilityState === 'visible') {
+          root.homeClicks.push(id);
+        }
+        if (button.tagName !== 'BUTTON') return;
+        if (button.classList.contains('suggestion-row')) {
+          root.dataset.preset = id;
+          delete root.dataset.action;
+          field.value = button.querySelector('span').textContent;
+          update(true);
+          field.focus();
+        } else if (button !== send) {
+          root.dataset.action = id;
+        }
+      };
+      root.onsubmit = event => {
+        event.preventDefault();
+        if (field.value.trim()) root.dataset.action = 'home_question_submit';
+      };
+    })();
+  </script>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

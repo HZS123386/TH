@@ -405,6 +405,7 @@ test('Meta embedded browsers can submit when Web Storage is unavailable', async 
       window.visualViewport.dispatchEvent(new Event('scroll'));
     });
     assert.equal(await page.locator('#fate-birth').evaluate(element => getComputedStyle(element).top),'0px');
+    await expect(page.locator('#birth-submit')).toBeVisible();
     assert.equal((await page.locator('#fate-birth').boundingBox()).y,0);
     assert.match(await page.locator('#birth-submit').evaluate(button => getComputedStyle(button,'::before').animationName),/birth-submit-breathe/);
     await page.locator('#birth-content').evaluate(element => { element.scrollTop = 420; });

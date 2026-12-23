@@ -319,9 +319,9 @@ function loadReportAssets() {
   const bundled = typeof window.TarotReading?.build === 'function';
   const marker = $('#line-handoff-styles');
   const assets = bundled ? [] : ['report.css', 'value.css', 'report-story.css', 'report-classic.css'].map(href =>
-    Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=${href==='report-story.css'?'23.20':'23.18'}` })
+    Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${href}?v=${href.startsWith('report-')?'23.21':'23.18'}` })
   );
-  if (!bundled) assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.60' }));
+  if (!bundled) assets.push(Object.assign(document.createElement('script'), { src: 'reading.js?v=23.61' }));
 
   // Preserve stylesheet order and reuse one request per resource.
   const loads = assets.map(asset => new Promise(resolve => {
@@ -459,7 +459,7 @@ function reportPlan(r, reading) {
 
 function reportReadingMask(){
  return `<span class="sr-only">${t('完整版解读','คำอ่านฉบับเต็ม')}</span>
-  <div class="tarot-reading-preview-mask" aria-hidden="true"><span></span><span></span><span></span><span></span></div>`;
+  <div class="tarot-reading-preview-mask" aria-hidden="true">${'<span></span>'.repeat(8)}</div>`;
 }
 
 function reportChapters(r,reading){
@@ -483,7 +483,7 @@ function reportChapters(r,reading){
    ?placeholder
    :`<p>${t('这张牌的解读暂未生成。','ยังไม่มีคำอ่านของไพ่ใบนี้')}</p>`;
   return `<article class="report-chapter" data-chapter="${i}">
-    <header class="chapter-heading"><span class="chapter-number">${String(i+1).padStart(2,'0')}</span><div><small>${esc(card.position)}</small><h3>${esc(card.name)} · ${esc(card.orientation)}</h3></div></header>
+    <header class="chapter-heading"><span class="chapter-number">${String(i+1).padStart(2,'0')}</span><div><small>${esc(card.name)} · ${esc(card.orientation)}</small><h3>${esc(card.position)}</h3></div></header>
     <div class="chapter-answer">${content}${feedback}</div>
   </article>`;
  }).join('');

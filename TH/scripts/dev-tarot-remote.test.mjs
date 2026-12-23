@@ -39,7 +39,11 @@ test('the unified launcher serves Tarot with a remote API and no local database'
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     assert.equal(page?.status, 200, output);
-    assert.match(await page.text(), /<div id="root"><\/div>/);
+    const html = await page.text();
+    for (const [lang,copy] of [['th','วันนี้อยากคุยเรื่องอะไร'],['zh-CN','今天想聊什么']]) {
+      const home = html.split(`<template id="home-${lang}">`)[1]?.split('</template>')[0];
+      assert.ok(home?.includes(copy) && home.includes('id="question-text"'), 'The full home must be in the HTML');
+    }
     const response = await fetch(origin + '/api/tarot/status', {
       headers: { Origin: origin, 'X-Report-Key': 'synthetic-preview-key' },
     });

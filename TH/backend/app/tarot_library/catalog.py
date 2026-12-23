@@ -5,7 +5,7 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
-from . import v2, v3, v4, v5, v6, v6_1, v7, v8, v8_1
+from . import v2, v3, v4, v5, v6, v6_1, v7, v8, v8_1, v9, v10, v11, v12, v13
 from .v1 import CARDS, RESPONSES, SCENES
 from .v1_preview import ANSWERS, BRIEF
 from .v1_topics import GENERAL_DETAILS
@@ -20,6 +20,11 @@ CONTEXT_MANIFEST = MANIFEST.with_name("v6_1_release.json")
 V7_MANIFEST = MANIFEST.with_name("v7_release.json")
 V8_MANIFEST = MANIFEST.with_name("v8_release.json")
 V8_1_MANIFEST = MANIFEST.with_name("v8_1_release.json")
+V10_MANIFEST = MANIFEST.with_name("v10_release.json")
+V11_MANIFEST = MANIFEST.with_name("v11_release.json")
+V12_MANIFEST = MANIFEST.with_name("v12_release.json")
+V13_MANIFEST = MANIFEST.with_name("v13_release.json")
+V9_MANIFEST = MANIFEST.with_name("v9_release.json")
 
 
 def digest(data):
@@ -240,10 +245,74 @@ def preview_inventory():
             "rules": digest(V8_1_MANIFEST.with_name("v8_1.py").read_text(encoding="utf-8")), "assets": assets}
 
 
-@lru_cache(maxsize=9)
+def h5_preview_inventory():
+    # Bind the shared draw rules, both languages, face groups and conditional variants.
+    names = ("long_term_fit_zh", "long_term_fit_th", "positions", "examples", "headlines")
+    return {"version": v9.VERSION, "base": verified_release(v2.VERSION),
+            "rules": digest(V9_MANIFEST.with_name("v9.py").read_text(encoding="utf-8")),
+            "assets": {name: digest(v9._read(name)) for name in names}}
+
+
+def editorial_inventory():
+    faces, topics = v10.FACES, v10.TOPICS
+    if len(faces) != 2 * len(CARDS) or set(topics) != set(SCENES):
+        raise ValueError("incomplete_tarot_editorial_library")
+    if any(len(pair) != 2 or not all(pair) for pair in (*faces, *topics.values())):
+        raise ValueError("incomplete_tarot_translations")
+    return {"version": v10.VERSION, "base": verified_release(v8_1.VERSION),
+            "rules": digest(V10_MANIFEST.with_name("v10.py").read_text(encoding="utf-8")),
+            "faces": digest(faces), "topics": digest(topics)}
+
+
+def narrative_inventory():
+    if len(v11.MOTIVES) != 2 * len(CARDS) or any(len(pair) != 2 or not all(pair) for pair in v11.MOTIVES):
+        raise ValueError("incomplete_tarot_motives")
+    return {"version": v11.VERSION, "base": verified_release(v10.VERSION),
+            "rules": digest(V11_MANIFEST.with_name("v11.py").read_text(encoding="utf-8")),
+            "motives": digest(v11.MOTIVES), "lenses": digest(v11.LENSES)}
+
+
+def forecast_inventory():
+    if len(v12.TURNS) != 2 * len(CARDS) or not (v12.ANSWERS.keys() == v12.ACTIONS.keys() == SCENES.keys()):
+        raise ValueError("incomplete_tarot_forecast_library")
+    for answers in v12.ANSWERS.values():
+        if len(answers) != len(v2.OUTCOMES) or any(len(pair) != 2 or not all(pair) for pair in answers):
+            raise ValueError("incomplete_tarot_answers")
+    for scene, actions in v12.ACTIONS.items():
+        if len(actions) != len(SCENES[scene]["positions"]) or any(len(pair) != 2 or not all(pair) for pair in actions):
+            raise ValueError("incomplete_tarot_actions")
+    if any(len(pair) != 2 or not all(pair) for pair in v12.TURNS):
+        raise ValueError("incomplete_tarot_turns")
+    return {"version": v12.VERSION, "base": verified_release(v11.VERSION),
+            "answers": digest(v12.ANSWERS), "turns": digest(v12.TURNS), "actions": digest(v12.ACTIONS),
+            "rules": digest(V12_MANIFEST.with_name("v12.py").read_text(encoding="utf-8"))}
+
+
+def long_inventory():
+    if set(v13.MOMENTS) != set(SCENES) or len(v13.LENSES) != 2 * len(CARDS) or not all(v13.LENSES):
+        raise ValueError("incomplete_tarot_long_library")
+    for scene, moments in v13.MOMENTS.items():
+        if len(moments) != len(SCENES[scene]["positions"]) or any(len(p) != 2 or not all(p) for p in moments):
+            raise ValueError("incomplete_tarot_long_position")
+    return {"version": v13.VERSION, "base": verified_release(v12.VERSION),
+            "positions": verified_release(v9.VERSION), "moments": digest(v13.MOMENTS), "lenses": digest(v13.LENSES),
+            "rules": digest(V13_MANIFEST.with_name("v13.py").read_text(encoding="utf-8"))}
+
+
+@lru_cache(maxsize=14)
 def verified_release(version=v2.VERSION):
     try:
-        if version == v8_1.VERSION:
+        if version == v13.VERSION:
+            path, build = V13_MANIFEST, long_inventory
+        elif version == v12.VERSION:
+            path, build = V12_MANIFEST, forecast_inventory
+        elif version == v11.VERSION:
+            path, build = V11_MANIFEST, narrative_inventory
+        elif version == v10.VERSION:
+            path, build = V10_MANIFEST, editorial_inventory
+        elif version == v9.VERSION:
+            path, build = V9_MANIFEST, h5_preview_inventory
+        elif version == v8_1.VERSION:
             path, build = V8_1_MANIFEST, preview_inventory
         elif version == v8.VERSION:
             path, build = V8_MANIFEST, topic_inventory

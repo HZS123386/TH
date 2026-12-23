@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { freeChatLimit, type Language } from '../content'
-import { replyFor, type Reading, type Reports } from '../services/reading'
+import { post, replyFor, type Reading, type Reports } from '../services/reading'
+import type { ChatHistory } from '../services/usePaidChat'
 import { Cards } from './Cards'
-import { Composer, Conversation, LineFriendButton, PaidComposer, PaidMessages, type Turn } from './Conversation'
+import { Composer, Conversation, PaidComposer, PaidMessages, type Turn } from './Conversation'
 import { Dialogs, type Modal } from './Dialogs'
 import { PaymentStatus, ReportBody } from './Payment'
-import { restored } from '../services/payment'
+import { restored, walletReturnId } from '../services/payment'
 import { conversation, saveConversation } from '../services/conversation'
 import { track, useDisplay } from '../services/activity'
+import { trackMiraUnlock } from '../services/metaPixel'
 import type { Payment } from '../services/usePayment'
 
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -29,16 +31,18 @@ interface Props {
   onTyping: (value: boolean) => void
   payment: Payment
   onLanguage: (lang: Language) => void
+  liveHeadline?: string
   previewFailed: boolean
   onRetry: () => void
 }
 
-export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, onRetry }: Props) {
+export function Chat({ reading, onTyping, payment, onLanguage, liveHeadline, previewFailed, onRetry }: Props) {
   const { t, cards, positions } = reading
   const count = cards.length
   const [turns, setTurns] = useState<Turn[]>(restored?.saved?.turns ?? conversation?.turns ?? (reading.aiPreview
     ? [{ kind: 'cards', requested: false, released: count }] : []))
   const [draft, setDraft] = useState(conversation?.draft ?? '')
+  const [freeProblem, setFreeProblem] = useState<'chatFailed' | 'chatBusy' | 'chatChanged' | 'busy'>()
   useEffect(() => {
     saveConversation({ language: reading.lang, result: reading.result, turns, draft })
   }, [reading.lang, reading.result, turns, draft])
@@ -51,8 +55,11 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
   const openedProgress = useRef(false)
   const [offer, setOffer] = useState(false)
   const [full, setFull] = useState(false)
-  const [modal, setModal] = useState<Modal>(restored ? 'checkout' : null)
-  const [lineFromEnd, setLineFromEnd] = useState(false)
+  const [modal, setModal] = useState<Modal>(walletReturnId ? 'checkout' : null)
+  const [launch, setLaunch] = useState<Language | 'opening'>()
+  const direct = !payment.chooseWallet && !payment.canCheck && (payment.options === undefined || payment.canPay)
+  const launching = !!launch || payment.busy === 'start'
+  const checkOnly = chat.active || (payment.canCheck && !payment.canPay)
   const body = useRef<HTMLDivElement>(null)
   const opening = useRef<HTMLParagraphElement>(null)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -63,12 +70,12 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
   const answeringQuestion = last?.kind === 'question' && !last.answered
   const pending = reading.streaming ? !previewFailed : last?.kind === 'cards' ? !delivered : answeringQuestion
   const free = turns.flatMap(turn => turn.kind === 'question' && turn.answered
-    ? [{question: turn.text, answer: replyFor(reading, turn.text, turn.offset)}] : [])
+    ? [{question: turn.text, answer: replyFor(reading, turn)}] : [])
   const limitReached = free.length >= freeChatLimit
   const done = !chat.active && limitReached && !pending && !progressLang
   const reportId = reading.result.request.draw_reference.report_id
   useDisplay('preview_visible', !reading.streaming && !modal && !restored ? reportId : undefined)
-  useDisplay('full_visible', full && report && delivered && !modal ? reportId : undefined)
+  useDisplay('full_visible', full && report && delivered && !modal ? reportId : undefined, payment.paid?.recovered)
 
   useLayoutEffect(() => {
     if (payment.paid) {
@@ -89,17 +96,53 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
 
   // Only the final turn may be pending. A completed report waits for that turn.
   useEffect(() => {
-    if (!last || !pending || reading.streaming) return
-    const delay =
-      last.kind === 'cards' ? (last.released === 0 ? 180 : reduced() ? 330 : 460) : reduced() ? 150 : 240
+    if (last?.kind !== 'cards' || !pending || reading.streaming) return
+    const delay = last.released === 0 ? 180 : reduced() ? 330 : 460
     const timer = window.setTimeout(() => {
-      const next: Turn =
-        last.kind === 'cards' ? { ...last, released: last.released + 1 } : { ...last, answered: true }
-      if (last.kind === 'question') track('free_reply', reportId)
+      const next: Turn = { ...last, released: last.released + 1 }
       setTurns((previous) => [...previous.slice(0, -1), next])
     }, delay)
     return () => clearTimeout(timer)
   }, [last, pending, reading.streaming])
+
+  useEffect(() => {
+    if (!answeringQuestion || reading.streaming) return
+    const controller = new AbortController()
+    const language = last.language ?? reading.lang
+    const message = { question: last.text, index: last.offset, language, free_context: free }
+    const timeout = window.setTimeout(() => controller.abort(), 50000)
+    let active = true
+    void post<ChatHistory>('mira/chat', {
+      draw_reference: reading.result.request.draw_reference, message,
+    }, controller.signal).then(history => {
+      if (!active) return
+      const saved = history.turns[last.offset]
+      if (!saved?.answer) throw new Error('mira_chat_failed')
+      if (saved.question !== last.text || saved.language !== language) {
+        track('free_chat_error', reportId)
+        setFreeProblem('chatChanged')
+        setDraft(current => current || last.text)
+      } else track('free_reply', reportId)
+      const answers = history.turns.map((turn, offset): Turn => ({
+        kind: 'question', text: turn.question, answer: turn.answer, language: turn.language, offset, answered: true,
+      }))
+      setTurns(previous => [
+        ...previous.map(turn => turn.kind === 'cards' ? turn : answers[turn.offset]),
+        ...answers.slice(last.offset + 1),
+      ])
+    }).catch(error => {
+      if (!active) return
+      track('free_chat_error', reportId)
+      setFreeProblem(error.message === 'mira_chat_busy' ? 'chatBusy' : error.message === 'too_many_requests' ? 'busy' : 'chatFailed')
+      setDraft(current => current || last.text)
+      setTurns(previous => previous.filter(turn => turn !== last))
+    }).finally(() => window.clearTimeout(timeout))
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+      controller.abort()
+    }
+  }, [last, answeringQuestion, reading.streaming, reportId])
 
   useEffect(() => {
     if ((report || progressLang) && !cardTurn && !pending) {
@@ -150,8 +193,30 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
     } else if (report && full && !openedProgress.current) showDetails()
   }, [report, delivered, full, progress])
 
+  // Only a tap can start checkout. A wallet return or a stalled launch goes to order recovery.
+  useEffect(() => {
+    if (!launch || payment.busy) return
+    if (launch !== 'opening' && !document.hidden) {
+      if (payment.options === undefined) {
+        const cancel = () => setLaunch(undefined)
+        window.addEventListener('pagehide', cancel)
+        document.addEventListener('visibilitychange', cancel)
+        return () => {
+          window.removeEventListener('pagehide', cancel)
+          document.removeEventListener('visibilitychange', cancel)
+        }
+      }
+      if (direct && payment.canPay) {
+        setLaunch('opening')
+        void payment.pay(launch, turns)
+        return
+      }
+    }
+    setLaunch(undefined)
+    if (!unlocked) setModal('checkout')
+  }, [direct, launch, payment, turns, unlocked])
+
   function openCheckout() {
-    if (reading.streaming) return
     if (report) {
       setFull(true)
       showDetails()
@@ -165,13 +230,13 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
       panel?.focus({ preventScroll: true })
     } else {
       if (!chat.active) track('payment_open', reportId)
-      setModal('checkout')
+      if (direct) setLaunch(reading.lang)
+      else setModal('checkout')
     }
   }
 
-  function openLine(fromEnd: boolean) {
+  function openLine() {
     track('line_open', reportId)
-    setLineFromEnd(fromEnd)
     setModal('line')
   }
 
@@ -191,7 +256,7 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
   }
 
   let announcement = ''
-  if (last?.kind === 'question') announcement = pending ? t.typing : replyFor(reading, last.text, last.offset)
+  if (last?.kind === 'question') announcement = pending ? t.typing : replyFor(reading, last)
   if (last?.kind === 'cards') {
     announcement = last.released === 0 ? t.typing : t[cards[last.released - 1].id]
     if (offer && !unlocked) announcement = reading.hook
@@ -224,10 +289,13 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
               <span className="mn-mini-avatar" aria-hidden="true" />
               <div className="mn-answer-bubble mn-preview-bubble grid gap-[9px]">
                 <h2 id="mn-reading-title">{t.preview}</h2>
-                <p className="mn-insight" aria-live="polite">{reading.insight || (previewFailed ? '' : t.typing)}</p>
+                <p className="mn-insight" aria-live="polite" aria-busy={reading.streaming && !reading.insight && !previewFailed}
+                  data-headline={reading.insight ? 'confirmed' : !previewFailed && liveHeadline ? 'streaming' : undefined}>
+                  {reading.insight || (previewFailed ? '' : liveHeadline || t.typing)}
+                </p>
                 {reading.streaming && previewFailed && <div role="alert">
-                  <p>{t.failed}</p>
-                  <button type="button" className="mn-secondary min-h-11" data-action="retry-preview" onClick={onRetry}>{t.retry}</button>
+                  <p>{reading.insight || reading.details.some(card => card.part) ? t.previewIncomplete : t.failed}</p>
+                  <button type="button" className="mn-secondary mt-2 min-h-11 rounded-[10px] px-3" data-action="retry-preview" onClick={onRetry}>{t.resumePreview}</button>
                 </div>}
               </div>
             </section>
@@ -245,14 +313,14 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
             type="button"
             data-action="cards"
             data-opens-payment={buyAdvice && !chat.active}
-            aria-controls={buyAdvice ? 'mn-checkout-sheet' : cardTurn ? 'mn-card-readings' : 'mn-chat'}
+            aria-controls={buyAdvice ? (direct ? undefined : 'mn-checkout-sheet') : cardTurn ? 'mn-card-readings' : 'mn-chat'}
             aria-expanded={buyAdvice ? undefined : Boolean(cardTurn?.released)}
-            aria-haspopup={buyAdvice ? 'dialog' : undefined}
-            disabled={reading.streaming || pending && !delivered}
+            aria-haspopup={buyAdvice && !direct ? 'dialog' : undefined}
+            disabled={reading.streaming || pending && !delivered || buyAdvice && launching}
             onClick={showCards}
           >
             <span className="mn-card-toggle-label">
-              {payment.status?.card_progress ? t.cardProgress(payment.status.card_progress.cards.length, count)
+              {payment.status?.card_progress ? t.cardProgress(payment.status.card_progress.cards.filter(Boolean).length, count)
                 : delivered ? (unlocked ? t.viewAdvice : chat.active ? t.check : t.offerUnlock) : cardTurn ? t.sendingCards : t.openCards}
             </span>
             <span className="mn-card-toggle-end flex flex-none items-center gap-2">
@@ -266,7 +334,7 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
           </button>
           <Conversation
             reading={reading}
-            price={payment.price}
+            chatLimit={payment.canPay ? payment.options?.chat_limit : undefined}
             paid={!!payment.paid || !!progressLang}
             turns={turns}
             pending={pending}
@@ -274,9 +342,8 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
             progress={progress}
             offer={offer && delivered && !progressLang && (!chat.active || !!report)}
             done={done}
-            lineFromEnd={modal === 'line' && lineFromEnd}
-            onLine={() => openLine(true)}
-            onCheckout={openCheckout}
+            lineOpen={modal === 'line'}
+            onLine={openLine}
           />
           {progressLang && delivered && (
             <div className="mn-branch" data-report-progress tabIndex={-1}>
@@ -307,9 +374,7 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
                     onClick={() => {
                       setFull(false)
                       body.current?.querySelector('.mn-reading')?.scrollIntoView({ block: 'nearest' })
-                      document
-                        .querySelector<HTMLButtonElement>('.mn-dock-line')
-                        ?.focus({ preventScroll: true })
+                      opening.current?.focus({ preventScroll: true })
                     }}
                   >
                     {t.stay}
@@ -321,30 +386,39 @@ export function Chat({ reading, onTyping, payment, onLanguage, previewFailed, on
           {chat.active && <PaidMessages chat={chat} t={t} />}
         </div>
         <div className="mn-input-dock sticky bottom-0 z-[2] grid gap-2">
-          <div className="mn-dock-actions grid grid-cols-2 gap-2">
-            <LineFriendButton t={t} dock expanded={modal === 'line' && !lineFromEnd} onClick={() => openLine(false)} />
+          {!modal && !unlocked && payment.canCheck && <PaymentStatus payment={payment} t={t} compact />}
+          <div className="mn-dock-actions grid">
             <button
               type="button"
               className="mn-unlock cursor-pointer"
               data-action="checkout"
               data-opens-payment={!unlocked && !chat.active}
-              disabled={reading.streaming}
-              aria-haspopup={unlocked ? undefined : 'dialog'}
-              onClick={openCheckout}
+              disabled={launching || reading.streaming && payment.local}
+              aria-busy={launching}
+              aria-haspopup={unlocked || direct ? undefined : 'dialog'}
+              onClick={event => {
+                openCheckout()
+                if (event.isTrusted && !launching && !unlocked && !checkOnly) trackMiraUnlock(reading.lang)
+              }}
             >
-              <span className="mn-unlock-text">{progressLang ? t.viewProgress : unlocked ? t.view : chat.active ? t.check : t.unlock}</span>
+              <span className="mn-unlock-text" aria-live="polite">
+                {launching ? (payment.options === undefined ? t.loadPayment : t.launch)
+                  : progressLang ? t.viewProgress : unlocked ? t.view : checkOnly ? t.check : t.unlock}
+              </span>
               <b className="mn-price" hidden={unlocked}>
                 {payment.price}
               </b>
             </button>
           </div>
+          {!chat.active && freeProblem && <p role="alert" className="text-sm">{t[freeProblem]}</p>}
           {chat.active
             ? <PaidComposer chat={chat} t={t} lang={reading.lang} waiting={pending} free={free} />
             : <Composer t={t} pending={pending || reading.streaming} hidden={limitReached} draft={draft} setDraft={setDraft}
               send={text => {
                 track('free_question', reportId)
+                setFreeProblem(undefined)
                 setFull(false)
-                setTurns([...turns, { kind: 'question', text, offset: free.length, answered: false }])
+                setTurns([...turns, { kind: 'question', text, offset: free.length, answered: false, language: reading.lang }])
                 return true
               }} />}
         </div>

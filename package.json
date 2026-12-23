@@ -5,6 +5,10 @@
   "scripts": {
     "dev": "pnpm --dir TH dev",
     "dev:ready": "pnpm --dir TH dev --skip-build",
+    "dev:line": "node TH/scripts/dev.mjs --line",
+    "dev:t59": "node TH/scripts/dev.mjs --tarot-copy",
+    "dev:mira": "node TH/scripts/dev.mjs --mira",
+    "build:sites": "pnpm --dir \"western-astrology-h5 4\" build:release",
     "dev:app": "pnpm --dir TH dev:app",
     "dev:h5": "pnpm --dir \"western-astrology-h5 4\" dev",
     "build:app": "pnpm --dir TH build:app:preview",

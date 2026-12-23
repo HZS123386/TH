@@ -4,7 +4,6 @@ import {
   useState,
   type CSSProperties,
   type PointerEvent,
-  type MouseEvent,
 } from 'react'
 import { cardIds, groups, spreads, words, type Language, type Spread, type PickedCard } from '../content'
 import { newDraw, shuffled, type SavedDraw } from '../services/reading'
@@ -126,13 +125,9 @@ export function Draw({ lang, spread, onSpread, onReveal }: Props) {
     focusAfterPick.current = false
   }, [picked])
 
-  function select(slot: number, event: MouseEvent<HTMLButtonElement>) {
-    if (suppressClick.current && event.detail > 0) {
-      suppressClick.current = false
-      return
-    }
+  function select(slot: number, button: HTMLButtonElement, keyboard = false) {
     if (complete || picked.includes(slot)) return
-    const flight = flyCard(event.currentTarget, frames.current!.children[picked.length] as HTMLElement)
+    const flight = flyCard(button, frames.current!.children[picked.length] as HTMLElement)
     if (flight) {
       const { ghost, animation } = flight
       flights.current.set(ghost, animation)
@@ -143,7 +138,7 @@ export function Draw({ lang, spread, onSpread, onReveal }: Props) {
     }
     const current = Math.round(center) % slots.length
     setCenter(wrap(slots.indexOf(slot) < current ? current - 1 : current, slots.length - 1))
-    focusAfterPick.current = event.detail === 0
+    focusAfterPick.current = keyboard
     const next = [...picked, slot]
     if (next.length === 1) track('first_pick')
     setPicked(next)
@@ -184,7 +179,17 @@ export function Draw({ lang, spread, onSpread, onReveal }: Props) {
     drag.current = null
     if (d.frame !== null) cancelAnimationFrame(d.frame)
     if (e.currentTarget.hasPointerCapture(d.id)) e.currentTarget.releasePointerCapture(d.id)
-    if (!d.moved) return
+    if (!d.moved) {
+      // Some mobile browsers omit the click on the first tap after a swipe.
+      if (e.pointerType === 'touch') {
+        suppressClick.current = true
+        if (!cancelled && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8
+          && e.target instanceof HTMLButtonElement && e.target.dataset.slot !== undefined) {
+          select(Number(e.target.dataset.slot), e.target)
+        }
+      }
+      return
+    }
     setDragging(false)
     suppressClick.current = true
     const origin = Math.round(d.center)
@@ -264,7 +269,10 @@ export function Draw({ lang, spread, onSpread, onReveal }: Props) {
         onPointerMove={move}
         onPointerUp={(e) => finish(e)}
         onPointerCancel={(e) => finish(e, true)}
-        onLostPointerCapture={(e) => finish(e, true)}
+        onLostPointerCapture={(e) => {
+          // A touched card loses implicit capture when the deck takes over the swipe.
+          if (e.target === e.currentTarget) finish(e, true)
+        }}
         onPointerLeave={(e) => {
           if (drag.current?.id === e.pointerId && !drag.current.moved) drag.current = null
         }}
@@ -294,7 +302,9 @@ export function Draw({ lang, spread, onSpread, onReveal }: Props) {
                 data-wheel-hit={Math.abs(x) + (spacing - 8) / 2 <= width / 2}
                 aria-label={t.deckSlot(slot + 1)}
                 aria-pressed={false}
-                onClick={(e) => select(slot, e)}
+                onClick={(e) => {
+                  if (e.detail === 0 || !suppressClick.current) select(slot, e.currentTarget, e.detail === 0)
+                }}
                 onFocus={() => {
                   if (!drag.current) setCenter(rank)
                 }}

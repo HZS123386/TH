@@ -30,7 +30,7 @@ def test_v8_1_previews_keep_the_card_and_private_paragraph():
     from backend.app.tarot_library import v7, v8_1
     from backend.app.tarot_readings import tarot_public_text
 
-    assert tarot_library.CURRENT_VERSION == "v8.1"
+    assert tarot_library.H5_PREVIEW_VERSION == tarot_library.CURRENT_VERSION == "v8.1"
     checked = 0
     for scene, config in tarot_library.SCENES.items():
         for face in range(44):
@@ -975,6 +975,37 @@ def test_library_saves_new_topics_and_preserves_the_selected_spread(postgres_url
         assert mismatch.json()["plan"]["library"]["scene"] == tarot_library.ROXY_SCENE
 
 
+def test_paid_h5_keeps_the_original_preview_release_on_resume(postgres_url, monkeypatch):
+    settings = mira_settings(postgres_url, wallet_port=8001)
+    root = "http://127.0.0.1:8001/api/tarot/"
+    scene = tarot_library.SCENES["reunion_chance"]
+    picks = [{"id": i, "reversed": i == 18} for i in (4, 2, 18, 9)]
+    positions = [{"th": f"ตำแหน่ง {i}", "zh": f"位置{i}"} for i in range(1, 5)]
+    snapshots = []
+    with TestClient(create_app(settings), base_url=root) as client:
+        for i, (version, after) in enumerate((("v8.1", "v9"), ("v9", "v8.1")), 1):
+            monkeypatch.setattr(tarot_library, "H5_PREVIEW_VERSION", version)
+            ref = {"request_key": f"{i:032x}", "report_id": f"MIRA-H5-RESUME-{i}", "revision": 1}
+            body = {"question": scene["question"][1], "language": "zh", "draw_reference": ref}
+            analysis = {**body, "spread_options": {"reunion": positions}}
+            path = "question-analysis?entry=h5"
+            plan = client.post(path, json=analysis).json()["plan"]
+            assert plan["library"]["version"] == version
+            monkeypatch.setattr(tarot_library, "H5_PREVIEW_VERSION", after)
+            assert client.post(path, json=analysis).json()["plan"] == plan
+            save = {**ref, "picked_cards": picks}
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                assert list(pool.map(lambda _: client.post("draw-drafts", json=save).status_code, range(2))) == [204, 204]
+            report = {**body, "topic": "general", "spread_id": "reunion", "cards": picks}
+            preview = client.post("readings", json=report).json()
+            assert len(preview["card_previews"]) == 4 and ("card_titles" in preview) == (version == "v9")
+            assert "reading" not in preview and "synthesis" not in preview
+            snapshots.append((report, preview))
+    with TestClient(create_app(settings), base_url=root) as restarted:
+        for report, previous in snapshots:
+            assert restarted.post("readings", json=report).json() == previous
+
+
 def test_frozen_library_version_survives_upgrade_concurrent_save_and_rollback(postgres_url, monkeypatch):
     settings = mira_settings(postgres_url)
     scene = tarot_library.SCENES["reunion_chance"]
@@ -1421,16 +1452,14 @@ def test_mira_stream_repairs_only_bad_parts_and_preserves_preview(postgres_url, 
 
 
 @pytest.mark.parametrize("reading_language", ["th", "zh"])
-def test_mira_report_continues_the_original_preview_only_once(postgres_url, monkeypatch, reading_language,
+def test_mira_report_continues_the_original_preview_only_once(postgres_url, reading_language,
                                                              continuation_writer):
     assert not mira_settings(postgres_url).providers
-    monkeypatch.setattr("backend.tests.postgres_fixture.dotenv_values", lambda _: {})
-    monkeypatch.setenv("TAROT_REPORT_PROVIDER", "openai")
-    monkeypatch.setenv("OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://writer.example/v1")
-    monkeypatch.setenv("OPENAI_MODEL", "test")
-    monkeypatch.setenv("TAROT_CHECKOUT_ENABLED", "true")
-    settings = mira_settings(postgres_url, ai_report=True)
+    with pytest.raises(RuntimeError, match="Only simulated model responses"):
+        mira_settings(postgres_url, ai_report=True)
+    # continuation_writer supplies an offline response. Never enable the live fixture.
+    settings = replace(mira_settings(postgres_url), tarot_report_provider="openai",
+                       providers={"openai": ProviderConfig(key="fixture", base_url="https://writer.invalid/v1", model="test")})
     assert list(settings.providers) == ["openai"] and not settings.tarot_checkout_enabled
     assert settings.database_url == postgres_url and settings.app_env == "development"
     reference = {"request_key": "fe" * 16, "report_id": "MIRA-LOCAL-FULL", "revision": 1}
@@ -1474,21 +1503,39 @@ def test_mira_report_continues_the_original_preview_only_once(postgres_url, monk
             assert not db.execute("SELECT 1 FROM life_card_payments").fetchone()
 
 
-@pytest.mark.parametrize("entry,lang,repair,scene", [
-    ("mira", "zh", False, None), ("mira", "th", True, None),
-    ("mira", "zh", True, "stream"),
-    *((entry, lang, repair, scene) for entry in ("mira", "h5") for lang, repair, scene in (
+@pytest.mark.parametrize("entry,lang,repair,scene,handoff", [
+    ("mira", "zh", False, None, None), ("mira", "th", True, None, None),
+    ("mira", "zh", True, "stream", None),
+    ("h5", "zh", False, "long_term_fit", None), ("h5", "th", False, "long_term_fit", None),
+    ("h5", "th", False, "long_term_fit", "early"),
+    ("h5_v9", "zh", False, "long_term_fit", None), ("h5_v9", "th", False, "long_term_fit", None),
+    ("h5_v9", "th", False, "long_term_fit", "early"),
+    ("h5_v9", "zh", False, "love_next_3_months", "timeout"),
+    ("h5_v9", "zh", True, "love_next_3_months", None), ("h5_v9", "th", False, "love_next_3_months", None),
+    ("h5", "zh", True, "roxy_general", "during"),
+    ("h5", "zh", False, "roxy_general", "outage"),
+    ("h5", "zh", "recover", "roxy_general", "during"),
+    ("h5", "zh", "recover", "roxy_general", "before_paid"),
+    ("mira", "zh", "recover", "roxy_general", None),
+    ("mira", "zh", "overflow", "roxy_general", None),
+    ("mira", "zh", "exhaust", "roxy_general", None),
+    ("h5", "zh", False, "love_next_3_months", "timeout"),
+    *((entry, lang, repair, scene, None) for entry in ("mira", "h5") for lang, repair, scene in (
         ("zh", False, "roxy_general"), ("th", True, "roxy_general"),
         ("zh", True, "love_next_3_months"), ("th", False, "love_next_3_months"),
     )),
 ])
-def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, entry, lang, repair, scene):
+def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, entry, lang, repair, scene, handoff):
     from backend.tests.mira_model_fixture import three_paragraph_draft
     from backend.app.tarot_readings import MIRA_THREE, TarotReadings
     from backend.tests.test_tarot_readings import COPIES, FULL_CARD_PROSE, FULL_NEXT_STEP, GUIDANCE, SYNTHESES
 
+    v9_preview = entry == "h5_v9"
+    if v9_preview:
+        entry = "h5"
     origin = "http://127.0.0.1:8001"
     settings = replace(mira_settings(postgres_url, wallet_port=8001), tarot_sunlands_amount=3200,
+                       tarot_line_pay_enabled=handoff != "early",
                        tarot_prepare_enabled=entry == "h5", tarot_prepare_percent=100,
                        tarot_report_provider="openai", providers={"openai": ProviderConfig(
                            key="test-key", base_url="https://fixture.invalid", model="gpt-6.1-sol")})
@@ -1498,18 +1545,22 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
     stream = scene == "stream"
     if stream:
         scene = "roxy_general"
-    matched = scene == "love_next_3_months"
+    matched = scene in ("love_next_3_months", "long_term_fit")
+    spread = tarot_library.SCENES[scene]["spread"] if matched else "timeline"
+    if scene == "long_term_fit":
+        picks = [{"id": i, "reversed": r} for i, r in ((9, False), (18, False), (12, True))]
     # In the Thai matched case the reader changes language after drawing in Chinese.
     draw_language = "zh" if matched else lang
     question = tarot_library.SCENES[scene]["question"][int(draw_language == "zh")] if matched else FRIEND_QUESTIONS[lang]
     data = {"question": question, "language": draw_language, "draw_reference": reference}
-    report = {**data, "language": lang, "spread_id": "timeline", "topic": "general", "cards": picks}
+    report = {**data, "language": lang, "spread_id": spread, "topic": "general", "cards": picks}
     positions = [{"zh": zh, "th": th} for zh, th in (("过去", "อดีต"), ("现在", "ปัจจุบัน"), ("未来", "อนาคต"))]
     cards = [{**pick, "keyword": COPIES[lang][3], "interpretation": prose}
              for pick, prose in zip(picks, FULL_CARD_PROSE[lang], strict=True)]
     if scene:
         cards = three_paragraph_draft(lang, picks)["cards"]
     calls, release, waiting = [], Event(), Event()
+    fail_after_payment = Event()
 
     class Stream(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -1517,7 +1568,9 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
                      "synthesis": SYNTHESES[lang], "next_step": FULL_NEXT_STEP[lang], "guidance": GUIDANCE[lang]}
             if scene:
                 draft = three_paragraph_draft(lang, picks)
-            if repair:
+            if repair == "overflow":
+                draft["cards"][1]["interpretation"] = "长" * 521
+            elif repair:
                 draft["cards"][1]["interpretation"] = FULL_CARD_PROSE[lang][1] if scene else preview["card_previews"][1]
             raw = json.dumps(draft, ensure_ascii=False)
             boundary = raw.index('}, {') + 2
@@ -1528,7 +1581,7 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
                 choice = {"finish_reason": "stop" if index else None, "delta": {"content": fragment}}
                 yield f"data: {json.dumps({'choices': [choice]})}\n\n".encode()
 
-    def respond(request):
+    async def respond(request):
         payload = json.loads(request.content)
         model_input = json.loads(payload["messages"][1]["content"])
         if stream and model_input["tarot_phase"] == "preview":
@@ -1540,6 +1593,12 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(public)}}]})
         assert payload["reasoning_effort"] == "medium"
         calls.append(model_input)
+        if handoff == "timeout" and len(calls) == 1:
+            raise httpx.ReadTimeout("fixture interrupted before first card", request=request)
+        if handoff == "outage" and len(calls) == 1:
+            waiting.set()
+            assert await asyncio.to_thread(fail_after_payment.wait, 12)
+            return httpx.Response(503, json={"error": "temporarily unavailable"})
         if scene:
             assert model_input["report_style"] == MIRA_THREE and model_input["language"] == lang
             assert model_input["frozen_preview"]["headline"] == preview["summary"]
@@ -1547,8 +1606,25 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
             if "correction" not in model_input:
                 assert "three new paragraphs" in payload["messages"][0]["content"]
         if "correction" in model_input:
-            assert model_input["correction"]["fields"] == {"card_2_interpretation": ["cards", 1, "interpretation"]}
-            value = {"card_2_interpretation": cards[1]["interpretation"]}
+            fields = model_input["correction"]["fields"]
+            if repair == "overflow":
+                assert fields == {"card_2_interpretation": ["cards", 1, "interpretation"]}
+                if len(calls) == 2:
+                    raise httpx.ReadTimeout("repair interrupted", request=request)
+                value = {"card_2_interpretation": cards[1]["interpretation"]}
+            elif entry == "mira" and len(calls) >= 3 and repair in ("recover", "exhaust"):
+                assert fields == {"card_2_interpretation": ["cards", 1, "interpretation"]}
+                value = {"card_2_interpretation": FULL_CARD_PROSE[lang][1] if repair == "exhaust"
+                         else cards[1]["interpretation"]}
+            elif len(calls) == 3 and repair == "recover":
+                assert "card_1" not in fields and "card_2" in fields
+                draft = three_paragraph_draft(lang, picks)
+                value = {name: draft["cards"][path[1]] if path[0] == "cards" else draft[name]
+                         for name, path in fields.items()}
+            else:
+                assert fields == {"card_2_interpretation": ["cards", 1, "interpretation"]}
+                value = {"card_2_interpretation": FULL_CARD_PROSE[lang][1] if repair in ("recover", "exhaust")
+                         else cards[1]["interpretation"]}
             return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(value)}}]})
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Stream())
 
@@ -1561,9 +1637,15 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
     with TestClient(create_app(settings), base_url=origin + "/api/tarot/") as client:
         path = ("question-analysis?entry=h5" if entry == "h5" else
                 "question-analysis?library_only=true" + ("&entry=mira" if scene else ""))
-        plan = client.post(path, json={**data, "spread_options": {"timeline": positions}},
-                           headers={"X-Mira-Preview": "stream"} if stream else {})
+        # Create a historical V9 plan, then save cards and unlock under the current release.
+        with monkeypatch.context() as release_patch:
+            if v9_preview:
+                release_patch.setattr(tarot_library, "H5_PREVIEW_VERSION", "v9")
+            plan = client.post(path, json={**data, "spread_options": {spread: positions}},
+                               headers={"X-Mira-Preview": "stream"} if stream else {})
         assert plan.json()["plan"]["library"]["scene"] == (scene or "roxy_general")
+        if matched:
+            assert plan.json()["plan"]["library"]["version"] == ("v9" if v9_preview else "v8.1")
         assert plan.json()["plan"].get("report_style") == (MIRA_THREE if scene else None)
         assert client.post("draw-drafts", json={**reference, "picked_cards": picks}).status_code == 204
         if draw_language != lang:
@@ -1576,9 +1658,19 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
         if matched:
             other = {**reference, "request_key": "bc" * 16, "report_id": "MIRA-OLD-STATIC"}
             assert client.post("question-analysis?library_only=true", json={
-                **data, "draw_reference": other, "spread_options": {"timeline": positions}}).status_code == 200
+                **data, "draw_reference": other, "spread_options": {spread: positions}}).status_code == 200
             assert client.post("draw-drafts", json={**other, "picked_cards": picks}).status_code == 204
-            assert client.post("readings?library_only=true", json={**report, "draw_reference": other}).json() == preview
+            old = client.post("readings?library_only=true", json={**report, "draw_reference": other}).json()
+            if v9_preview:
+                assert old["card_previews"] != preview["card_previews"] and "card_titles" not in old
+                assert all(len(text.split("\n\n")) == 2 for text in preview["card_previews"])
+                assert len(preview["card_titles"]) == len(picks)
+                if scene == "long_term_fit" and lang == "zh":
+                    assert preview["card_titles"][1] == "对方想和你走下去，却拿不准你的心意"
+                    assert preview["card_previews"][0].startswith("隐者独自站在山顶")
+                    assert preview["card_previews"][2].endswith("也得由你先想清楚每一步呢？")
+            else:
+                assert old == preview
             with Storage(postgres_url).connect() as db:
                 assert db.execute("SELECT count(reading) AS n FROM tarot_report_previews WHERE report_id=%s",
                                   (key["report_id"],)).fetchone()["n"] == 0
@@ -1594,6 +1686,8 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
                 with TestClient(create_app(replace(settings, providers={})), base_url=origin + "/api/tarot/") as offline:
                     assert offline.get("payment", params={"report_id": key["report_id"]}).json()["enabled"] is False
                     assert offline.post("payment", json=payload).json()["code"] == "provider_unconfigured"
+        if handoff == "early":
+            payload["prefetch"] = True
         opened = client.post(payment_path, json=payload)
         assert opened.status_code == 200, opened.text
         assert "card_progress" not in client.post("payment/status", json=key).json() and not calls
@@ -1601,33 +1695,155 @@ def test_mira_paid_cards_arrive_before_final_report(postgres_url, monkeypatch, e
             service = TarotReadings(Storage(postgres_url), settings, asyncio.Semaphore(1))
             assert not service.due_checkout_jobs([], 1)
             assert service.checkout_input(service.store.hash(key["request_key"])) is None
+        signal = {**key, "method": payload["method"], "order_reference": opened.json()["order_reference"]}
+        if entry == "mira":
+            assert client.post("payment/handoff", json=signal).status_code == 204
+            assert not calls
+        if handoff:
+            assert client.post("payment/handoff", json=signal, headers={"Origin": "https://other.invalid"}).status_code == 403
+            for invalid in ({"request_key": "ff" * 16}, {"order_reference": "0" * 12}, {"method": "FM_ANTOM_LINEPAY"}):
+                assert client.post("payment/handoff", json={**signal, **invalid}).status_code == 204
+            assert not service.due_formal_jobs([], 1) and not calls
+            assert client.post("payment/handoff", json=signal).status_code == 204
+            if handoff == "timeout":
+                # Resume from PostgreSQL in a new worker without another wallet navigation or status poll.
+                deadline = monotonic() + 6
+                job = None
+                while monotonic() < deadline:
+                    rows = service.due_formal_jobs([], 1)
+                    if rows and json.loads(rows[0]["recovery"]).get("attempts") == 1:
+                        job = rows[0]
+                        break
+                    sleep(.05)
+                assert job and job["unpaid"] and len(calls) == 1
+                client.portal.call(service.dispatch_formal_jobs)
+            assert waiting.wait(6)
+            assert client.post("payment/handoff", json=signal).status_code == 204
+            if handoff in ("early", "timeout"):
+                release.set()
+                deadline = monotonic() + 6
+                while monotonic() < deadline:
+                    with service.store.connect() as db:
+                        ready = db.execute("SELECT reading FROM tarot_report_previews WHERE report_id=%s AND reading IS NOT NULL",
+                                           (key["report_id"],)).fetchone()
+                    if ready:
+                        break
+                    sleep(.05)
+                assert ready and ready["reading"]["language"] == lang
+                assert client.post("payment/handoff", json=signal).status_code == 204
+            pending = client.post("payment/status", json=key).json()
+            assert pending["state"] == "pending" and not {"reading", "card_progress", "claim_code"} & pending.keys()
+            assert client.post("readings?library_only=true", json=report).json() == preview
+            with service.store.connect() as db:
+                assert db.execute("SELECT paid_reading FROM tarot_receipts WHERE report_id=%s",
+                                  (key["report_id"],)).fetchone()["paid_reading"] is None
+            assert len(calls) == 1 + int(handoff == "timeout")
+        if handoff == "before_paid":
+            release.set()
+            deadline = monotonic() + 6
+            while monotonic() < deadline:
+                with service.store.connect() as db:
+                    due = db.execute("""
+                        SELECT 1 FROM bazi_reports WHERE cache_key LIKE 'tarot-formal:%'
+                        AND payload::jsonb->>'paid_continuation'='true' AND retry_after<=extract(epoch from now())
+                    """).fetchone()
+                if due:
+                    break
+                sleep(.1)
+            assert due and not service.due_formal_jobs([], 1)
+            assert client.post("payment/handoff", json=signal).status_code == 204
+            assert client.post("payment/status", json=key).json()["state"] == "pending"
+            assert len(calls) == 2
         returned = client.post(opened.json()["redirect_url"], headers={"Origin": origin}, follow_redirects=False)
         token, = parse_qs(urlsplit(returned.headers["Location"]).fragment)["payment-return"]
         try:
+            if handoff == "before_paid":
+                assert not service.due_formal_jobs([], 1)
             initial = client.post("payment/status?check=true", json=key).json()
-            assert initial["state"] == "paid_generating" and not initial["card_progress"]["cards"]
+            if handoff in ("early", "timeout"):
+                assert initial["state"] == "paid" and initial["reading"] == ready["reading"]
+                restored = client.post("payment/status", json={"report_id": key["report_id"], "return_token": token}).json()
+                assert restored["reading"] == initial["reading"]
+                assert len(calls) == 1 + int(handoff == "timeout")
+                return
+            assert initial["state"] == "paid_generating"
+            if not handoff:
+                assert not initial["card_progress"]["cards"]
+            if handoff == "outage":
+                waiting.clear()
+                # Fail the handoff only once the verified checkout poll has joined the in-flight task.
+                sleep(.8)
+                assert client.post("payment/status", json=key).json()["state"] == "paid_generating"
+                fail_after_payment.set()
+                deadline = monotonic() + 7
+                while not waiting.is_set() and monotonic() < deadline:
+                    state = client.post("payment/status", json=key).json()
+                    assert state["state"] == "paid_generating", state
+                    # Match the initial H5 poll interval without exhausting the per-report budget.
+                    waiting.wait(min(1, max(0, deadline - monotonic())))
+                assert len(calls) == 2
             assert waiting.wait(6)
-            interim = client.post("payment/status", json=key).json()
+            interim = initial if handoff == "before_paid" else client.post("payment/status", json=key).json()
             assert interim["state"] == "paid_generating" and "reading" not in interim
             progress = interim["card_progress"]
             separator = "\n\n" if scene else " " if lang == "th" else ""
-            assert progress["cards"] == [{**cards[0], "interpretation": separator + cards[0]["interpretation"]}]
+            first_card = {**cards[0], "interpretation": separator + cards[0]["interpretation"]}
+            if v9_preview:
+                assert progress["card_titles"] == preview["card_titles"]
+                first_card["keyword"] = preview["card_titles"][0]
+            assert progress["cards"] == [first_card]
             assert progress["card_previews"] == preview["card_previews"]
             assert client.post("readings?library_only=true", json=report).json() == preview
             assert "card_progress" not in client.post("payment/status", json={**key, "request_key": "ae" * 16}).json()
             restored = client.post("payment/status", json={"report_id": key["report_id"], "return_token": token}).json()
-            assert restored["card_progress"] == progress and restored["report"]["language"] == lang
+            if handoff != "before_paid":
+                assert restored["card_progress"] == progress and restored["report"]["language"] == lang
         finally:
             release.set()
+        if entry == "mira" and repair in ("recover", "overflow", "exhaust"):
+            # The isolated wallet has no background scanner. Drive the real dispatcher without a browser.
+            for attempt in range(1, 6 if repair == "exhaust" else 2):
+                deadline = monotonic() + 12
+                while monotonic() < deadline:
+                    with service.store.connect() as db:
+                        job = db.execute("""
+                            UPDATE bazi_reports SET retry_after=0 WHERE cache_key LIKE 'tarot-formal:%%'
+                            AND split_part(cache_key, ':', 3)=%s AND retry_after>0
+                            AND payload::jsonb->>'attempts'=%s RETURNING cache_key
+                        """, (key["report_id"], str(attempt))).fetchone()
+                    if job:
+                        break
+                    sleep(.1)
+                assert job and len(calls) == attempt + 1
+                if repair == "overflow":
+                    saved = service.formal_for_receipt(service.store.hash(key["request_key"]))["frozen_cards"]
+                    assert "paid" not in saved["1"]
+                    assert saved["2"]["paid"]["interpretation"] == "\n\n" + cards[2]["interpretation"]
+                deadline = monotonic() + 6
+                while len(calls) == attempt + 1 and monotonic() < deadline:
+                    client.portal.call(service.dispatch_formal_jobs)
+                    sleep(.1)
         deadline = monotonic() + 6
         while monotonic() < deadline:
             result = client.post("payment/status", json=key).json()
             if result["state"] != "paid_generating":
                 break
-            sleep(.05)
+            sleep(.2 if repair in ("recover", "exhaust") else .05)
+        if repair == "exhaust":
+            assert result["state"] == "paid_report_failed" and result["report_resolution"] == "manual_review"
+            assert result["card_progress"]["cards"] == [first_card]
+            assert client.post("payment/status?retry_report=true", json=key).json() == result
+            assert len(calls) == 7
+            return
         assert result["state"] == "paid", result
-        assert len(calls) == 1 + int(repair)
+        restored = client.post("payment/status?restore_draw=true", json=key).json()
+        assert restored["report"]["cards"] == picks and restored["reading"] == result["reading"]
+        assert client.post("payment/status?restore_draw=true", json={**key, "request_key": "ae" * 16}).json() == {"state": "none"}
+        assert len(calls) == (3 if repair in ("recover", "overflow") else 1 + int(repair) + int(handoff == "outage"))
         assert result["reading"]["cards"][0]["interpretation"] == preview["card_previews"][0] + progress["cards"][0]["interpretation"]
+        if v9_preview:
+            assert [card["keyword"] for card in result["reading"]["cards"]] == preview["card_titles"]
+            assert client.post("readings?library_only=true", json=report).json() == preview
         if scene:
             assert result["reading"]["report_style"] == MIRA_THREE and "translation" not in result["reading"]
             assert result["reading"]["guidance"] == three_paragraph_draft(lang, picks)["guidance"]

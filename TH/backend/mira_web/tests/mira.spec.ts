@@ -54,6 +54,68 @@ async function stubContinuation(page: Page, rejectFirst = false) {
   return requests
 }
 
+test.describe('mobile touch', () => {
+  test.use({ hasTouch: true, viewport: { width: 393, height: 672 } })
+
+  test('swiping from a card after the first pick moves both ways without selecting', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Dispatch native touch moves through CDP')
+    const session = await page.context().newCDPSession(page)
+    const card = page.locator(center)
+    const picked = page.locator('[data-filled="true"]')
+    await card.tap()
+    await expect(picked).toHaveCount(1)
+    const first = await card.getAttribute('data-slot')
+    for (const direction of [-1, 1]) {
+      const { x, y, width, height } = (await card.boundingBox())!
+      for (let i = 0; i <= 6; i++) {
+        await session.send('Input.dispatchTouchEvent', {
+          type: i ? 'touchMove' : 'touchStart',
+          touchPoints: [{ x: x + width / 2 + direction * i * 18, y: y + height / 2 + i }],
+        })
+      }
+      await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      await expect(picked).toHaveCount(1)
+      if (direction < 0) await expect(card).not.toHaveAttribute('data-slot', first!)
+      else await expect(card).toHaveAttribute('data-slot', first!)
+    }
+    await card.tap()
+    await expect(picked).toHaveCount(2)
+    await card.tap()
+    await expect(action(page, 'ask-stage')).toBeEnabled()
+  })
+
+  test('suggestions focus the question and the keyboard leaves the input and payment visible', async ({ page }) => {
+    for (let i = 0; i < 3; i++) await page.locator(center).tap()
+    await action(page, 'ask-stage').tap()
+    const suggestion = page.locator('.mn-question-choice:visible').first()
+    const question = page.locator('#mn-initial-question')
+    await suggestion.tap()
+    await expect(question).toBeFocused()
+    await expect(question).toHaveValue((await suggestion.textContent())!)
+    await page.setViewportSize({ width: 393, height: 301 })
+    await expect(question).toBeInViewport({ ratio: 1 })
+    await expect(action(page, 'submit-question')).toBeInViewport({ ratio: 1 })
+    await page.keyboard.insertText(' ขอรายละเอียด')
+    await expect(question).toHaveValue(/ขอรายละเอียด$/)
+    await page.setViewportSize({ width: 393, height: 672 })
+    await action(page, 'submit-question').tap()
+    const input = page.locator('#mn-own-question')
+    await input.tap()
+    await expect(input).toBeFocused()
+    await page.setViewportSize({ width: 393, height: 285 })
+    await expect(input).toBeInViewport({ ratio: 1 })
+    await expect(input).toBeFocused()
+    await expect(input).toBeEditable()
+    await page.keyboard.insertText('ถามต่อ')
+    await expect(input).toHaveValue('ถามต่อ')
+    await expect(action(page, 'send')).toBeInViewport({ ratio: 1 })
+    await expect(action(page, 'checkout')).toBeInViewport({ ratio: 1 })
+    await expect(page.locator('.mn-dock-actions button')).toHaveCount(1)
+    await page.setViewportSize({ width: 393, height: 672 })
+    await expect(input).toHaveValue('ถามต่อ')
+  })
+})
+
 test('drag, keyboard draw, language switch, follow-ups and LINE', async ({ page }) => {
   const requests = await stubContinuation(page)
   const card = page.locator(center)
@@ -92,12 +154,17 @@ test('drag, keyboard draw, language switch, follow-ups and LINE', async ({ page 
     await expect(page.locator('.mn-typing')).toHaveCount(0)
   }
   await expect(page.locator('.mn-closeout')).toBeVisible()
+  await expect(page.locator('.mn-closeout button')).toHaveCount(1)
+  await expect(page.locator('.mn-closeout-guide')).toHaveText(words.zh.offerGuide(words.zh.unlock))
+  await expect(action(page, 'checkout')).toBeInViewport({ ratio: 1 })
   await expect(page.locator('.mn-compose')).toBeHidden()
-  await action(page, 'closeout-line').click()
+  await action(page, 'closeout-line').press('Enter')
   await expect(page.locator('.mn-line-direct')).toHaveAttribute('href', lineUrl)
+  await expect(page.getByRole('img', { name: words.zh.lineQrAlt })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(action(page, 'closeout-line')).toBeFocused()
-  await action(page, 'closeout-buy').click()
+  await action(page, 'checkout').click()
+  await expect(page.locator('#mn-checkout-sheet[open]')).toBeVisible()
   expect(requests).toHaveLength(0)
   await action(page, 'generate-report').click()
   await expect(page.locator('[data-remainder]:visible')).toHaveCount(3)
@@ -111,30 +178,19 @@ test('drag, keyboard draw, language switch, follow-ups and LINE', async ({ page 
   await action(page, 'checkout').click()
   await expect(page.locator('[data-remainder]:visible')).toHaveCount(3)
   expect(requests).toHaveLength(1)
-  await expect(action(page, 'closeout-buy')).toBeHidden()
+  await expect(page.locator('.mn-closeout-guide')).toHaveCount(0)
   await expect(action(page, 'closeout-line')).toBeVisible()
 })
 
 test('Thai conversation and remaining free questions survive refresh without a second draw', async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('lang', 'th')
   const calls: string[] = []
-  await page.route('**/api/tarot/draw-drafts', route => {
-    calls.push('draw')
-    return route.fulfill({ status: 204 })
-  })
-  await page.route('**/api/tarot/question-analysis?*', route => {
-    calls.push('question')
-    const { question, spread_options } = route.request().postDataJSON()
-    return route.fulfill({ json: { spread_id: 'universal', plan: {
-      source: 'library', core_question: question, library: { scene: 'roxy_general', topic: 'general' },
-      ai_preview: true, positions: spread_options.universal.map((name: object) => ({ name })),
-    } } })
-  })
-  await page.route('**/api/tarot/readings?library_only=true', route => {
-    const { language } = route.request().postDataJSON()
-    calls.push(language)
-    const report = { source: 'word', language, summary: 'ลองคุยกัน', card_previews: ['ก', 'ข', 'ค'], base_meanings: ['หนึ่ง', 'สอง', 'สาม'] }
-    return route.fulfill({ contentType: 'text/event-stream', body: 'data: ' + JSON.stringify({ type: 'result', report }) + '\n\n' })
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/draw-drafts')) calls.push('draw')
+    if (path.endsWith('/question-analysis')) calls.push('question')
+    if (path.endsWith('/readings')) calls.push(request.postDataJSON().language)
+    if (path.endsWith('/mira/chat')) calls.push('chat-' + request.postDataJSON().message.index)
   })
   await reveal(page, 'universal')
   await page.locator('#mn-initial-question').fill('เขายังรักฉันอยู่ไหม')
@@ -158,7 +214,11 @@ test('Thai conversation and remaining free questions survive refresh without a s
   await expect(page.locator('.mn-reply')).toHaveCount(2)
   await expect(input).toBeHidden()
   await expect(page.locator('.mn-closeout')).toBeVisible()
-  expect(calls).toEqual(['draw', 'question', 'th'])
+  await expect(page.locator('.mn-closeout-guide')).toHaveText(words.th.offerGuide(words.th.unlock))
+  await expect(page.locator('.mn-closeout button')).toHaveCount(1)
+  await expect(action(page, 'closeout-line')).toBeVisible()
+  await expect(action(page, 'checkout')).toContainText(words.th.unlock)
+  expect(calls).toEqual(['draw', 'question', 'zh', 'th', 'chat-0', 'chat-1'])
 })
 
 test('the composer stays hidden when opening advice after the last follow-up', async ({ page }) => {
@@ -207,21 +267,18 @@ test('small Thai screen, four streamed cards and unlocking from advice', async (
   await page.locator('.mn-question-choice:visible').first().click()
   const submit = page.locator('.mn-initial-form [type="submit"]')
   await expect(submit).toBeInViewport({ ratio: 0.95 })
+  await page.locator('#mn-initial-question').fill('ฉันกับเพื่อนเก่าผิดใจกันเรื่องงานประดิษฐ์ วันพรุ่งนี้ควรเริ่มอธิบายเรื่องนี้อย่างไรดี')
   await submit.click()
-  const line = action(page, 'line')
-  await expect(line).toBeInViewport({ ratio: 1 })
-  await expect(line).toHaveAccessibleName(new RegExp(words.th.dockLine))
+  await expect(action(page, 'line')).toHaveCount(0)
+  await expect(page.locator('.mn-dock-actions button')).toHaveCount(1)
   await expect(action(page, 'checkout')).toBeInViewport({ ratio: 1 })
-  await line.press('Enter')
-  const sheet = page.getByRole('dialog', { name: words.th.lineTitle })
-  const direct = sheet.getByRole('link', { name: words.th.lineDirect })
-  await expect(direct).toHaveAttribute('href', lineUrl)
-  await expect(direct).toBeInViewport({ ratio: 1 })
-  await expect(sheet.getByRole('img', { name: words.th.lineQrAlt })).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(line).toBeFocused()
   await expect(page.locator('.mn-card-row:visible')).toHaveCount(4)
   await expect(page.locator('.mn-compose')).toBeVisible()
+  const offer = page.locator('.mn-purchase-bubble')
+  await expect(offer.locator('.mn-purchase-copy')).toHaveText(words.th.offerBody(4))
+  await expect(offer.locator('.mn-purchase-guide')).toHaveText(words.th.offerGuide(words.th.unlock))
+  await expect(offer.locator('button')).toHaveCount(0)
+  await expect(action(page, 'checkout')).toContainText(words.th.unlock)
   await action(page, 'cards').click()
   await expect(page.locator('#mn-checkout-sheet[open]')).toBeVisible()
   await expect(page.locator('.mn-payment-methods')).toBeHidden()
@@ -231,7 +288,9 @@ test('small Thai screen, four streamed cards and unlocking from advice', async (
   expect(requests).toHaveLength(1)
   await expect(page.locator('.mn-card-readings')).toHaveCount(1)
   await expect(page.locator('.mn-card-mask:visible')).toHaveCount(0)
-  await expect(page.locator('.mn-purchase-offer')).toBeHidden()
+  await expect(offer.locator('.mn-purchase-guide')).toHaveCount(0)
+  await expect(page.locator('.mn-purchase-copy')).toHaveText(words.th.purchaseDone)
+  await expect(action(page, 'checkout')).toHaveAttribute('data-opens-payment', 'false')
   await expect(page.locator('#mn-own-question')).toBeEditable()
   await expect(page.locator('.mn-input-dock')).toBeInViewport()
   expect(
@@ -261,19 +320,23 @@ for (const spread of Object.keys(spreads) as Spread[]) {
     if (special[spread]) await stubContinuation(page)
     const language = spread === 'mind' ? 'th' : 'zh'
     await page.locator(`[data-locale="${language}"]`).click()
+    const options: string[] = []
+    page.on('request', req => {
+      if (req.method() === 'GET' && req.url().includes('/api/tarot/payment?entry=mira')) options.push(req.url())
+    })
     const cards = await reveal(page, spread)
     const picks = cards.map(({id, reversed}) => ({id: libraryCardId[id], reversed}))
     const requests: string[] = []
-    const options: string[] = []
     page.on('request', req => {
       if (req.method() === 'POST' && !req.url().endsWith('/api/tarot/activity')) requests.push(new URL(req.url()).pathname)
-      if (req.method() === 'GET' && req.url().includes('/api/tarot/payment?entry=mira')) options.push(req.url())
     })
     const preview = (lang: string) => page.waitForResponse(res =>
       res.url().endsWith('/readings?library_only=true') && res.request().postDataJSON().language === lang)
     const zh = preview('zh')
     let th = special[spread] ? preview('th') : undefined
-    await page.locator('#mn-initial-question').fill(words[language].questionExamples[index])
+    // A matched V13 preset has two saved previews. Use an uncovered question to exercise streaming.
+    await page.locator('#mn-initial-question').fill(special[spread] ? words[language].questionExamples[index]
+      : '未来三个月，我和朋友合作做手工模型时意见相左，该怎么重新分工？')
     await page.locator('.mn-initial-form [type="submit"]').click()
     await expect(page.locator('.mn-chat-shell')).toHaveAttribute('data-library-scene', scene)
     for (const lang of ['zh', 'th'] as const) {
@@ -528,7 +591,7 @@ test('Mira streams accepted cards independently, resumes and switches language o
   await expect(page.locator('[data-card-part="1"]')).toBeHidden()
   await expect(page.locator('[data-card-part="2"]')).toBeVisible()
   await expect(action(page, 'checkout')).toBeDisabled()
-  await page.getByRole('button', { name: words.zh.retry }).click()
+  await page.getByRole('button', { name: words.zh.resumePreview }).click()
   await expect(page.locator('.mn-insight')).toHaveText('先从家门口附近找起。')
   await expect(page.locator('[data-card-part="1"]')).toHaveText('检查车底。')
   await expect(action(page, 'checkout')).toBeEnabled()

@@ -3,6 +3,11 @@ body.report-v9[data-view="report"]{background-color:#2e1351;background-image:rad
 body.report-v9[data-view="report"] .site-header{background:#2f134ac9;border-bottom-color:#f1d6a52b}
 body.report-v9 .report-v5-shell.report-story-shell{width:calc(100% - 28px);max-width:480px;margin:18px auto 30px;overflow-wrap:anywhere}
 body.report-v9 .report-story-shell.has-purchase-bar{padding-bottom:calc(115px + env(safe-area-inset-bottom,0px))}
+/* The chapters already leave 28px below the summary. Keep extra room for multi-line payment notices. */
+body.report-v9:has(.report-purchase-bar > .primary:only-child) .report-story-shell:has(.tarot-reading-preview-mask){
+  margin-bottom:0;
+  padding-bottom:calc(60px + env(safe-area-inset-bottom,0px));
+}
 body.report-v9 .report-story-shell .flow-nav{margin-bottom:20px}
 body.report-v9 .report-story-shell .report-cover{padding:7px 0 0;margin:0 0 27px;text-align:center}
 body.report-v9 .report-cover>.eyebrow{color:#e1c69b;letter-spacing:.12em;font-size:10px;margin-bottom:12px}
@@ -115,6 +120,13 @@ body.report-v9 .report-story-shell .chapter-answer--masked>p {
   mask-image:linear-gradient(to bottom,
     #000 calc(100% - var(--chapter-mask-overlap) - 7px),
     transparent calc(100% - var(--chapter-mask-overlap)));
+}
+/* The approved static lead is public through its final line. Only the placeholder below is blurred. */
+body.report-v9 .report-story-shell .chapter-answer--masked[data-complete-preview] {
+  --chapter-mask-overlap:0px;
+}
+body.report-v9 .report-story-shell .chapter-answer--masked[data-complete-preview]>p {
+  mask-image:none;
 }
 body.report-v9 .report-story-shell .chapter-half-mask {
   grid-row:3;

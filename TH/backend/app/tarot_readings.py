@@ -20,8 +20,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
-from pydantic import Field, StrictBool, ValidationError, model_serializer, model_validator
-from pydantic_core import from_json
+from pydantic import AfterValidator, Field, StrictBool, ValidationError, ValidationInfo, model_serializer, model_validator
+from pydantic_core import PydanticKnownError, from_json
 
 from .bazi_reports import (BaziReports, InvalidBaziReport, language_matches, replace_report_fields,
                            report_progress_context, report_progress_publication_allowed, report_timing_context,
@@ -30,6 +30,7 @@ from .schemas import Input
 from .life_card_payments import LifeCardPayments
 from .tarot_analytics import VISITOR_HEADER, VISITOR_PATTERN, log_tarot_timing, tarot_origin
 from . import tarot_library
+from .tarot_library import open_report
 
 CHECKOUT_JOB_PREFIX = "tarot-checkout:"
 MIRA_THREE = "mira_three_paragraphs"
@@ -39,7 +40,13 @@ TAROT_REPLACEMENT_SAVED = "tarot_report_replacement_saved"
 FORMAL_REPORT_JOB_PREFIX = "tarot-formal:"
 FORMAL_OWNER_PREFIX = "formal:"
 FORMAL_GENERATION_ATTEMPTS = 2
+CONTINUATION_FAILURES = {"tarot_continuation_length", "tarot_prose"}
 FORMAL_RETRY_DELAY = 2
+PAID_FAST_ATTEMPTS = 3
+PAID_RETRY_DELAYS = (5, 15, 15 * 60, 60 * 60, 6 * 60 * 60)
+PAID_READ_SECONDS = 65
+PAID_GENERATION_SECONDS = 180
+PAID_CHECKOUT_LEASE = PAID_GENERATION_SECONDS + 30
 FORMAL_RETRY_EXHAUSTED = "tarot_report_retry_exhausted"
 FORMAL_GENERATION_FAILED = "tarot_report_generation_failed"
 STAGED_PREVIEW_JOB_PREFIX = "tarot-staged-preview:"
@@ -55,6 +62,16 @@ class FormalReportOwner:
     pid: int
     lock_key: int
     connection: psycopg.Connection
+    paid: bool = False
+
+
+def is_transient_report_error(error, *, paid=True):
+    return isinstance(error, (TimeoutError, httpx.TransportError)) or (
+        isinstance(error, InvalidBaziReport) and str(error) != "model_quota_exhausted" and (
+            error.retry_after is not None or re.fullmatch(r"upstream_status_5\d\d", str(error)) is not None
+            or (paid and str(error) in ("model_rate_limit", "upstream_status_429", "upstream_protocol"))
+        )
+    )
 
 
 class FormalReportOwnershipLost(RuntimeError):
@@ -161,9 +178,10 @@ TH_DURATION = r"(?:\d+|(?:หนึ่ง|สอง|สาม|สี่|ห้�
 TAROT_FUTURE_TIMEFRAME = re.compile(
     rf"(?P<past>(?:过去|過去|此前|最近|近)\s*{ZH_DURATION}(?:\s*(?:之|以)?[内內])?)"
     rf"|(?P<zh>(?:(?:未来|未來|今后|今後|接下来|接下來|往后|往後)(?:的)?\s*{ZH_DURATION}(?:\s*(?:之|以)?[内內])?"
-    rf"|{ZH_DURATION}\s*(?:之|以)?[内內]|下(?:个|個)?(?:星期|季度|周|週|月)|明(?:天|年)|(?:本|这个|這個)(?:星期|月|季度)|今年年底))"
+    rf"|{ZH_DURATION}\s*(?:之|以)?[内內]|(?:本|[这這下][个個]?)(?:星期|季度|[周週]末?|月)|明(?:天|年)|今年年底"
+    rf"|(?<![上每前个個])[周週]末(?!已经|已經|刚|剛|曾)))"
     rf"|(?P<th>(?:(?:ภายใน|ในอีก|อีก)\s*{TH_DURATION}(?:\s*ข้างหน้า)?"
-    rf"|(?:ใน)?\s*{TH_DURATION}\s*ข้างหน้า|(?:สัปดาห์|อาทิตย์|เดือน|ปี)\s*หน้า|พรุ่งนี้))"
+    rf"|(?:ใน)?\s*{TH_DURATION}\s*ข้างหน้า|(?:สัปดาห์|อาทิตย์|เดือน|ปี)\s*(?:หน้า|นี้(?!\s*ที่ผ่านมา))|พรุ่งนี้))"
 )
 TIMEFRAME_POSITIONS = {"timeline": 2, "reunion": 3, "short-term": 1}
 DRAW_SPREAD_WAIT_SECONDS = 6
@@ -211,7 +229,7 @@ QUICK_SPREAD_PATTERNS = (
     )),
 )
 QUICK_SHORT_TERM_WINDOW = re.compile(
-    r"明天|พรุ่งนี้|(?:สัปดาห์|อาทิตย์|เดือน)หน้า|(?:本|这个?|下个?)(?:周|星期|月)"
+    r"明天|พรุ่งนี้|(?:สัปดาห์|อาทิตย์|เดือน)(?:หน้า|นี้)|(?:本|这个?|下个?)(?:周末?|星期|月)|周末"
     r"|(?:未来|接下来)?(?:(?:[1-9]|[一二两三四五六七八九十])(?:天|日)|[1-4一二两三四](?:个)?(?:周|星期))(?:之?内)?"
     r"|(?:ภายใน|ในอีก|อีก|ใน)?(?:(?:[1-9๑-๙]|10|๑๐|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|สิบ)วัน"
     r"|(?:[1-4๑-๔]|หนึ่ง|สอง|สาม|สี่)(?:สัปดาห์|อาทิตย์))(?:ข้างหน้า)?"
@@ -650,7 +668,9 @@ class TarotQuestionPlan(Input):
     @model_validator(mode="after")
     def ordered_positions(self):
         if self.ai_preview is not None and (not self.library or self.report_style != MIRA_THREE
-                                            or self.ai_preview != (self.library.scene == tarot_library.ROXY_SCENE)):
+                                            or (self.library.version not in tarot_library.PAY_AFTER_VERIFY
+                                                and self.ai_preview != (self.library.scene == tarot_library.ROXY_SCENE
+                                                                        or self.library.version in tarot_library.EDITORIAL_VERSIONS))):
             raise ValueError("invalid_preview_plan")
         if (self.source == "library") != (self.library is not None) or (self.report_style and not self.library):
             raise ValueError("invalid_library_plan")
@@ -755,6 +775,7 @@ class MiraDraw(TarotLibraryPicks):
 
 CARD_INTERPRETATION_MIN = 8
 CARD_INTERPRETATION_MAX = 420
+PAID_CARD_MARGIN = 100
 STAGED_PUBLIC_CARD_MAX = CARD_INTERPRETATION_MAX // 2
 HEADLINE_MAX_LENGTH = 160
 
@@ -782,7 +803,23 @@ class TarotPreview(Input):
     cards: list[CardPreview] = Field(min_length=1, max_length=5)
 
 
+def card_text_limit(limit):
+    # Keep the requested length unchanged. Only verified paid output has a tolerance.
+    def validate(text: str, info: ValidationInfo):
+        allowed = limit + (info.context or {}).get("card_margin", 0)
+        if len(text) > allowed:
+            raise PydanticKnownError("string_too_long", {"max_length": allowed})
+        return text
+    return AfterValidator(validate)
+
+
+def card_context(bundle):
+    return {"card_margin": PAID_CARD_MARGIN if bundle.get("_paid_report") else 0}
+
+
 class CardReading(CardInterpretation):
+    interpretation: Annotated[str, card_text_limit(CARD_INTERPRETATION_MAX)] = Field(
+        min_length=CARD_INTERPRETATION_MIN, json_schema_extra={"maxLength": CARD_INTERPRETATION_MAX})
     keyword: str = Field(min_length=2, max_length=50)
 
 
@@ -817,6 +854,19 @@ class MiraStagedStory(MiraStory):
     headline: StagedHeadline
 
 
+class ThaiNarrativeCard(CardReading):
+    interpretation: Annotated[str, card_text_limit(tarot_library.v12.THAI_CARD_LIMIT)] = Field(
+        min_length=CARD_INTERPRETATION_MIN, json_schema_extra={"maxLength": tarot_library.v12.THAI_CARD_LIMIT})
+
+
+class ThaiNarrativeStory(MiraStory):
+    cards: list[ThaiNarrativeCard] = Field(min_length=1, max_length=5)
+
+
+class ThaiStagedNarrative(ThaiNarrativeStory):
+    headline: StagedHeadline
+
+
 class TarotStagedCard(CardInterpretation):
     interpretation: str = Field(min_length=CARD_INTERPRETATION_MIN, max_length=STAGED_PUBLIC_CARD_MAX)
 
@@ -824,6 +874,36 @@ class TarotStagedCard(CardInterpretation):
 class TarotStagedPreview(Input):
     headline: StagedHeadline
     cards: list[TarotStagedCard] = Field(min_length=1, max_length=5)
+
+
+class TarotLibraryOpening(TarotStagedPreview):
+    headline: str = Field(min_length=3, max_length=HEADLINE_MAX_LENGTH)
+    card_titles: list[Annotated[str, Field(min_length=2, max_length=50)]]
+
+
+class LongOpeningCard(TarotStagedCard):
+    interpretation: str = Field(min_length=tarot_library.v13.OPEN_MIN, max_length=tarot_library.v13.OPEN_MAX)
+
+
+class LongOpening(TarotStagedPreview):
+    cards: list[LongOpeningCard] = Field(min_length=1, max_length=5)
+
+
+class LongLibraryOpening(TarotLibraryOpening):
+    cards: list[LongOpeningCard] = Field(min_length=1, max_length=5)
+
+
+class LongCard(CardReading):
+    interpretation: Annotated[str, card_text_limit(tarot_library.v13.FULL_MAX)] = Field(
+        min_length=tarot_library.v13.FULL_MIN, json_schema_extra={"maxLength": tarot_library.v13.FULL_MAX})
+
+
+class LongStory(MiraStagedStory):
+    cards: list[LongCard] = Field(min_length=1, max_length=5)
+
+
+def preview_schema(bundle):
+    return LongOpening if bundle.get("library_version") == tarot_library.v13.VERSION else TarotStagedPreview
 
 
 class TarotContinuation(Input):
@@ -1116,8 +1196,16 @@ def continuation_separator(language, style=None):
     return " " if language == "th" else ""
 
 
-def continuation_capacity(opening, language, style=None):
-    return CARD_INTERPRETATION_MAX - len(opening) - len(continuation_separator(language, style))
+def thai_narrative(bundle):
+    return (bundle.get("library_version") == tarot_library.v12.VERSION
+            and bundle.get("report_style") == MIRA_THREE and bundle["language"] == "th")
+
+
+def continuation_capacity(opening, language, style=None, *, bundle=None):
+    if bundle and bundle.get("library_version") == tarot_library.v13.VERSION:
+        return min(CARD_INTERPRETATION_MAX, tarot_library.v13.FULL_MAX - len(opening) - 2)
+    limit = tarot_library.v12.THAI_CARD_LIMIT if bundle and thai_narrative(bundle) else CARD_INTERPRETATION_MAX
+    return min(CARD_INTERPRETATION_MAX, limit - len(opening) - len(continuation_separator(language, style)))
 
 
 def library_continuation(plan):
@@ -1130,19 +1218,26 @@ def saved_opening(public):
 
 
 def paid_card_progress(formal):
-    """Only the verified receipt may project the saved, contiguous paid suffixes."""
+    """Keep the original contiguous prefix for older clients and index later checked cards by position."""
     public = formal and formal["payload"]
     if not saved_opening(public) or formal["reading"] is not None:
         return None
-    cards = []
+    cards, later = [], {}
     for index, prefix in enumerate(public["card_previews"]):
         saved = formal["frozen_cards"].get(str(index))
-        if not saved or saved["text"] != prefix or not saved.get("paid"):
+        if not saved or saved["text"] != prefix:
             break
-        cards.append({"id": saved["card"]["id"], "reversed": saved["card"]["reversed"],
-                      "keyword": saved["paid"]["keyword"], "interpretation": saved["paid"]["interpretation"]})
+        if saved.get("paid"):
+            card = {"id": saved["card"]["id"], "reversed": saved["card"]["reversed"],
+                    "keyword": saved["paid"]["keyword"], "interpretation": saved["paid"]["interpretation"]}
+            if index == len(cards):
+                cards.append(card)
+            else:
+                later[str(index)] = card
     return {"language": public["language"], "headline": public["summary"],
-            "card_previews": public["card_previews"], "cards": cards}
+            "card_previews": public["card_previews"], "cards": cards,
+            **({"additional_cards": later} if later else {}),
+            **({"card_titles": public["card_titles"]} if "card_titles" in public else {})}
 
 
 def resume_continuation(ready, count, language, style=None):
@@ -1169,6 +1264,30 @@ def mira_paragraph_issue(text, language):
     return None
 
 
+def continuation_paragraph_issue(text, bundle, index):
+    if bundle.get("library_version") in tarot_library.PAY_AFTER_VERIFY:
+        if problem := tarot_library.v12.speech_issue(text, bundle["language"]):
+            return problem
+        if bundle.get("spread") == "timeline" and index == 2:
+            if problem := tarot_library.v12.future_issue(text, bundle["language"]):
+                return problem
+    elif bundle.get("library_version") in tarot_library.NARRATIVE_VERSIONS:
+        opening = bundle["frozen_preview"]["cards"][index]["interpretation"]
+        if problem := tarot_library.v11.card_language_issue(text, bundle["language"], opening):
+            return problem
+    if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS:
+        prefix = bundle["frozen_preview"]["cards"][index]["interpretation"]
+        if bundle["library_version"] == tarot_library.v13.VERSION:
+            low = tarot_library.v13.minimum(prefix)
+            high = continuation_capacity(prefix, bundle["language"], MIRA_THREE, bundle=bundle)
+            if not low <= len(text.strip()) <= high + card_context(bundle)["card_margin"]:
+                return f"Write only the two new paragraphs, {low}–{high} characters including the blank line."
+        return tarot_library.v10.continuation_issue(
+            prefix, text, bundle["language"], require_conditions=bundle["library_version"] not in tarot_library.PAY_AFTER_VERIFY,
+        )
+    return mira_paragraph_issue(text, bundle["language"])
+
+
 def validate_mira_sections(story, bundle):
     # Gather format errors together so one field repair can cover several unpresented cards.
     error = InvalidBaziReport("tarot_prose")
@@ -1178,8 +1297,17 @@ def validate_mira_sections(story, bundle):
         error.field_errors.append(f"{name}: {message}")
 
     for index, card in enumerate(story.cards):
-        if problem := mira_paragraph_issue(card.interpretation, bundle["language"]):
+        if problem := continuation_paragraph_issue(card.interpretation, bundle, index):
             issue(f"card_{index + 1}_interpretation", ("cards", index, "interpretation"), problem)
+    if bundle.get("library_version") in tarot_library.PAY_AFTER_VERIFY:
+        tarot_library.v12.review(story, bundle, issue)
+    if bundle.get("library_version") in tarot_library.NARRATIVE_VERSIONS:
+        tarot_library.v11.review(story, bundle, issue, check_style=bundle["library_version"] not in tarot_library.PAY_AFTER_VERIFY)
+        synthesis = "".join(story.synthesis)
+        if any(MIRA_NAMES[bundle["language"]][c["id"]] not in synthesis for c in bundle["cards"]):
+            issue("synthesis", ("synthesis",), "Use each numbered card token in synthesis and show how each card changes the next.")
+    if bundle.get("library_version") == tarot_library.v13.VERSION:
+        tarot_library.v13.length_review(story, issue)
     if len(story.synthesis) < 2:
         issue("synthesis", ("synthesis",), "Write two or three separate paragraphs.")
     lines = [line.strip() for line in story.guidance.farewell.splitlines()]
@@ -1197,10 +1325,13 @@ def validate_continuation_suffix(prefix, card, index, bundle):
     language = bundle["language"]
     errors = {}
     if bundle.get("report_style") == MIRA_THREE:
-        if problem := mira_paragraph_issue(card["interpretation"], language):
+        if problem := continuation_paragraph_issue(card["interpretation"], bundle, index):
             errors["interpretation"] = problem
     if re.sub(r"\s+", "", prefix) in re.sub(r"\s+", "", card["interpretation"]):
         errors["interpretation"] = "Continue after the public preview without repeating it."
+    if bundle.get("library_version") in tarot_library.PAY_AFTER_VERIFY:
+        if problem := tarot_library.v12.speech_issue(card["keyword"], language):
+            errors["keyword"] = problem
     if TAROT_ORIENTATIONS[language][not card["reversed"]] in card["keyword"]:
         errors["keyword"] = "Use the supplied orientation for this card."
     for field in ("keyword", "interpretation"):
@@ -1224,7 +1355,7 @@ def validate_continuation_suffix(prefix, card, index, bundle):
         raise
 
 
-def tarot_assertions(sentence, language, *, user_source=False):
+def tarot_assertions(sentence, language, *, user_source=False, modal_outings=False):
     """Find definite personal events and their explicit time, quantity and polarity."""
     rules = TAROT_FACT_RULES[language]
     conditional = general = future = actual_context = asserted_context = False
@@ -1285,6 +1416,12 @@ def tarot_assertions(sentence, language, *, user_source=False):
                     yield f"{event.lastgroup}:{named_detail}", False, [], []
                 continue
             if rules["modal"].search(before):
+                continue
+            # A generic outing can be the subject of a possibility, without claiming it happened.
+            if (modal_outings and language == "zh" and event.lastgroup == "social_outing"
+                    and not (before or times or actual_context or user_source)
+                    and re.fullmatch(r"[一1]次(?:散步|聚会|约会|旅行)", event[0])
+                    and re.match(r"(?:可以|能|可能|或许|也许)(?:给|让|帮|带来|使)", after)):
                 continue
             if language == "zh" and event.lastgroup == "reunion" and re.match(r"(?:的)?(?:身份|名分|倾向|机会|可能|念头|打算)", after):
                 continue  # Talking about the possibility or status is distinct from having already reunited.
@@ -1378,12 +1515,12 @@ def fallback_question_plan(body, spread_id, *, analyzed=None):
     return {"spread_id": spread_id, "analysis": getattr(plan.analysis, body.language), "plan": plan.model_dump()}
 
 
-def library_question_plan(body, scene_id, scene):
+def library_question_plan(body, scene_id, scene, version):
     spread = scene["spread"]
     th, zh = tarot_library.question_focus(scene_id, body.question) or scene["analysis"]
     plan = TarotQuestionPlan(
         source="library", core_question=body.question, intent=scene["intent"],
-        library=TarotLibraryPlan(scene=scene_id, version=tarot_library.CURRENT_VERSION, topic=body.topic or "general"),
+        library=TarotLibraryPlan(scene=scene_id, version=version, topic=body.topic or "general"),
         analysis=LocalizedAnalysis(th=th, zh=zh),
         positions=[
             PlannedPosition(sequence=index, name=name, question=PositionQuestion(th=th, zh=zh))
@@ -1505,18 +1642,38 @@ class TarotWriter(BaziReports):
             }
         return draft
 
-    async def write(self, bundle, *, correction=None, model=None):
+    async def write(self, bundle, *, correction=None, model=None, paid=False):
         if correction and self.uses_card_slots(bundle):
             correction = {**correction, "draft": json.dumps(self.slot_draft(json.loads(correction["draft"])), ensure_ascii=False),
                           "fields": {name: tuple(f"card_{part + 1}" if index == 1 and path[0] == "cards" and isinstance(part, int)
                                                  else part for index, part in enumerate(path))
                                      for name, path in correction["fields"].items()}}
+        if (paid and self.provider == "openai" and bundle.get("tarot_phase") == "continuation"
+                and bundle.get("library_version") == tarot_library.v13.VERSION and fixed_references(bundle)):
+            # This is request-local. The same writer also handles previews and non-paying readers.
+            fields = (correction or {}).get("fields", {})
+            indices = {path[1] for path in fields.values() if len(path) >= 2 and path[0] == "cards"}
+            bundle = {**bundle, "_paid_card_indices": indices or set(range(len(bundle["cards"])))}
         # Staged previews also set include_synthesis and can share this writer with full reports.
         full_report = bundle["include_synthesis"] and bundle.get("tarot_phase") in (None, "continuation")
         effort = None
-        if full_report and self.provider == "openai" and (model or self.config.model) == "gpt-6.1-sol":
+        if ((full_report or bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS)
+                and self.provider == "openai" and (model or self.config.model) == "gpt-6.1-sol"):
             effort = "medium"
-        return await super().write(bundle, correction=correction, model=model, reasoning_effort=effort)
+        timeout = None
+        if paid and full_report:
+            timeout = httpx.Timeout(25, connect=12 if bundle.get("open_section") else 15, read=PAID_READ_SECONDS)
+        elif bundle.get("open_section") or bundle.get("stage") == "tarot_preview":
+            timeout = httpx.Timeout(25, connect=12, read=60 if bundle.get("open_section") else 25)
+        tier = None
+        if (effort == "medium" and bundle.get("library_version") in tarot_library.PAY_AFTER_VERIFY
+                and bundle.get("library_scene") == tarot_library.ROXY_SCENE):
+            if bundle.get("tarot_phase") == "preview":
+                tier = "ultrafast"
+            elif bundle.get("tarot_phase") == "continuation":
+                tier = "fast"
+        return await super().write(bundle, correction=correction, model=model, reasoning_effort=effort,
+                                   request_timeout=timeout, service_tier=tier)
 
     def normalize_model_output(self, raw, bundle):
         if fixed_references(bundle):
@@ -1555,18 +1712,57 @@ class TarotWriter(BaziReports):
     def provider(self):
         return self.settings.tarot_report_provider or super().provider
 
+    @staticmethod
+    def paid_continuation_format(bundle):
+        schema = TarotContinuation.model_json_schema()
+        props = schema["properties"]
+        count = len(bundle["cards"])
+        props["cards"].update(minItems=count, maxItems=count)
+        props["synthesis"].update(minItems=3, maxItems=3)
+        card = schema["$defs"]["CardReading"]
+        for key in ("id", "reversed"):
+            del card["properties"][key]
+            card["required"].remove(key)
+        # A JSON array shares its item schema. A single-card repair gets that card's exact limits.
+        openings = [bundle["frozen_preview"]["cards"][i]["interpretation"] for i in bundle["_paid_card_indices"]]
+        card["properties"]["interpretation"].update(
+            minLength=min(map(tarot_library.v13.minimum, openings)),
+            maxLength=max(continuation_capacity(s, bundle["language"], MIRA_THREE, bundle=bundle) for s in openings),
+        )
+        part = bundle.get("open_section")
+        if part:
+            guidance = schema["$defs"]["TarotGuidance"]["properties"]
+            fields = {**props, **guidance}
+            if part == "cards":
+                props["cards"]["items"] = card
+            schema = {"type": "object", "additionalProperties": False, "required": list(open_report.PARTS[part]),
+                      "properties": {key: fields[key] for key in open_report.PARTS[part]}}
+        return {"type": "json_schema", "json_schema": {
+            "name": "tarot_open_" + part if part else "tarot_staged_continuation", "schema": schema, "strict": True,
+        }}
+
     def response_format(self, bundle):
-        if self.provider != "doubao" or not bundle["include_synthesis"]:
-            return super().response_format(bundle)
+        if "_paid_card_indices" in bundle:
+            return self.paid_continuation_format(bundle)
+        if self.provider == "openai" and bundle.get("open_section") and fixed_references(bundle):
+            return open_report.response_format(bundle["open_section"])
         phase = bundle.get("tarot_phase")
+        strict_continuation = (self.provider == "openai" and phase == "continuation" and fixed_references(bundle)
+                               and bundle.get("library_version") == tarot_library.v13.VERSION
+                               and bundle.get("library_scene") != tarot_library.ROXY_SCENE)
+        if (self.provider != "doubao" and not strict_continuation) or not bundle["include_synthesis"]:
+            return super().response_format(bundle)
         if phase:
-            model = TarotStagedPreview if phase == "preview" else TarotContinuation
+            model = preview_schema(bundle) if phase == "preview" else TarotContinuation
             schema = model.model_json_schema()
             if fixed_references(bundle):
-                card = schema["$defs"]["TarotStagedCard" if phase == "preview" else "CardReading"]
+                card = schema["$defs"]["LongOpeningCard" if model is LongOpening else
+                                       "TarotStagedCard" if phase == "preview" else "CardReading"]
                 for key in ("id", "reversed"):
                     del card["properties"][key]
                     card["required"].remove(key)
+            if strict_continuation:
+                schema["properties"]["cards"].update(minItems=len(bundle["cards"]), maxItems=len(bundle["cards"]))
             return {"type": "json_schema", "json_schema": {
                 "name": f"tarot_staged_{phase}", "schema": schema, "strict": True,
             }}
@@ -1592,7 +1788,23 @@ class TarotWriter(BaziReports):
 
     def model_input(self, bundle):
         data = super().model_input(bundle)
+        if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS:
+            data["library_notes"] = tarot_library.v10.notes(
+                bundle["library_scene"], bundle["cards"], bundle["language"], question=bundle["question"],
+                background=bundle.get("background"), clarified_question=bundle.get("clarified_question"),
+            )
+            if bundle["library_version"] in tarot_library.NARRATIVE_VERSIONS:
+                tarot_library.v11.enrich(data["library_notes"], bundle)
+            if bundle["library_version"] in tarot_library.PAY_AFTER_VERIFY:
+                tarot_library.v12.enrich(data["library_notes"], bundle)
+            deck = tarot_library.roxy_cards()
+            data["library_notes"]["roxy_keywords"] = [
+                deck[c["id"]]["reversed" if c["reversed"] else "upright"][bundle["language"]]["keyword"]
+                for c in bundle["cards"]
+            ]
         data.pop("fixed_card_names", None)
+        data.pop("_paid_report", None)
+        paid_indices = data.pop("_paid_card_indices", None)
         if bundle.get("tarot_phase") == "continuation":
             preview = bundle["frozen_preview"]
             data["frozen_preview"] = {
@@ -1600,9 +1812,19 @@ class TarotWriter(BaziReports):
                 "cards": [{"id": card["id"], "reversed": card["reversed"],
                            "interpretation": card["interpretation"],
                            "max_continuation_characters": continuation_capacity(
-                               card["interpretation"], bundle["language"], bundle.get("report_style"))}
+                               card["interpretation"], bundle["language"], bundle.get("report_style"), bundle=bundle)}
                           for card in preview["cards"]],
             }
+            if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS:
+                for card in data["frozen_preview"]["cards"]:
+                    card["min_continuation_characters"] = (
+                        tarot_library.v13.minimum(card["interpretation"]) if bundle["library_version"] == tarot_library.v13.VERSION
+                        else tarot_library.v10.minimum_continuation(card["interpretation"]))
+                    if paid_indices and bundle.get("open_section") in (None, "cards"):
+                        target = (card["min_continuation_characters"] + card["max_continuation_characters"]) // 2
+                        body = target - 2  # The blank line is part of the continuation.
+                        card["target_continuation_characters"] = target
+                        card["target_paragraph_characters"] = [round(body * 0.6), body - round(body * 0.6)]
         if bundle["include_synthesis"]:
             data.pop("question_analysis", None)
             symbols = WORD_CARD_MEANINGS["symbols"][bundle["language"]]
@@ -1619,7 +1841,7 @@ class TarotWriter(BaziReports):
             for i, card in enumerate(data["cards"], 1):
                 if fixed_references(bundle):
                     card.update(mira_labels(card, bundle["language"]), slot=i)
-                    if bundle["spread"] == "universal":
+                    if bundle["spread"] == "universal" and bundle.get("library_version") not in tarot_library.EDITORIAL_VERSIONS:
                         card.pop("position_question", None)
                 if bundle.get("report_style") == MIRA_THREE:
                     card["image_reference"] = mira_image_reference(card, bundle["language"])
@@ -1635,7 +1857,17 @@ class TarotWriter(BaziReports):
 
     def prompt(self, bundle):
         language = bundle["language"]
+        if part := bundle.get("open_section"):
+            return open_report.prompt(language, part, version=bundle.get("library_version")) + MIRA_REFERENCES
         if bundle["include_synthesis"]:
+            if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS:
+                edition = tarot_library.EDITIONS[bundle["library_version"]]
+                instructions = edition.prompt(
+                    language, bundle["tarot_phase"], references=True, headline_limit=HEADLINE_MAX_LENGTH,
+                )
+                if edition.VERSION in tarot_library.PAY_AFTER_VERIFY and bundle.get("library_scene") == tarot_library.ROXY_SCENE:
+                    instructions += "\n" + edition.OPEN_QUESTION[language]
+                return instructions + MIRA_REFERENCES
             if bundle.get("report_style") == MIRA_THREE and bundle.get("tarot_phase") == "continuation":
                 output = MIRA_THREE_OUTPUT
                 if fixed_references(bundle):
@@ -1705,10 +1937,13 @@ class TarotWriter(BaziReports):
             return
         continuation = bundle.get("tarot_phase") == "continuation"
         library = continuation and saved_opening(bundle["frozen_preview"])
+        long_suffix = library and bundle.get("library_version") == tarot_library.v13.VERSION and "_paid_card_indices" in bundle
         fields, messages = {}, []
         for issue in invalid.errors(include_input=False):
             path = issue["loc"]
-            if (continuation and issue["type"] not in ("string_too_long", "too_long")
+            short_section = ((long_suffix or bundle.get("stage") in ("tarot_parallel", "tarot_repair"))
+                             and issue["type"] in ("string_too_short", "too_short"))
+            if (continuation and not short_section and issue["type"] not in ("string_too_long", "too_long")
                     and not (library and len(path) == 3 and path[0] == "cards" and path[2] in ("keyword", "interpretation"))):
                 return
             if len(path) == 1 and path[0] in ("headline", "summary", "next_step", "synthesis"):
@@ -1717,6 +1952,9 @@ class TarotWriter(BaziReports):
                 name = f"synthesis_{path[1] + 1}"
             elif path and path[0] == "synthesis":
                 name, path = "synthesis", ("synthesis",)
+            elif (long_suffix or bundle.get("stage") in ("tarot_parallel", "tarot_repair")) and path in (
+                    ("guidance", "week"), ("guidance", "stages")):
+                name = "_".join(path)
             elif path == ("guidance", "farewell") or (
                     len(path) == 3 and path[0] == "guidance" and path[1] in ("stages", "week")):
                 name = "_".join(map(str, path))
@@ -1731,8 +1969,17 @@ class TarotWriter(BaziReports):
         if continuation:
             # The schema checks the suffix alone. Include any overflow caused by joining its frozen opening.
             for index, (card, prefix) in enumerate(zip(cards, bundle["frozen_preview"]["cards"], strict=True)):
-                capacity = continuation_capacity(prefix["interpretation"], bundle["language"], bundle.get("report_style"))
-                if isinstance(card.get("interpretation"), str) and len(card["interpretation"].strip()) > capacity:
+                capacity = continuation_capacity(prefix["interpretation"], bundle["language"], bundle.get("report_style"), bundle=bundle)
+                if long_suffix and isinstance(card.get("interpretation"), str):
+                    # Collect all invalid suffixes now so the single repair also covers short siblings.
+                    low = tarot_library.v13.minimum(prefix["interpretation"])
+                    if not low <= len(card["interpretation"].strip()) <= capacity + card_context(bundle)["card_margin"]:
+                        name = f"card_{index + 1}_interpretation"
+                        fields[name] = ("cards", index, "interpretation")
+                        messages.append(f"{name}: return only the two new paragraphs, {low}–{capacity} characters.")
+                    continue
+                if (isinstance(card.get("interpretation"), str)
+                        and len(card["interpretation"].strip()) > capacity + card_context(bundle)["card_margin"]):
                     if capacity < CARD_INTERPRETATION_MIN:
                         return
                     name = f"card_{index + 1}_interpretation"
@@ -1785,10 +2032,18 @@ class TarotWriter(BaziReports):
 
     @staticmethod
     def validate(raw, bundle):
+        if part := bundle.get("open_section"):
+            try:
+                fields = json.loads(raw)
+                if not isinstance(fields, dict) or not open_report.valid_shape(fields, part, len(bundle["cards"])):
+                    raise ValueError
+                return fields
+            except (ValueError, RecursionError):
+                raise InvalidBaziReport("tarot_structure") from None
         full = bundle["include_synthesis"]
         phase = bundle.get("tarot_phase")
         if phase == "preview":
-            schema = TarotStagedPreview
+            schema = preview_schema(bundle)
         elif phase == "continuation":
             schema = TarotContinuation
         else:
@@ -1796,7 +2051,7 @@ class TarotWriter(BaziReports):
         observe = report_timing_context.get()
         started = monotonic()
         try:
-            story = schema.model_validate_json(raw)
+            story = schema.model_validate_json(raw, context=card_context(bundle))
         except ValidationError as invalid:
             error = InvalidBaziReport("tarot_structure")
             error.diagnostic_issues = observe_tarot_schema_rejection(invalid)
@@ -1836,10 +2091,12 @@ class TarotWriter(BaziReports):
             oversized = []
             for index, (prefix, card) in enumerate(zip(frozen["cards"], text["cards"], strict=True)):
                 opening = prefix["interpretation"]
+                if "card_titles" in frozen:
+                    card["keyword"] = frozen["card_titles"][index]
                 if saved_opening(frozen):
                     validate_continuation_suffix(opening, card, index, bundle)
-                capacity = continuation_capacity(opening, bundle["language"], bundle.get("report_style"))
-                if len(card["interpretation"]) > capacity:
+                capacity = continuation_capacity(opening, bundle["language"], bundle.get("report_style"), bundle=bundle)
+                if len(card["interpretation"]) > capacity + card_context(bundle)["card_margin"]:
                     oversized.append({"field": f"cards.{index}.interpretation", "type": "continuation_length"})
                     name = f"card_{index + 1}_continuation"
                     if capacity >= CARD_INTERPRETATION_MIN:
@@ -1855,8 +2112,13 @@ class TarotWriter(BaziReports):
                     error.repair_fields = repair_fields
                 raise error
             try:
-                merged_schema = MiraStagedStory if frozen.get("source") == "word" else MiraStory
-                story = merged_schema.model_validate(text)
+                if bundle.get("library_version") == tarot_library.v13.VERSION:
+                    merged_schema = LongStory
+                elif thai_narrative(bundle):
+                    merged_schema = ThaiStagedNarrative if frozen.get("source") == "word" else ThaiNarrativeStory
+                else:
+                    merged_schema = MiraStagedStory if frozen.get("source") == "word" else MiraStory
+                story = merged_schema.model_validate(text, context=card_context(bundle))
             except ValidationError as error:
                 failure = InvalidBaziReport("tarot_structure")
                 failure.diagnostic_issues = observe_tarot_schema_rejection(error)
@@ -1967,8 +2229,9 @@ class TarotWriter(BaziReports):
             for index, sentence in enumerate(TAROT_SENTENCE.finditer(paragraph), 1):
                 assumed = assumptions.search(sentence[0]) if check_counterpart else None
                 missing_person = bool(assumed and (encounter is None or encounter.end() > sentence.start() + assumed.start()))
-                missing_event = any(not supported_tarot_assertion(claim, evidence)
-                                    for claim in tarot_assertions(sentence[0], language))
+                claims = tarot_assertions(sentence[0], language,
+                                          modal_outings=bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS)
+                missing_event = any(not supported_tarot_assertion(claim, evidence) for claim in claims)
                 if missing_person or missing_event:
                     if missing_person:
                         note_issue(path, "unsupported_counterpart", index)
@@ -1987,13 +2250,21 @@ class TarotWriter(BaziReports):
             fact_elapsed += monotonic() - fact_start
             if title:
                 continue
-            fingerprint = re.sub(r"[\W_]+", "", paragraph.casefold())
-            if fingerprint in seen:
-                note_issue(path, "duplicate_paragraph")
-                errors.append("Give each paragraph a distinct role in the same reading.")
-            seen.add(fingerprint)
+            parts = (paragraph.split("\n\n") if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS
+                     and path[-1] == "interpretation" else (paragraph,))
+            for part in parts:
+                fingerprint = re.sub(r"[\W_]+", "", part.casefold())
+                if fingerprint in seen:
+                    note_issue(path, "duplicate_paragraph")
+                    errors.append("Give each paragraph a distinct role in the same reading.")
+                seen.add(fingerprint)
 
         timeframe = bundle.get("required_timeframe")
+        if (bundle.get("library_version") in tarot_library.PAY_AFTER_VERIFY and bundle.get("tarot_phase") == "preview"
+                and headline and repairing_field != "headline"):
+            if problem := tarot_library.v12.speech_issue(headline, language):
+                note_issue(("headline",), "voice")
+                errors.append(problem)
         if headline is not None and repairing_field != "headline" and timeframe and not retains_timeframe(headline, timeframe):
             duration_pattern = ZH_DURATION if language == "zh" else TH_DURATION
             duration = re.search(duration_pattern, timeframe)
@@ -2004,6 +2275,17 @@ class TarotWriter(BaziReports):
                 note_issue(("headline",), "timeframe")
         for offset, (card, drawn) in enumerate(cards):
             index = card_indices[offset] if card_indices is not None else offset
+            if bundle.get("library_version") in tarot_library.EDITORIAL_VERSIONS and bundle["tarot_phase"] == "preview":
+                problem = (tarot_library.v13.opening_issue(card.interpretation)
+                           if bundle["library_version"] == tarot_library.v13.VERSION
+                           else tarot_library.v10.opening_issue(card.interpretation))
+                if not problem and bundle["library_version"] == tarot_library.v11.VERSION:
+                    problem = tarot_library.v11.card_language_issue(card.interpretation, language)
+                if not problem and bundle["library_version"] in tarot_library.PAY_AFTER_VERIFY:
+                    problem = tarot_library.v12.speech_issue(card.interpretation, language)
+                if problem:
+                    note_issue(("cards", index, "interpretation"), "opening")
+                    errors.append(problem)
             sentences = re.split(r"(?<=[。.!！？?])\s*", card.interpretation.strip())
             if all(sentence.endswith(("？", "?")) for sentence in sentences if sentence):
                 note_issue(("cards", index, "interpretation"), "question_only")
@@ -2594,6 +2876,29 @@ def complete_report_cards(raw, *, on_headline=None, slots=False):
         return
 
 
+def preview_headline_prefix(raw, bundle, previous):
+    """Only the opening string can supply transient text. Never stream unfinished JSON or other fields."""
+    if not re.match(r'^\s*\{\s*"headline"\s*:\s*"', raw):
+        return None
+    try:
+        if "headline" in from_json(raw, allow_partial=True):
+            return None  # The closed field goes through normal validation and storage.
+        value = from_json(raw, allow_partial="trailing-strings").get("headline")
+    except ValueError:
+        return None
+    if not isinstance(value, str):
+        return None
+    text = render_references(value, bundle).strip()
+    if (not 3 <= len(text) <= STAGED_HEADLINE_MAX or text == previous or not text.startswith(previous)
+            or re.search(r'[\[\]{}\\\x00-\x1f]|sk-', text)):
+        return None
+    try:
+        TarotWriter.validate_full_sections([("headline", ("headline",), text)], (), bundle, headline=text)
+    except InvalidBaziReport:
+        return None
+    return text
+
+
 def validated_preview_parts(raw, bundle, frozen, headline, checked):
     """Validate closed fields independently, including later cards after a rejected opening."""
     headings = []
@@ -2622,7 +2927,8 @@ def validated_preview_parts(raw, bundle, frozen, headline, checked):
         checked.add(index)
         drawn = bundle["cards"][index]
         try:
-            card = TarotStagedCard.model_validate(render_references(entry, bundle, index))
+            card_schema = LongOpeningCard if preview_schema(bundle) is LongOpening else TarotStagedCard
+            card = card_schema.model_validate(render_references(entry, bundle, index))
             if (card.id, card.reversed) != (drawn["id"], drawn["reversed"]):
                 continue
             paragraph = (f"card_{index + 1}", ("cards", index, "interpretation"), card.interpretation)
@@ -2635,29 +2941,38 @@ def validated_preview_parts(raw, bundle, frozen, headline, checked):
 
 
 def validated_continuations(raw, bundle, ready):
-    """Stop at the first open or rejected card. Final validation still checks the whole report."""
+    return [piece for _, piece in validated_card_items(raw, bundle, ready)]
+
+
+def validated_card_items(raw, bundle, ready, *, skip=()):
+    """Only a complete draft can identify oversized slots to skip. A live stream stops at the first error."""
     preview = bundle["frozen_preview"]
     language = bundle["language"]
-    pending = []
     paragraphs = [("headline", ("headline",), preview["headline"])]
     for index, entry in enumerate(complete_report_cards(raw)):
         if index >= len(bundle["cards"]):
             break
+        if index in skip:
+            continue
         drawn = bundle["cards"][index]
         prefix = preview["cards"][index]["interpretation"]
         try:
             if fixed_references(bundle):
                 entry = render_references(entry, bundle, index)
-            card = CardReading.model_validate(entry)
+            card = CardReading.model_validate(entry, context=card_context(bundle))
             if (card.id, card.reversed) != (drawn["id"], drawn["reversed"]):
                 break
+            if "card_titles" in preview:
+                card.keyword = preview["card_titles"][index]
             suffix = continuation_separator(language, bundle.get("report_style")) + card.interpretation
             piece = {**card.model_dump(), "interpretation": suffix}
             if index < len(ready) and piece != ready[index]:
                 break
             if index >= len(ready):
                 validate_continuation_suffix(prefix, card.model_dump(), index, bundle)
-            card = CardReading.model_validate({**piece, "interpretation": prefix + suffix})
+            merged_card = (LongCard if bundle.get("library_version") == tarot_library.v13.VERSION else
+                           ThaiNarrativeCard if thai_narrative(bundle) else CardReading)
+            card = merged_card.model_validate({**piece, "interpretation": prefix + suffix}, context=card_context(bundle))
             paragraphs.extend([(f"card_{index + 1}", ("cards", index, "interpretation"), card.interpretation),
                                (f"card_{index + 1}_keyword", ("cards", index, "keyword"), card.keyword)])
             if index < len(ready):
@@ -2665,8 +2980,7 @@ def validated_continuations(raw, bundle, ready):
             TarotWriter.validate_full_sections(paragraphs, [(card, drawn)], bundle, card_indices=[index])
         except (ValidationError, InvalidBaziReport):
             break
-        pending.append(piece)
-    return pending
+        yield index, piece
 
 
 def publish_full_card_excerpts(raw, bundle, checked, on_card, *, on_validated=None, on_headline=None):
@@ -2700,7 +3014,7 @@ def publish_full_card_excerpts(raw, bundle, checked, on_card, *, on_validated=No
                 if not isinstance(entry, dict) or set(entry) - {"interpretation", "keyword"}:
                     raise InvalidBaziReport("tarot_structure")
                 entry = {**entry, "id": drawn["id"], "reversed": drawn["reversed"]}
-            card = CardReading.model_validate(entry)
+            card = CardReading.model_validate(entry, context=card_context(bundle))
             if (card.id, card.reversed) != (drawn["id"], drawn["reversed"]):
                 continue
             paragraphs = [(f"card_{index + 1}", ("cards", index, "interpretation"), card.interpretation)]
@@ -2732,6 +3046,7 @@ class TarotReadings:
         self.preview_writer = self.writer if preview_writer.config == self.writer.config else preview_writer
         self.focus_writer = TarotFocusWriter(store, settings, model_slots)
         self.mira_writer = MiraChatWriter(store, settings, model_slots)
+        self.mira_free_slots = asyncio.Semaphore(max(1, settings.life_generation_concurrency // 2))
         self.question_analysis_writer = TarotQuestionAnalysisWriter(store, settings, model_slots)
         self.inflight = {}
         self.cache = OrderedDict()
@@ -2800,6 +3115,15 @@ class TarotReadings:
                     writer._usage_tasks = None
                 clients.clear()
 
+    async def wait_for_checkout(self, request_hash, report_id, *, staged):
+        key = STAGED_CONTINUATION_JOB_PREFIX + report_id if staged else request_hash
+        task = self.checkout_tasks.get(key)
+        if task is None:
+            return False
+        # A timeout or a disconnected browser must not cancel the shared paid job.
+        done, _ = await asyncio.wait({task}, timeout=2)
+        return bool(done)
+
     def queue_checkout(self, request_hash, *, staged=False):
         task_key = STAGED_CONTINUATION_JOB_PREFIX + request_hash if staged else request_hash
         if (not self.enabled or task_key in self.checkout_tasks
@@ -2820,6 +3144,20 @@ class TarotReadings:
         if not task.cancelled() and (error := task.exception()):
             CHECKOUT_LOG.warning("Tarot checkout worker failed: %s", type(error).__name__)
 
+    def renew_paid_checkout(self, key, lease):
+        with self.store.connect() as db:
+            now = time()
+            return db.execute("""
+                UPDATE bazi_reports SET pending_until=%s
+                WHERE cache_key=%s AND lease=%s AND payload IS NULL AND pending_until>%s
+            """, (now + PAID_CHECKOUT_LEASE, key, lease, now)).rowcount == 1
+
+    async def keep_paid_checkout(self, key, lease):
+        while True:
+            await asyncio.sleep(PAID_CHECKOUT_LEASE / 3)
+            if not await asyncio.to_thread(self.renew_paid_checkout, key, lease):
+                return
+
     async def generate_checkout(self, request_hash, *, staged=False):
         key = (STAGED_CONTINUATION_JOB_PREFIX if staged else CHECKOUT_JOB_PREFIX) + request_hash
         pending_claim = asyncio.create_task(asyncio.to_thread(self.writer.claim, key, request_hash, request_hash, charge=False))
@@ -2832,10 +3170,15 @@ class TarotReadings:
             raise
         if state != "claimed":
             return
+        heartbeat = None
         generation_report = None
         replacement = False
         try:
             row = await asyncio.to_thread(self.staged_input if staged else self.checkout_input, request_hash)
+            if row and not staged and row.pop("verified_paid", False):
+                if not await asyncio.to_thread(self.renew_paid_checkout, key, lease):
+                    return
+                heartbeat = asyncio.create_task(self.keep_paid_checkout(key, lease))
             reading = None
             formal = await asyncio.to_thread(self.formal_for_receipt, request_hash) if row and not staged else None
             if formal and formal["reading"] is not None:
@@ -2893,9 +3236,17 @@ class TarotReadings:
                 self.observe_generation(generation_report, "full", "generation_failed", time(), code="generation_failed")
             if staged:
                 await asyncio.to_thread(self.save_staged, key, lease, request_hash, None, failed=True)
+            elif (isinstance(error, (InvalidBaziReport, TimeoutError, httpx.TransportError))
+                  and (await asyncio.to_thread(self.formal_for_receipt, request_hash) or {}).get("recovery_pending")):
+                # A saved formal retry owns the delay and budget, including upstream 5xx and rate limits.
+                await asyncio.to_thread(self.release_checkout, key, lease)
             else:
                 await asyncio.to_thread(self.writer.finish, key, lease)
             CHECKOUT_LOG.warning("Tarot checkout report generation failed: %s", type(error).__name__)
+        finally:
+            if heartbeat:
+                heartbeat.cancel()
+                await asyncio.gather(heartbeat, return_exceptions=True)
 
     def staged_input(self, report_id):
         with self.store.connect() as db:
@@ -2997,10 +3348,13 @@ class TarotReadings:
         return row["paid_reading"] if row else None
 
     @staticmethod
-    def enqueue_formal(db, key, network, background, *, public_only=False):
+    def enqueue_formal(db, key, network, background, *, public_only=False, checkout=False):
         # This job namespace stores replay metadata rather than a cached model result.
         expires = time() + 86400
-        db.execute("""
+        recovery = {"network": network, "background": background}
+        if checkout:
+            recovery["checkout"] = True
+        queued = db.execute("""
             INSERT INTO bazi_reports(cache_key, expires, pending_until, lease, payload)
             SELECT %s, %s, %s, %s, %s WHERE NOT EXISTS (
                 SELECT 1 FROM tarot_report_previews WHERE report_id=%s AND input_hash=%s
@@ -3008,8 +3362,26 @@ class TarotReadings:
             )
             ON CONFLICT (cache_key) DO UPDATE SET payload=EXCLUDED.payload, expires=EXCLUDED.expires
             WHERE bazi_reports.payload IS NULL
+            RETURNING cache_key
         """, (formal_report_job_key(key), expires, expires, FORMAL_OWNER_PREFIX + "queued",
-              json.dumps({"network": network, "background": background}, ensure_ascii=False), *key, public_only))
+              json.dumps(recovery, ensure_ascii=False), *key, public_only)).fetchone()
+        return queued and queued["cache_key"]
+
+    def enqueue_wallet_report(self, request_hash, report_id, language, network):
+        with self.store.tarot_checkout_connection() as db:
+            # Long reports start only through verified checkout, never on the wallet redirect.
+            if db.execute("""
+                SELECT 1 FROM tarot_draw_drafts WHERE report_id=%s AND question_plan#>>'{library,version}'=ANY(%s::text[])
+            """, (report_id, list(tarot_library.PAY_AFTER_VERIFY))).fetchone():
+                return None
+            formal = self.formal_for_receipt(request_hash, db=db, wallet_language=language)
+            if (not formal or formal["reading"] is not None or formal["failure_code"]
+                    or not formal["context_saved"] or not saved_opening(formal["payload"])
+                    or (language and formal["payload"]["language"] != language)):
+                return None
+            # Only the private report is generated here. The receipt stays locked until payment verification.
+            return self.enqueue_formal(db, (report_id, formal["input_hash"]), "tarot:" + network, None,
+                                       public_only=True, checkout=True)
 
     def enqueue_public_only_formal(self, key, network, background):
         with self.store.connect() as db:
@@ -3070,12 +3442,38 @@ class TarotReadings:
         """, (owner.job_key, owner.lease, owner.lock_key)).fetchone():
             raise FormalReportOwnershipLost
 
+    def verified_formal_payment(self, key):
+        # Only the verified order's selected language and exact saved input may use paid recovery.
+        with self.store.connect() as db:
+            orders = db.execute("""
+                SELECT t.request_hash,t.preview_input_hash,t.language,p.provider_order,p.sunlands_order,
+                       p.sunlands_gateway,p.sunlands_order_number,
+                       p.sunlands_order::jsonb#>>'{tarotWallet,readingLanguage}' AS reading_language
+                FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                WHERE t.report_id=%s AND t.checkout_requested AND t.paid_reading IS NULL
+                  AND p.provider_order IS NOT NULL AND t.preview_input_hash IS NOT NULL
+            """, (key[0],)).fetchall()
+            for order in orders:
+                if not LifeCardPayments.verified_sunlands_order(order):
+                    continue
+                if order["reading_language"] in ("zh", "th") and order["reading_language"] != order["language"]:
+                    linked = self.formal_for_receipt(order["request_hash"], db=db)
+                    if linked and linked["input_hash"] == key[1]:
+                        return True
+                elif order["preview_input_hash"] == key[1]:
+                    return True
+        return False
+
     def admit_formal(self, owner, network, *, charge=True, preview_visitor=None):
         with self.store.connect() as db:
             payload = self.require_formal_owner(db, owner)
             recovery = json.loads(payload) if payload is not None else None
+            if owner.paid:
+                recovery = recovery or {"network": network, "background": None}
+                recovery.update(paid_continuation=True, checkout=True)
             attempts = recovery.get("attempts", 0) if recovery is not None else 0
-            if attempts >= FORMAL_GENERATION_ATTEMPTS:
+            limit = 1 + len(PAID_RETRY_DELAYS) if owner.paid else FORMAL_GENERATION_ATTEMPTS
+            if attempts >= limit:
                 raise InvalidBaziReport(FORMAL_RETRY_EXHAUSTED)
             if charge and not (recovery and recovery.get("admitted")):
                 minute, daily = self.settings.fortune_per_minute, self.settings.fortune_network_per_day
@@ -3095,12 +3493,33 @@ class TarotReadings:
                            (json.dumps(recovery, ensure_ascii=False), owner.job_key, owner.lease))
             return True
 
-    def retry_formal(self, key, owner, delay=FORMAL_RETRY_DELAY):
+    def retry_formal(self, key, owner, delay=FORMAL_RETRY_DELAY, *, continuation_network=None, transient=None):
         with self.store.connect() as db:
             payload = self.require_formal_owner(db, owner)
-            if payload is not None and json.loads(payload).get("attempts", 0) < FORMAL_GENERATION_ATTEMPTS:
-                db.execute("UPDATE bazi_reports SET retry_after=%s WHERE cache_key=%s AND lease=%s",
-                           (time() + delay, owner.job_key, owner.lease))
+            recovery = json.loads(payload) if payload is not None else None
+            if continuation_network is not None:
+                # Direct checkout can own a lease without a queued payload. Count the attempt that just ended.
+                recovery = recovery or {"network": continuation_network, "background": None, "checkout": True}
+                recovery["attempts"] = max(1, recovery.get("attempts", 0))
+                recovery["paid_continuation"] = True
+            attempts = recovery.get("attempts", 0) if recovery else 0
+            limit = FORMAL_GENERATION_ATTEMPTS
+            if owner.paid and attempts:
+                limit = 1 + len(PAID_RETRY_DELAYS)
+                if attempts < limit:
+                    delay = max(delay, PAID_RETRY_DELAYS[attempts - 1])
+                    if attempts >= PAID_FAST_ATTEMPTS:
+                        recovery["delayed"] = True
+                CHECKOUT_LOG.warning("Paid report %s attempt=%d error=%s retry_seconds=%s",
+                                     key[0], attempts, transient or "validation", delay if attempts < limit else "exhausted")
+                if attempts == PAID_FAST_ATTEMPTS or attempts == limit:
+                    CHECKOUT_LOG.error("Paid tarot report %s needs attention: %s", key[0],
+                                       "manual review" if attempts == limit else "delayed recovery")
+            if recovery is not None and attempts < limit:
+                if not owner.paid and not transient:
+                    recovery.pop("sections", None)
+                db.execute("UPDATE bazi_reports SET retry_after=%s,payload=%s WHERE cache_key=%s AND lease=%s",
+                           (time() + delay, json.dumps(recovery, ensure_ascii=False), owner.job_key, owner.lease))
                 return True
         self.save_formal_failure(key, FORMAL_RETRY_EXHAUSTED, owner=owner)
         return False
@@ -3200,12 +3619,13 @@ class TarotReadings:
             if not progress or row["failure_code"] or progress["cards"] != ready:
                 raise InvalidBaziReport("tarot_frozen_conflict")
             frozen = row["frozen_cards"]
-            for index, card in enumerate(additional, len(ready)):
+            for index, card in additional.items():
                 saved = frozen.get(str(index))
-                if (not saved or saved.get("paid") or saved["text"] != progress["card_previews"][index]
+                paid = {name: card[name] for name in ("keyword", "interpretation")}
+                if (not saved or saved.get("paid", paid) != paid or saved["text"] != progress["card_previews"][index]
                         or (saved["card"]["id"], saved["card"]["reversed"]) != (card["id"], card["reversed"])):
                     raise InvalidBaziReport("tarot_frozen_conflict")
-                saved["paid"] = {name: card[name] for name in ("keyword", "interpretation")}
+                saved["paid"] = paid
             db.execute("UPDATE tarot_report_previews SET frozen_cards=%s WHERE report_id=%s AND input_hash=%s",
                        (Jsonb(frozen), *key))
 
@@ -3366,19 +3786,27 @@ class TarotReadings:
         if saved["library_meta"] != release:
             raise InvalidBaziReport("tarot_library_release_conflict")
         ai_preview = saved["question_plan"].get("ai_preview")
+        h5_opening = version == tarot_library.v9.VERSION or (
+            version == tarot_library.v13.VERSION and not roxy and not ai_preview)
+        if h5_opening and (roxy or not continuation or ai_preview):
+            raise InvalidBaziReport("tarot_library_release_conflict")
         question = saved["reading_question"] or saved["original_question"] or ""
         windows = {}
         for lang in ("th", "zh"):
             times = future_timeframes(saved["original_question"], lang) or future_timeframes(question, lang)
             windows[lang] = times[0] if len(times) == 1 else None
+        # V12 uses its pinned V8.1 base for static openings and keeps V12 for the paid continuation.
+        opening_version = (tarot_library.v8_1.VERSION if version == tarot_library.v12.VERSION
+                           or (version == tarot_library.v13.VERSION and roxy) else version)
         selection = None if ai_preview else tarot_library.select_draw(
-            version, scene_id, body.picked_cards, question, windows, HEADLINE_MAX_LENGTH)
-        metadata = {**release, "plans": selection.metadata(roxy)} if selection is not None else release
+            opening_version, scene_id, body.picked_cards, question, windows, HEADLINE_MAX_LENGTH)
+        metadata = {**release, "plans": selection.metadata(roxy or h5_opening)} if selection is not None else release
         if not roxy:
             if tarot_library.scene_for(version, scene_id)["spread"] != saved["spread_id"]:
                 raise InvalidBaziReport("tarot_library_spread_conflict")
-            materials = tarot_library.materials_for(version, scene_id, body.picked_cards)
-            decision = selection or tarot_library.decision_for(materials["th"])
+            if not h5_opening and not ai_preview:
+                materials = tarot_library.materials_for(opening_version, scene_id, body.picked_cards)
+                decision = selection or tarot_library.decision_for(materials["th"])
         bilingual = {}
         keys = {}
         for language in ("zh", "th"):
@@ -3391,10 +3819,7 @@ class TarotReadings:
                      for card, position in zip(request.cards, POSITIONS[request.spread_id], strict=True)]
             keys[language] = (body.report_id, self.preview_input_hash(request))
             self.formal_report(keys[language], body=request, db=db)
-            if ai_preview:
-                # Reserve both input hashes. Only a requested language starts a model call.
-                continue
-            if metadata:
+            if metadata and not ai_preview:
                 recorded = db.execute("""
                     UPDATE tarot_report_previews SET library_meta=%s
                     WHERE report_id=%s AND input_hash=%s AND payload IS NULL AND reading IS NULL
@@ -3402,11 +3827,26 @@ class TarotReadings:
                 """, (Jsonb(metadata), *keys[language], Jsonb(metadata))).fetchone()
                 if recorded is None:
                     raise InvalidBaziReport("tarot_library_release_conflict")
+            if ai_preview:
+                # AI previews can already be frozen when a browser resends the completed draw.
+                continue
             if roxy:
-                self.save_roxy_preview(db, keys[language], request, facts, question, windows[language], selection)
+                self.save_roxy_preview(db, keys[language], request, facts, question, windows[language], selection,
+                                       long_form=version == tarot_library.v13.VERSION)
+                continue
+            if h5_opening:
+                # Both the first paragraph and the situational lead are public, including the blank line.
+                schema = LongLibraryOpening if version == tarot_library.v13.VERSION else TarotLibraryOpening
+                opening = schema.model_validate(selection.opening(language))
+                if len(opening.card_titles) != len(request.cards) or ordered_draws(opening.cards) != ordered_draws(request.cards):
+                    raise InvalidBaziReport("tarot_library_cards")
+                TarotWriter.validate_full(opening, {"language": language, "question": request.question,
+                                                     "topic": request.topic, "cards": facts,
+                                                     "required_timeframe": windows[language]}, public_only=True)
+                self.save_library_preview(db, keys[language], request, facts, opening.model_dump(), excerpts=False)
                 continue
             story = TarotStory.model_validate(tarot_library.assemble(
-                version, scene_id, request.cards, materials[language], language, decision=decision,
+                opening_version, scene_id, request.cards, materials[language], language, decision=decision,
             ))
             if ordered_draws(story.cards) != ordered_draws(request.cards):
                 raise InvalidBaziReport("tarot_library_cards")
@@ -3431,7 +3871,7 @@ class TarotReadings:
             self.complete_formal(keys[language], reading, db=db)
 
     @staticmethod
-    def save_roxy_preview(db, key, request, facts, question, timeframe, selection):
+    def save_roxy_preview(db, key, request, facts, question, timeframe, selection, *, long_form=False):
         language = request.language
         opening = tarot_library.roxy_opening(
             request.cards, language, question=request.question or question, timeframe=timeframe,
@@ -3441,8 +3881,14 @@ class TarotReadings:
             raise InvalidBaziReport("tarot_structure")
         # Contextual passages are complete public sentences. Longer legacy texts still use excerpts.
         contextual = isinstance(selection, (tarot_library.v6_1.Draw, tarot_library.v7.Draw))
+        if long_form:
+            scene, _ = tarot_library.match(question)
+            if not scene:
+                raise InvalidBaziReport("tarot_library_spread_conflict")
+            tarot_library.v13.adapt_spread(opening, scene, language)
+            contextual = True
         if contextual:
-            preview = TarotStagedPreview.model_validate(opening)
+            preview = (LongOpening if long_form else TarotStagedPreview).model_validate(opening)
             TarotWriter.validate_full(preview, {"language": language, "question": request.question,
                                                "topic": request.topic, "cards": facts,
                                                "required_timeframe": timeframe}, public_only=True)
@@ -3452,6 +3898,8 @@ class TarotReadings:
     def save_library_preview(db, key, request, facts, opening, *, excerpts):
         public = {"source": "library", "language": request.language,
                   "base_meanings": [fact["meaning"] for fact in facts], **tarot_public_text(opening, excerpts=excerpts)}
+        if "card_titles" in opening:
+            public["card_titles"] = opening["card_titles"]
         frozen = {}
         for index, (card, text) in enumerate(zip(opening["cards"], public["card_previews"], strict=True)):
             visible = {"id": card["id"], "reversed": card["reversed"], "interpretation": text}
@@ -3466,7 +3914,7 @@ class TarotReadings:
         if row is None:
             raise InvalidBaziReport("tarot_frozen_conflict")
 
-    def formal_for_receipt(self, request_hash, *, db=None):
+    def formal_for_receipt(self, request_hash, *, db=None, wallet_language=None):
         with self.store.connect() if db is None else nullcontext(db) as db:
             # Only existing reports and persisted jobs are eligible for original recovery.
             receipt = db.execute("""
@@ -3481,16 +3929,17 @@ class TarotReadings:
                 return None
             report_id = receipt.pop("report_id")
             input_hash = receipt.pop("preview_input_hash")
-            reading_language = receipt.pop("reading_language")
+            reading_language = receipt.pop("reading_language") or wallet_language
             row = None
             if reading_language in ("zh", "th") and reading_language != receipt["language"]:
-                # Only the selected language of a continuation can be bound to the verified wallet.
+                # The draw freezes both language contexts even when the AI opening is still pending.
                 candidates = db.execute("""
                     SELECT v.input_hash,v.payload,v.reading,v.frozen_cards,v.failure_code,
                            TRUE AS context_saved,v.report_context->>'language' AS reading_language
                     FROM tarot_report_previews v JOIN tarot_draw_drafts d ON d.report_id=v.report_id
                     WHERE v.report_id=%s AND v.report_context=%s
-                      AND (v.payload->>'source'='library' OR v.payload->>'ai_preview'='true')
+                      AND (v.payload->>'source'='library' OR v.payload->>'ai_preview'='true'
+                           OR (d.question_plan->>'ai_preview'='true' AND v.payload IS NULL))
                       AND (d.question_plan#>>'{library,scene}'=%s OR d.question_plan->>'report_style'=%s)
                     LIMIT 2
                 """, (report_id, Jsonb({**receipt, "language": reading_language}), tarot_library.ROXY_SCENE, MIRA_THREE)).fetchall()
@@ -3522,12 +3971,14 @@ class TarotReadings:
                 """, (row["input_hash"], request_hash))
             if row and row["context_saved"] and not (row["reading"] or row["failure_code"]):
                 row.update(db.execute("""
-                    SELECT EXISTS (SELECT 1 FROM bazi_reports WHERE cache_key=%s AND payload IS NOT NULL AND expires>%s)
+                    SELECT EXISTS (SELECT 1 FROM bazi_reports WHERE cache_key=%(job)s AND payload IS NOT NULL AND expires>%(now)s)
                                AS recovery_pending,
-                           EXISTS (SELECT 1 FROM tarot_draw_drafts WHERE report_id=%s AND question_plan IS NULL
-                               AND updated_at < now() - %s * interval '1 second') AS plan_stalled
-                """, (formal_report_job_key((report_id, row["input_hash"])), time(), report_id,
-                      DRAW_PLAN_RECOVERY_SECONDS)).fetchone())
+                           EXISTS (SELECT 1 FROM bazi_reports WHERE cache_key=%(job)s AND expires>%(now)s
+                                   AND payload::jsonb->>'delayed'='true') AS recovery_delayed,
+                           EXISTS (SELECT 1 FROM tarot_draw_drafts WHERE report_id=%(report)s AND question_plan IS NULL
+                               AND updated_at < now() - %(seconds)s * interval '1 second') AS plan_stalled
+                """, {"job": formal_report_job_key((report_id, row["input_hash"])), "now": time(),
+                      "report": report_id, "seconds": DRAW_PLAN_RECOVERY_SECONDS}).fetchone())
             return row
 
     @staticmethod
@@ -3571,12 +4022,13 @@ class TarotReadings:
                     on_card(int(index), saved["text"])
 
     async def read_formal(self, body, report_id, network, *, on_card=None, trace_id=None, preview_only=False,
-                          preview_visitor=None):
+                          preview_visitor=None, library_only=False):
         reference = body.draw_reference
         key = (report_id, self.preview_input_hash(body))
         try:
             started = monotonic()
-            plan, row = await report_database_call(self.prepare_formal, body, report_id, network, trace_id=trace_id)
+            plan, row = await report_database_call(self.prepare_formal, body, report_id, network,
+                                                   trace_id=trace_id, library_only=library_only)
             log_tarot_timing("context_loaded", report_id=report_id, trace_id=trace_id,
                              duration_ms=round((monotonic() - started) * 1000, 2))
             if row["reading"] is not None:
@@ -3616,6 +4068,10 @@ class TarotReadings:
             code = str(error) if isinstance(error, InvalidBaziReport) else None
             if code in ("tarot_frozen_conflict", "tarot_frozen_review", "tarot_report_source_missing", FORMAL_RETRY_EXHAUSTED):
                 raise HTTPException(409, code) from None
+            if preview_only and code == "model_quota_exhausted":
+                raise HTTPException(503, "preview_model_limited") from None
+            if preview_only and code in ("model_prompt_rejected", "model_refusal"):
+                raise HTTPException(422, "preview_request_rejected") from None
             if preview_only and preview_visitor:
                 if code in ("tarot_grounding", "tarot_prose", "tarot_structure", "tarot_cards", "invalid_content",
                             "incomplete", "repair_schema", "format"):
@@ -3639,31 +4095,38 @@ class TarotReadings:
     async def generate_formal(self, body, network, key, plan, formal_key, publish, publish_preview, *, ai_preview=False,
                               preview_visitor=None):
         job_key = formal_report_job_key(formal_key)
-        async with asyncio.timeout(95):
+        version = ((plan or {}).get("question_plan", {}).get("library") or {}).get("version")
+        async with asyncio.timeout(180 if version in tarot_library.NARRATIVE_VERSIONS else 95) as deadline:
             while True:
                 acquiring = asyncio.create_task(asyncio.to_thread(self.lock_formal, job_key))
                 try:
-                    connection, owner = await asyncio.shield(acquiring)
+                    connection, owner = await wait_report_task(acquiring)
                 except asyncio.CancelledError:
-                    connection, _ = await acquiring
-                    if connection is not None:
-                        await asyncio.to_thread(connection.close)
+                    if not acquiring.cancelled() and acquiring.exception() is None:
+                        connection, _ = acquiring.result()
+                        if connection is not None:
+                            connection.close()
                     raise
                 if connection is not None:
                     try:
                         if await report_database_call(self.claim_formal, owner):
-                            if ai_preview:
+                            paid = await report_database_call(self.verified_formal_payment, formal_key)
+                            if ai_preview and not paid:
                                 try:
                                     return await self.finish_ai_preview(body, network, key, plan, formal_key, publish, owner,
                                                                         preview_visitor=preview_visitor)
                                 finally:
                                     await report_database_call(self.release_checkout, owner.job_key, owner.lease)
+                            if paid:
+                                owner = replace(owner, paid=True)
+                                deadline.reschedule(asyncio.get_running_loop().time() + PAID_GENERATION_SECONDS + 15)
                             return await self.run_formal_owner(connection, owner, body, network, key, plan, formal_key,
                                                                publish, publish_preview)
                     except (FormalReportOwnershipLost, psycopg.OperationalError):
                         pass
                     finally:
-                        await asyncio.to_thread(connection.close)
+                        # Release the transaction lock even when shutdown cancels pending executor work.
+                        connection.close()
                 row = await asyncio.to_thread(self.formal_report, formal_key)
                 if row["reading"] is not None:
                     return row
@@ -3686,11 +4149,15 @@ class TarotReadings:
         story = await self.generate(body, network, key, plan, staged=("preview", None), on_card=publish,
                                     formal_key=formal_key, formal_owner=owner, frozen=row["frozen_cards"],
                                     preview_visitor=preview_visitor)
-        public = {"source": "word", "ai_preview": True, "language": body.language, "summary": story["headline"],
-                  "card_previews": [card["interpretation"] for card in story["cards"]],
-                  "base_meanings": [card["meaning"] for card in story["cards"]]}
+        public = self.ai_preview_payload(story, body.language)
         await report_database_call(self.save_frozen_preview, formal_key, public, owner=owner)
         return {"payload": public, "reading": None}
+
+    @staticmethod
+    def ai_preview_payload(story, language):
+        return {"source": "word", "ai_preview": True, "language": language, "summary": story["headline"],
+                "card_previews": [card["interpretation"] for card in story["cards"]],
+                "base_meanings": [card["meaning"] for card in story["cards"]]}
 
     @staticmethod
     async def watch_formal_connection(connection):
@@ -3715,20 +4182,30 @@ class TarotReadings:
         except (FormalReportOwnershipLost, psycopg.Error):
             release = False
             raise
-        except (TimeoutError, httpx.TransportError):
+        except (TimeoutError, httpx.TransportError) as error:
             # Keep the existing queued job and frozen sections when the model stream breaks.
             release = False
-            release = not await report_database_call(self.retry_formal, formal_key, owner)
+            release = not await report_database_call(self.retry_formal, formal_key, owner,
+                                                     transient=type(error).__name__)
             raise
         except Exception as error:
             release = False
-            if isinstance(error, InvalidBaziReport) and (
-                error.retry_after is not None or re.fullmatch(r"upstream_status_5\d\d", str(error))
-            ):
+            if (owner.paid and isinstance(error, InvalidBaziReport) and str(error) in (
+                    "tarot_prose", "tarot_structure", "tarot_continuation_length", "repair_schema", "incomplete")):
+                release = not await report_database_call(self.retry_formal, formal_key, owner,
+                                                         transient=str(error))
+            elif (isinstance(error, InvalidBaziReport) and str(error) in CONTINUATION_FAILURES and plan
+                    and saved_opening((await report_database_call(self.formal_report, formal_key))["payload"])):
+                release = not await report_database_call(self.retry_formal, formal_key, owner, continuation_network=network)
+            elif isinstance(error, InvalidBaziReport) and is_transient_report_error(error, paid=owner.paid):
                 release = not await report_database_call(
-                    self.retry_formal, formal_key, owner, error.retry_after or FORMAL_RETRY_DELAY,
+                    self.retry_formal, formal_key, owner, error.retry_after or FORMAL_RETRY_DELAY, transient=str(error),
                 )
             else:
+                if owner.paid:
+                    code = str(error) if isinstance(error, InvalidBaziReport) else type(error).__name__
+                    CHECKOUT_LOG.warning("Paid report %s stopped: %s", formal_key[0],
+                                         code if re.fullmatch(r"[a-zA-Z0-9_]+", code) else "invalid_report")
                 # A failed task still needs a durable outcome before its job is removed.
                 await report_database_call(self.save_formal_failure, formal_key, FORMAL_GENERATION_FAILED, owner=owner)
                 release = True
@@ -3748,6 +4225,15 @@ class TarotReadings:
                 return row
             if row["failure_code"]:
                 raise InvalidBaziReport(row["failure_code"])
+            if owner.paid:
+                # One paid attempt owns the missing opening and its continuation under the same lock.
+                ai_preview = plan and plan["question_plan"].get("ai_preview")
+                if not await report_database_call(self.admit_formal, owner, network,
+                                                  charge=row["payload"] is None and not ai_preview):
+                    raise HTTPException(429, "too_many_requests")
+                if row["payload"] is None and ai_preview:
+                    await self.finish_ai_preview(body, network, key, plan, formal_key, publish, owner)
+                    row = await report_database_call(self.formal_report, formal_key)
             self.replay_frozen(row, publish)
             historical = row["payload"]
             if historical is not None:
@@ -3765,6 +4251,10 @@ class TarotReadings:
                                       "public_end": len(text)} for card, text in zip(body.cards, texts, strict=True)]}
                 if historical.get("ai_preview"):
                     opening["ai_preview"] = True
+                if "card_titles" in historical:
+                    if len(historical["card_titles"]) != len(texts):
+                        raise InvalidBaziReport("tarot_frozen_conflict")
+                    opening["card_titles"] = historical["card_titles"]
                 progress = paid_card_progress(row)
                 reading = await self.generate(body, network, key, plan, staged=("continuation", opening), formal_owner=owner,
                                               formal_key=formal_key, ready=progress["cards"] if progress else None)
@@ -3822,7 +4312,8 @@ class TarotReadings:
                   AND p.sunlands_order_number IS NOT NULL AND p.sunlands_order::jsonb->>'state'='CREATED'
             """, (request_hash,)).fetchone()
             if row:
-                if row.pop("report_style") == MIRA_THREE and not LifeCardPayments.verified_sunlands_order(row):
+                row["verified_paid"] = LifeCardPayments.verified_sunlands_order(row)
+                if row.pop("report_style") == MIRA_THREE and not row["verified_paid"]:
                     return None
                 for name in ("sunlands_order_number", "sunlands_gateway", "provider_order", "sunlands_order"):
                     row.pop(name)
@@ -3830,20 +4321,21 @@ class TarotReadings:
             return row
 
     def staged_checkout_reference(self, body):
-        with self.store.connect() as db:
+        with self.store.tarot_checkout_connection() as db:
             draft = db.execute("SELECT draft_hash FROM tarot_draw_drafts WHERE report_id=%s",
                                (body.report_id,)).fetchone()
         if draft is None:
             return None
         if body.draw_reference is None or body.draw_reference.report_id != body.report_id:
             raise HTTPException(409, "tarot_draw_plan_conflict")
-        bound = self.bind_draw_plan(body, body.report_id, body.draw_reference, require_plan=False)
+        with self.store.tarot_checkout_connection() as db:
+            bound = self.bind_draw_plan(body, body.report_id, body.draw_reference, require_plan=False, db=db)
         if (bound["question_plan"] or {}).get("source") == "library":
             return None
         return draft["draft_hash"]
 
     def staged_payment_result(self, request_hash, *, retry=False):
-        with self.store.connect() as db:
+        with self.store.tarot_status_connection() as db:
             row = db.execute("""
                 SELECT d.report_id, d.staged_reading, d.staged_failed, d.question_plan IS NOT NULL AS plan_ready,
                        d.question_plan IS NULL AND d.updated_at < now() - %s * interval '1 second' AS plan_stalled
@@ -3862,17 +4354,25 @@ class TarotReadings:
                 row["staged_failed"] = False
             return row
 
-    def unlock_formal(self, request_hash, reading):
-        with self.store.connect() as db:
-            db.execute("""
-                UPDATE tarot_receipts t SET paid_reading=%s
-                WHERE t.request_hash=%s AND t.paid_reading IS NULL AND EXISTS (
-                    SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash
-                      AND p.provider_order IS NOT NULL)
-            """, (Jsonb(reading), request_hash))
-            row = db.execute("SELECT paid_reading FROM tarot_receipts WHERE request_hash=%s",
-                             (request_hash,)).fetchone()
-        return row["paid_reading"]
+    def checkout_progress(self, request_hash, claim_code):
+        """Read the saved report and retry state together, without touching event-loop tasks."""
+        with self.store.tarot_status_connection() as db:
+            formal = self.formal_for_receipt(request_hash, db=db)
+            if formal and formal["reading"] is not None:
+                db.execute("""
+                    UPDATE tarot_receipts t SET paid_reading=%s
+                    WHERE t.request_hash=%s AND t.paid_reading IS NULL AND EXISTS (
+                        SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash
+                          AND p.provider_order IS NOT NULL)
+                """, (Jsonb(formal["reading"]), request_hash))
+                formal["reading"] = db.execute("SELECT paid_reading FROM tarot_receipts WHERE request_hash=%s",
+                                               (request_hash,)).fetchone()["paid_reading"]
+                return formal, None, False
+            reason = self.formal_review_reason(formal)
+            action = self.report_review_action(db, claim_code) if reason else None
+            row = db.execute("SELECT retry_after FROM bazi_reports WHERE cache_key=%s",
+                             (CHECKOUT_JOB_PREFIX + request_hash,)).fetchone()
+            return formal, action, bool(row and row["retry_after"])
 
     def release_checkout(self, key, lease):
         with self.store.connect() as db:
@@ -3896,39 +4396,44 @@ class TarotReadings:
                 return receipt is not None
         return False
 
-    def checkout_failed(self, request_hash):
-        if not self.enabled:
-            return True
-        if request_hash in self.checkout_tasks:
-            return False
-        with self.store.connect() as db:
-            row = db.execute("SELECT retry_after FROM bazi_reports WHERE cache_key=%s",
-                             (CHECKOUT_JOB_PREFIX + request_hash,)).fetchone()
-        return bool(row and row["retry_after"])
-
-    def due_formal_jobs(self, active, available):
+    def due_formal_jobs(self, active, available, only=None):
         now = time()
         with self.store.connect() as db:
             return db.execute("""
                 SELECT v.report_id, v.input_hash, v.report_context, j.payload AS recovery,
-                       d.report_id IS NOT NULL AS planned
+                       d.report_id IS NOT NULL AS planned,
+                       v.payload IS NOT NULL AND EXISTS (
+                           SELECT 1 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                           WHERE t.report_id=v.report_id AND t.checkout_requested AND p.provider_order IS NULL
+                       ) AS unpaid
                 FROM bazi_reports j
                 JOIN tarot_report_previews v ON v.report_id=split_part(j.cache_key, ':', 3)
                     AND v.input_hash=split_part(j.cache_key, ':', 2)
                 LEFT JOIN tarot_draw_drafts d ON d.report_id=v.report_id
                 WHERE j.cache_key LIKE %s AND j.payload IS NOT NULL AND j.expires>%s
+                  AND (%s::text IS NULL OR j.cache_key=%s)
                   AND j.retry_after<=%s
                   AND (j.lease LIKE %s OR j.pending_until<=%s) AND j.cache_key<>ALL(%s)
                   AND v.reading IS NULL AND v.failure_code IS NULL AND v.report_context IS NOT NULL
                   AND (d.report_id IS NULL OR d.question_plan IS NOT NULL)
+                  AND ((j.payload::jsonb->>'paid_continuation' IS DISTINCT FROM 'true'
+                        AND COALESCE(d.question_plan#>>'{library,version}', '') <> ALL(%s::text[])) OR EXISTS (
+                      SELECT 1 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+                      WHERE t.report_id=v.report_id AND t.checkout_requested AND t.paid_reading IS NULL
+                        AND p.provider_order=p.sunlands_gateway || '/' || p.sunlands_order_number
+                        AND p.sunlands_order::jsonb->>'paymentStatus'='PAID'
+                        AND (COALESCE(d.question_plan#>>'{library,version}', '') <> ALL(%s::text[])
+                             OR COALESCE(p.sunlands_order::jsonb#>>'{tarotWallet,readingLanguage}',t.language)
+                                =v.report_context->>'language')))
                   AND NOT EXISTS (
                       SELECT 1 FROM pg_locks l WHERE l.locktype='advisory' AND l.granted AND l.objsubid=1
                          AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
                          AND ((l.classid::bigint << 32) | l.objid::bigint)=
                              hashtextextended(current_schema() || ':' || j.cache_key, 0)
                   )
-                ORDER BY j.expires LIMIT %s
-            """, (FORMAL_REPORT_JOB_PREFIX + "%", now, now, FORMAL_OWNER_PREFIX + "%", now, active, available)).fetchall()
+                ORDER BY unpaid, j.expires LIMIT %s
+            """, (FORMAL_REPORT_JOB_PREFIX + "%", now, only, only, now, FORMAL_OWNER_PREFIX + "%", now, active,
+                  list(tarot_library.PAY_AFTER_VERIFY), list(tarot_library.PAY_AFTER_VERIFY), available)).fetchall()
 
     async def resume_formal(self, row):
         report_id = row["report_id"]
@@ -3948,7 +4453,7 @@ class TarotReadings:
         if self.model_slots.locked() or len(self.active_formal_jobs() - {formal_report_job_key(key)}) >= self.settings.life_generation_concurrency:
             return
         await self.read(body, network, plan, report_id=report_id, trace_id=uuid4().hex,
-                        formal_key=key)
+                        formal_key=key, phase="wallet_handoff" if recovery.get("checkout") else "preview")
 
     def fail_unreadable_formal_job(self, key):
         connection, owner = self.lock_formal(formal_report_job_key(key))
@@ -3967,28 +4472,40 @@ class TarotReadings:
             if task.get_name().startswith(FORMAL_REPORT_JOB_PREFIX)
         }
 
+    def formal_job_finished(self, key, task):
+        self.formal_recovery_tasks.pop(key, None)
+        if not task.cancelled() and (error := task.exception()):
+            READING_LOG.warning("Tarot report recovery failed: %s", type(error).__name__)
+
+    async def dispatch_formal_jobs(self, only=None):
+        active = self.active_formal_jobs()
+        capacity = self.settings.life_generation_concurrency
+        if len(active) >= capacity or self.model_slots.locked():
+            return
+        # A handoff can start only its own job, including in isolated wallets with no historical recovery.
+        if only:
+            rows = await asyncio.to_thread(self.due_formal_jobs, list(active), 1, only)
+        else:
+            rows = await asyncio.to_thread(self.due_formal_jobs, list(active), capacity - len(active))
+        active = self.active_formal_jobs()
+        for row in rows:
+            if self.model_slots.locked() or len(active) >= capacity:
+                break
+            # Leave room for confirmed buyers and foreground readings during a burst of wallet taps.
+            if row["unpaid"] and len(active) >= max(1, capacity // 2):
+                break
+            key = formal_report_job_key((row["report_id"], row["input_hash"]))
+            if key not in active:
+                task = asyncio.create_task(self.resume_formal(row))
+                self.formal_recovery_tasks[key] = task
+                task.add_done_callback(lambda done, key=key: self.formal_job_finished(key, done))
+                active.add(key)
+
     async def recover_formal_jobs(self, stop):
         try:
             while not stop.is_set():
-                for key, task in tuple(self.formal_recovery_tasks.items()):
-                    if task.done():
-                        del self.formal_recovery_tasks[key]
-                        if not task.cancelled() and (error := task.exception()):
-                            READING_LOG.warning("Tarot report recovery failed: %s", type(error).__name__)
                 try:
-                    active = self.active_formal_jobs()
-                    available = self.settings.life_generation_concurrency - len(active)
-                    if available > 0 and not self.model_slots.locked():
-                        rows = await asyncio.to_thread(self.due_formal_jobs, list(active), available)
-                        # A new foreground task can arrive while the database scan is in progress.
-                        active = self.active_formal_jobs()
-                        for row in rows:
-                            if self.model_slots.locked() or len(active) >= self.settings.life_generation_concurrency:
-                                break
-                            key = formal_report_job_key((row["report_id"], row["input_hash"]))
-                            if key not in active:
-                                self.formal_recovery_tasks[key] = asyncio.create_task(self.resume_formal(row))
-                                active.add(key)
+                    await self.dispatch_formal_jobs()
                 except psycopg.Error as error:
                     READING_LOG.warning("Tarot report recovery scan failed: %s", type(error).__name__)
                 try:
@@ -4071,7 +4588,7 @@ class TarotReadings:
 
     async def stop_checkout_jobs(self):
         # Ordinary readings may outlive a disconnected browser too. Stop every writer before closing its HTTP pool.
-        tasks = {*self.checkout_tasks.values(), *self.detached_previews.values(),
+        tasks = {*self.checkout_tasks.values(), *self.detached_previews.values(), *self.formal_recovery_tasks.values(),
                  *(job[0] for job in self.inflight.values())}
         for task in tasks:
             task.cancel()
@@ -4104,9 +4621,12 @@ class TarotReadings:
         except (InvalidBaziReport, TimeoutError, httpx.HTTPError):
             raise HTTPException(503, "upstream_unavailable") from None
 
-    def prepare_formal(self, body, report_id, network, *, trace_id=None):
+    def prepare_formal(self, body, report_id, network, *, trace_id=None, library_only=False):
         with self.database_transaction("prepare", report_id=report_id, trace_id=trace_id) as db:
-            plan = self.bind_draw_plan(body, report_id, body.draw_reference, db=db) if body.draw_reference else None
+            plan = self.bind_draw_plan(body, report_id, body.draw_reference, db=db,
+                                       library_only=library_only) if body.draw_reference else None
+            if library_only and not plan:
+                raise HTTPException(409, "tarot_draw_plan_conflict")
             key = (report_id, self.preview_input_hash(body))
             if plan and plan["question_plan"].get("source") == "library":
                 continuation = library_continuation(plan["question_plan"])
@@ -4119,7 +4639,7 @@ class TarotReadings:
                 row = self.formal_report(key, body=body, recovery_network=network, db=db)
         return plan, row
 
-    def bind_draw_plan(self, body, report_id, reference=None, *, require_plan=True, db=None):
+    def bind_draw_plan(self, body, report_id, reference=None, *, require_plan=True, db=None, library_only=False):
         draws = ordered_draws(body.cards)
         with self.store.connect() if db is None else nullcontext(db) as db:
             query = """
@@ -4137,13 +4657,24 @@ class TarotReadings:
                 )) or row["spread_id"] != body.spread_id or row["reading_question"] != body.question
                         or (row["drawn_cards"] is not None and row["drawn_cards"] != draws)):
                     raise HTTPException(409, "tarot_draw_plan_conflict")
+                if library_only and (row["question_plan"] or {}).get("source") != "library":
+                    raise HTTPException(409, "tarot_draw_plan_conflict")
                 if require_plan and row["question_plan"] is None:
                     raise HTTPException(409, "tarot_draw_plan_pending")
                 if (library := (row["question_plan"] or {}).get("library")) is not None:
                     if (body.topic != library["topic"] or row["drawn_cards"] != draws
                             or any(card.focus for card in body.cards)):
                         raise HTTPException(409, "tarot_draw_plan_conflict")
-                    if not require_plan and not db.execute("""
+                    if not require_plan and row["question_plan"].get("ai_preview"):
+                        # The completed draw stores this exact input before any model request starts.
+                        context = body.model_dump(include=set(TarotRequest.model_fields))
+                        overview = TarotOverviewRequest(**context, draw_reference=reference)
+                        if not db.execute("""
+                            SELECT 1 FROM tarot_report_previews WHERE report_id=%s AND input_hash=%s
+                              AND report_context=%s AND failure_code IS NULL
+                        """, (report_id, self.preview_input_hash(overview), Jsonb(context))).fetchone():
+                            raise HTTPException(409, "tarot_draw_plan_conflict")
+                    elif not require_plan and not db.execute("""
                         SELECT 1 FROM tarot_report_previews WHERE report_id=%s
                           AND (payload->>'source'='library' OR payload->>'ai_preview'='true') AND payload->>'language'=%s
                     """, (report_id, body.language)).fetchone():
@@ -4198,6 +4729,12 @@ class TarotReadings:
             preview_ready = asyncio.get_running_loop().create_future() if formal_key else None
 
             def publish(index, text, *, partial=False):
+                if index is None and partial:
+                    # An in-progress line is never a frozen field or a saved replay.
+                    if index not in card_texts:
+                        for listener in listeners:
+                            listener(index, text, partial=True)
+                    return
                 if formal_key and index in card_texts:
                     previous, was_partial = card_texts[index]
                     if not was_partial or not text.startswith(previous) or partial and text == previous:
@@ -4245,7 +4782,7 @@ class TarotReadings:
             observed_report = report_id or observed_report
             if observed_report and phase not in ("checkout", "tarot_continuation"):
                 started = monotonic()
-                stage = "preview"
+                stage = "full" if phase == "wallet_handoff" else "preview"
                 self.observe_generation(observed_report, stage, "generation_started", time())
 
                 def generation_result(completed):
@@ -4309,6 +4846,157 @@ class TarotReadings:
         self.generation_observations.add(task)
         task.add_done_callback(self.generation_observations.discard)
 
+    def paid_sections(self, owner, *, completed=None, discard=(), repaired=None):
+        # These are private drafts under the existing report lock, never customer-visible results.
+        with self.store.connect() as db:
+            recovery = json.loads(self.require_formal_owner(db, owner))
+            if not owner.paid or not recovery.get("paid_continuation"):
+                raise FormalReportOwnershipLost
+            sections = recovery.setdefault("sections", {})
+            if completed is not None:
+                part, draft = completed
+                sections[part] = draft
+            if repaired:
+                sections.update(repaired)
+            for part in discard:
+                sections.pop(part, None)
+            if completed is not None or discard or repaired:
+                db.execute("UPDATE bazi_reports SET payload=%s WHERE cache_key=%s AND lease=%s",
+                           (json.dumps(recovery, ensure_ascii=False), owner.job_key, owner.lease))
+            return sections
+
+    async def save_continuation_progress(self, bundle, owner, key, ready, raw, *, correction=None):
+        config = self.full_writer.config
+        if ready is None or not key or (config and config.key and config.key in raw):
+            return
+        rows = json.loads(raw).get("cards")
+        if not isinstance(rows, list) or len(rows) != len(bundle["cards"]):
+            return
+        if correction:
+            # Save the exact edit before exposing later cards, so a restart cannot redraw their text.
+            await report_database_call(self.paid_sections, owner, completed=("card_repair", correction))
+        oversized = set()
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict) or not isinstance(row.get("interpretation"), str):
+                return
+            prefix = bundle["frozen_preview"]["cards"][i]["interpretation"]
+            limit = continuation_capacity(prefix, bundle["language"], bundle.get("report_style"), bundle=bundle)
+            if len(row["interpretation"].strip()) > limit + PAID_CARD_MARGIN:
+                oversized.add(i)
+        if not oversized or min(oversized) < len(ready):
+            return
+        items = dict(validated_card_items(raw, bundle, ready, skip=oversized))
+        if items:
+            await report_database_call(self.save_paid_cards, key, ready, items, owner=owner)
+            while len(ready) in items:
+                ready.append(items[len(ready)])
+
+    async def generate_open_report(self, bundle, owner, *, key=None, ready=None, saved=None):
+        """Continue the same validated public reading in three independent sections."""
+        async def request(data, *, correction=None):
+            async with self.model_slots:
+                await report_database_call(self.check_formal_owner, owner)
+                return await self.full_writer.write(data, correction=correction, paid=owner.paid)
+
+        async def assemble(draft):
+            # Validate the joined report with the ordinary continuation checks.
+            raw = json.dumps(draft, ensure_ascii=False)
+            try:
+                return TarotWriter.validate(raw, bundle)
+            except InvalidBaziReport as error:
+                if not error.repair_fields:
+                    if owner.paid:
+                        invalid = {issue["field"].removeprefix("guidance.").split(".")[0]
+                                   for issue in getattr(error, "diagnostic_issues", ())}
+                        failed = [part for part, names in open_report.PARTS.items() if invalid.intersection(names)]
+                        if failed:
+                            await report_database_call(self.paid_sections, owner, discard=failed)
+                    raise
+                fields = error.repair_fields
+                if error.repair_spans:
+                    # A span in a joined card can lie beyond the start of its private suffix.
+                    fields = {"_".join(map(str, path)): path for path in fields.values()}
+                fields = {k: p for k, p in fields.items() if p[0] != "headline"}
+                if not fields:
+                    raise
+                correction = {"draft": raw, "fields": fields, "field_errors": error.field_errors}
+            try:
+                return await request({**bundle, "stage": "tarot_repair"}, correction=correction)
+            except InvalidBaziReport as error:
+                # A later check can reject a different card. Resume from the merged private draft.
+                if (not owner.paid or not error.candidate or not error.repair_fields
+                        or str(error) not in (*CONTINUATION_FAILURES, "tarot_structure")):
+                    raise
+                config = self.full_writer.config
+                if config and config.key and config.key in error.candidate:
+                    raise
+                revised = json.loads(error.candidate)
+                before = {**draft, **draft["guidance"]}
+                after = {**revised, **revised["guidance"]}
+                updates = {}
+                for part, names in open_report.PARTS.items():
+                    if any(before[name] != after[name] for name in names):
+                        section = {name: after[name] for name in names}
+                        if open_report.valid_shape(section, part, len(bundle["cards"])):
+                            updates[part] = section
+                if updates:
+                    await report_database_call(self.paid_sections, owner, repaired=updates)
+                raise
+
+        async def write_part(part):
+            data = {**bundle, "open_section": part, "stage": "tarot_" + part}
+            try:
+                return await request(data)
+            except httpx.TimeoutException:
+                if owner.paid:
+                    raise
+                issue = "Transport timeout."
+            except (httpx.ConnectError, httpx.ReadError, httpx.RemoteProtocolError):
+                if owner.paid:
+                    raise
+                return await request(data)
+            except InvalidBaziReport as error:
+                if not owner.paid and str(error) in ("upstream_protocol", "upstream_status_502", "upstream_status_503", "upstream_status_504"):
+                    return await request(data)
+                if owner.paid or str(error) not in ("tarot_structure", "incomplete"):
+                    raise
+                issue = "Return the requested JSON fields only."
+            # Only the failed section is retried. All requests share the original deadline.
+            return await request({**data, "retry_issue": [issue]})
+
+        if saved is None:
+            saved = await report_database_call(self.paid_sections, owner) if owner.paid else {}
+
+        async def section(part):
+            if part in saved:
+                result = TarotWriter.validate(json.dumps(saved[part], ensure_ascii=False), {**bundle, "open_section": part})
+            else:
+                result = await write_part(part)
+                if owner.paid:
+                    await report_database_call(self.paid_sections, owner, completed=(part, result))
+            if owner.paid and part == "cards":
+                await self.save_continuation_progress(bundle, owner, key, ready, json.dumps(result, ensure_ascii=False))
+            return result
+
+        tasks = [asyncio.create_task(section(part)) for part in open_report.PARTS]
+        try:
+            # Let other paid sections finish on a transport failure so they survive a delayed retry.
+            results = await asyncio.gather(*tasks, return_exceptions=owner.paid)
+            failures = [result for result in results if isinstance(result, BaseException)]
+            if failures:
+                for failure in failures:
+                    if not is_transient_report_error(failure):
+                        raise failure
+                raise max(failures, key=lambda exc: getattr(exc, "retry_after", None) or 0)
+            cards, outlook, actions = results
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return await assemble({"cards": cards["cards"], "summary": outlook["summary"], "synthesis": outlook["synthesis"],
+                               "next_step": actions["next_step"], "guidance": {"stages": outlook["stages"],
+                               "week": actions["week"], "farewell": actions["farewell"]}})
+
     async def generate(self, body, network, key, plan=None, *, on_card=None, staged=None, formal_key=None, frozen=None,
                        formal_owner=None, on_preview=None, ready=None, preview_visitor=None):
         observe = report_timing_context.get()
@@ -4317,15 +5005,25 @@ class TarotReadings:
             observe("task_started", timestamp=time())
         continuation = bool(staged and staged[0] == "continuation")
         preview = bool(staged and staged[0] == "preview")
-        if formal_owner or not continuation:
-            admitted = (await report_database_call(self.admit_formal, formal_owner, network, charge=not continuation,
-                                                   preview_visitor=preview_visitor if preview else None) if formal_owner else
-                        await asyncio.to_thread(self.store.reserve_roxy, [network], self.settings.fortune_per_minute,
-                                                self.settings.fortune_network_per_day))
-            if not admitted:
-                raise HTTPException(429, "too_many_requests")
+        if formal_owner:
+            admitted = formal_owner.paid or await report_database_call(
+                self.admit_formal, formal_owner, network, charge=not continuation,
+                preview_visitor=preview_visitor if preview else None)
+        else:
+            admitted = continuation or await asyncio.to_thread(
+                self.store.reserve_roxy, [network], self.settings.fortune_per_minute, self.settings.fortune_network_per_day)
+        if not admitted:
+            raise HTTPException(429, "too_many_requests")
         overview = isinstance(body, TarotOverviewRequest) and not (formal_key or staged)
-        async with asyncio.timeout(50 if overview else 75):
+        library = (plan or {}).get("question_plan", {}).get("library") or {}
+        version = library.get("version")
+        open_reading = (formal_owner is not None and version in tarot_library.PAY_AFTER_VERIFY
+                        and library.get("scene") == tarot_library.ROXY_SCENE and self.full_writer.provider == "openai")
+        stream_preview = preview and open_reading and not frozen
+        long_report = (continuation or stream_preview) and version in tarot_library.NARRATIVE_VERSIONS
+        paid = bool(formal_owner and formal_owner.paid)
+        duration = PAID_GENERATION_SECONDS if paid else 50 if overview else 160 if long_report else 75
+        async with asyncio.timeout(duration):
             spread_name, spread_purpose, positions = SPREAD_DEFINITIONS[body.spread_id]
             cards = [
                 card_facts(card, position, body.language)
@@ -4340,6 +5038,8 @@ class TarotReadings:
                 "question": body.question, "core_question": body.question or None, "cards": cards,
                 "include_synthesis": not overview,
             }
+            if paid and not preview and not overview:
+                bundle["_paid_report"] = True
             if not overview and not staged:
                 bundle["card_slots"] = True
             if staged:
@@ -4348,6 +5048,10 @@ class TarotReadings:
                     bundle["frozen_preview"] = staged[1]
             if plan:
                 question_plan = plan["question_plan"]
+                library = question_plan.get("library") or {}
+                if staged and library.get("version") in tarot_library.EDITORIAL_VERSIONS:
+                    bundle.update(library_version=library["version"], library_scene=library["scene"],
+                                  report_style=MIRA_THREE, fixed_card_names=True)
                 if continuation and question_plan.get("report_style") == MIRA_THREE:
                     bundle["report_style"] = MIRA_THREE
                     if "ai_preview" in question_plan:
@@ -4403,8 +5107,10 @@ class TarotReadings:
                 if isinstance(value, str):
                     headline = value.strip()
 
+            live_headline = ""
+
             async def progress(raw):
-                nonlocal checked_headline, public, frozen_headline
+                nonlocal checked_headline, public, frozen_headline, live_headline
                 if not report_progress_publication_allowed():
                     return
                 if writer.config.key and writer.config.key in raw:
@@ -4413,10 +5119,17 @@ class TarotReadings:
                     if len(ready) < len(body.cards):
                         additional = validated_continuations(raw, bundle, ready)
                         if additional:
-                            await report_database_call(self.save_paid_cards, formal_key, ready, additional, owner=formal_owner)
+                            await report_database_call(self.save_paid_cards, formal_key, ready,
+                                                       dict(enumerate(additional, len(ready))), owner=formal_owner)
                             ready.extend(additional)
                     return
                 if bundle.get("tarot_phase") == "preview":
+                    if (bundle.get("stage") == "tarot_preview" and frozen_headline is None and not attempt
+                            and on_card is not None and None not in checked_cards):
+                        prefix = preview_headline_prefix(raw, bundle, live_headline)
+                        if prefix and report_progress_publication_allowed():
+                            live_headline = prefix
+                            on_card(None, prefix, partial=True)
                     heading, parts = validated_preview_parts(raw, bundle, frozen, frozen_headline, checked_cards)
                     if not parts and heading is None:
                         return
@@ -4497,6 +5210,20 @@ class TarotReadings:
                     else:
                         publish_full_card_excerpts(raw, bundle, checked_cards, on_card)
 
+            # Resume the saved public opening after checkout. Each private section takes its own slot.
+            saved = await report_database_call(self.paid_sections, formal_owner) if paid and continuation else {}
+            if (continuation and open_reading and saved_opening(staged[1]) and "card_repair" not in saved
+                    and (not ready or any(part in saved for part in open_report.PARTS))):
+                bundle["stage"] = "tarot_parallel"
+                usage = report_usage_context.set((formal_key[0], "tarot_continuation"))
+                try:
+                    story = await self.generate_open_report(bundle, formal_owner, key=formal_key, ready=ready, saved=saved)
+                finally:
+                    report_usage_context.reset(usage)
+                return {"source": "word", "language": body.language, **story, "report_style": bundle["report_style"]}
+            if stream_preview:
+                bundle["stage"] = "tarot_preview"
+
             waiting = monotonic()
             if observe:
                 observe("model_slot_wait_started", timestamp=time())
@@ -4506,8 +5233,10 @@ class TarotReadings:
                     observe("model_slot_acquired", duration_ms=round((acquired - waiting) * 1000, 2), timestamp=time())
                 progress_token = report_progress_context.set(progress) if on_card is not None or ready is not None else None
                 try:
-                    correction = None
-                    if ready:
+                    correction = saved.get("card_repair")
+                    if correction:
+                        correction["fields"] = {name: tuple(path) for name, path in correction["fields"].items()}
+                    elif ready:
                         correction = resume_continuation(ready, len(cards), body.language, bundle.get("report_style"))
                     elif frozen or frozen_headline is not None:
                         correction = resume_card_draft(frozen, len(body.cards), headline=frozen_headline, preview=preview)
@@ -4527,7 +5256,7 @@ class TarotReadings:
                             if preview and correction and not correction["fields"]:
                                 story = writer.validate(correction["draft"], bundle)
                             else:
-                                story = await writer.write(bundle, correction=correction)
+                                story = await writer.write(bundle, correction=correction, paid=paid)
                             if frozen_headline is not None and story["headline"] != frozen_headline:
                                 raise InvalidBaziReport("tarot_frozen_conflict")
                             check_frozen_cards(story["cards"], frozen)
@@ -4535,6 +5264,12 @@ class TarotReadings:
                                 observe("report_validated", attempt=attempt + 1, repair_count=attempt,
                                         duration_ms=round((monotonic() - generation_started) * 1000, 2), timestamp=time())
                             break
+                        except httpx.TimeoutException:
+                            if not stream_preview or attempt:
+                                raise
+                            bundle = {**bundle, "retry_issue": ["Transport timeout. Preserve all published fields."]}
+                            if frozen or frozen_headline is not None:
+                                correction = resume_card_draft(frozen, len(cards), headline=frozen_headline, preview=True)
                         except InvalidBaziReport as error:
                             code = str(error)
                             if observe:
@@ -4560,6 +5295,17 @@ class TarotReadings:
                                         and error.repair_spans[field][0] < len(staged[1]["cards"][path[1]]["interpretation"])
                                     ):
                                         raise InvalidBaziReport("tarot_frozen_review") from None
+                            if paid and code in (*CONTINUATION_FAILURES, "tarot_structure", "repair_schema", "incomplete"):
+                                if continuation and error.candidate and error.repair_fields and not error.repair_spans:
+                                    edit = {"draft": error.candidate, "fields": error.repair_fields,
+                                            "field_errors": error.field_errors}
+                                    await self.save_continuation_progress(bundle, formal_owner, formal_key, ready,
+                                                                          error.candidate, correction=edit)
+                                if attempt or saved.get("card_repair"):
+                                    raise
+                            if attempt and formal_owner is not None and ready is not None and code in CONTINUATION_FAILURES:
+                                # Let the durable job resume from already validated cards, never from rejected text.
+                                raise
                             if attempt and formal_owner is not None and not preview and code in (
                                 "tarot_prose", "tarot_grounding", "tarot_structure", "tarot_cards",
                                 "repair_schema", "tarot_continuation_length", "incomplete",
@@ -4585,7 +5331,7 @@ class TarotReadings:
                                         and error.candidate and error.repair_fields):
                                     draft = error.candidate
                                     if staged[0] == "preview" and error.repair_spans and code == "tarot_grounding":
-                                        draft = TarotStagedPreview.model_validate_json(draft).model_dump_json()
+                                        draft = preview_schema(bundle).model_validate_json(draft).model_dump_json()
                                     correction = {"draft": draft, "fields": error.repair_fields,
                                                   "spans": error.repair_spans, "field_errors": error.field_errors}
                                 elif preview and (frozen or frozen_headline is not None):
@@ -4636,6 +5382,13 @@ class TarotReadings:
                         report_progress_context.reset(progress_token)
                     if observe:
                         observe("model_slot_releasing", duration_ms=round((monotonic() - acquired) * 1000, 2), timestamp=time())
+
+            if stream_preview:
+                # Publish repaired preview fields before finish_ai_preview saves the final opening.
+                checked_cards.clear()
+                await progress(json.dumps({"headline": story["headline"], "cards": [
+                    {k: c[k] for k in ("id", "reversed", "interpretation")} for c in story["cards"]
+                ]}, ensure_ascii=False))
         result = {"source": "word", "language": body.language, **story}
         if bundle.get("report_style") == MIRA_THREE:
             result["report_style"] = MIRA_THREE
@@ -4751,10 +5504,9 @@ def tarot_router(readings, *, mode_for_origin):
                                                readings.settings.fortune_network_per_day, db=db):
                 raise HTTPException(429, "too_many_requests")
 
-    def mira_picks(body, draft_hash):
-        with readings.store.connect() as db:
-            row = db.execute("SELECT payload FROM bazi_reports WHERE cache_key=%s AND expires>%s",
-                             ("mira-draw:" + draft_hash, time())).fetchone()
+    def mira_picks(body, draft_hash, db):
+        row = db.execute("SELECT payload FROM bazi_reports WHERE cache_key=%s AND expires>%s",
+                         ("mira-draw:" + draft_hash, time())).fetchone()
         if row is None:
             raise HTTPException(409, "mira_draw_expired")
         saved = json.loads(row["payload"])
@@ -4852,9 +5604,9 @@ def tarot_router(readings, *, mode_for_origin):
             ]
         return await write_before_draw(readings.focus_writer, "focus", bundle, request, planning=bool(body.cards))
 
-    def read_or_lock_draw(body, draft_hash, spread_id=None):
+    def read_or_lock_draw(body, draft_hash, spread_id=None, *, db=None):
         reference = body.draw_reference
-        with readings.store.connect() as db:
+        with readings.store.connect() if db is None else nullcontext(db) as db:
             if spread_id:
                 db.execute("""
                     INSERT INTO tarot_draw_drafts (draft_hash, revision, original_question, background, spread_id)
@@ -4924,10 +5676,10 @@ def tarot_router(readings, *, mode_for_origin):
         finally:
             await asyncio.to_thread(db.close)
 
-    def plan_attempt(body, key, *, remember=False):
+    def plan_attempt(body, key, *, remember=False, db=None):
         optional = {name for name in ("preset_id", "topic") if getattr(body, name) is None}
         fingerprint = readings.store.hash(json.dumps(body.model_dump(mode="json", exclude=optional), sort_keys=True))
-        with readings.store.connect() as db:
+        with readings.store.connect() if db is None else nullcontext(db) as db:
             previous = db.execute("SELECT payload FROM bazi_reports WHERE cache_key=%s", (key,)).fetchone()
             if previous is not None and previous["payload"] != fingerprint:
                 raise HTTPException(409, "tarot_draw_draft_conflict")
@@ -4939,6 +5691,14 @@ def tarot_router(readings, *, mode_for_origin):
                     SET expires=EXCLUDED.expires, pending_until=EXCLUDED.pending_until
                 """, (key, fingerprint, expires, expires))
         return previous is not None
+
+    def load_plan_state(body, draft_hash, key, draw_first=False):
+        # Release the draft lock before persisting a retry marker or starting model work.
+        with readings.store.connect() as db:
+            picks = mira_picks(body, draft_hash, db) if draw_first else None
+            known = plan_attempt(body, key, db=db)
+            saved = read_or_lock_draw(body, draft_hash, db=db)
+            return picks, known, saved
 
     def saved_plan(body, saved):
         if saved and (plan := saved["question_plan"]):
@@ -4960,8 +5720,7 @@ def tarot_router(readings, *, mode_for_origin):
             return {"state": "running", **({"spread_id": spread} if spread else {})}
         key = f"tarot-plan:{draft_hash}"
         async with planning_lock(key) as locked:
-            known = await asyncio.to_thread(plan_attempt, body, key)
-            saved = await asyncio.to_thread(read_or_lock_draw, body, draft_hash)
+            _, known, saved = await report_database_call(load_plan_state, body, draft_hash, key)
             if result := saved_plan(body, saved):
                 return {"state": "ready", "result": TarotQuestionAnalysisResult.model_validate(result).model_dump(exclude_none=True)}
             spread = {"spread_id": saved["spread_id"]} if saved else {}
@@ -5009,9 +5768,7 @@ def tarot_router(readings, *, mode_for_origin):
                 async with planning_lock(key) as locked:
                     if not locked:
                         raise HTTPException(409, "tarot_plan_running")
-                    picks = await report_database_call(mira_picks, body, draft_hash) if draw_first else None
-                    known = await asyncio.to_thread(plan_attempt, body, key)
-                    existing = await asyncio.to_thread(read_or_lock_draw, body, draft_hash)
+                    picks, known, existing = await report_database_call(load_plan_state, body, draft_hash, key, draw_first)
                     if result := saved_plan(body, existing):
                         if picks:
                             await report_database_call(readings.save_library_picks, picks)
@@ -5028,12 +5785,16 @@ def tarot_router(readings, *, mode_for_origin):
                             clarified_question=body.clarified_question,
                         )
                         if scene_id:
-                            scene = tarot_library.scene_for(tarot_library.CURRENT_VERSION, scene_id)
+                            version = (tarot_library.H5_PREVIEW_VERSION
+                                       if entry == "h5" and mode_for_origin(origin) == "h5_payment"
+                                       else tarot_library.CURRENT_VERSION)
+                            scene = tarot_library.scene_for(version, scene_id)
                             if (scene["spread"] in body.spread_options
                                     and (existing is None or existing["spread_id"] == scene["spread"])):
                                 log_tarot_timing("library_match", scene_id=scene_id, reason=reason, engine="library",
                                                  duration_ms=round((monotonic() - matching) * 1000, 2))
-                                return await prepare_library(library_question_plan(body, scene_id, scene), picks)
+                                return await prepare_library(library_question_plan(body, scene_id, scene, version), picks,
+                                                             matched=True)
                             reason = "spread_not_available"
                         question = body.clarified_question or body.question
                         quick = quick_tarot_spread(question)
@@ -5053,14 +5814,19 @@ def tarot_router(readings, *, mode_for_origin):
                         ).model_dump())
                         log_tarot_timing("library_match", scene_id=tarot_library.ROXY_SCENE, reason=reason, engine="library",
                                          duration_ms=round((monotonic() - matching) * 1000, 2))
-                        return await prepare_library(result, picks)
+                        return await prepare_library(result, picks, matched=reason == "spread_not_available")
                     return await prepare_draw()
 
-            async def prepare_library(result, picks):
+            async def prepare_library(result, picks, *, matched):
                 started = monotonic()
                 if (entry == "h5" or (entry == "mira" and library_only)) and three_paragraph_entry(origin):
                     result["plan"]["report_style"] = MIRA_THREE
-                    if entry == "mira" and request.headers.get("x-mira-preview") == "stream":
+                    if request.headers.get("x-tarot-library") in tarot_library.EDITORIAL_VERSIONS:
+                        if not readings.enabled:
+                            raise HTTPException(503, "provider_unconfigured")
+                        result["plan"]["library"]["version"] = request.headers["x-tarot-library"]
+                        result["plan"]["ai_preview"] = not matched or request.headers["x-tarot-library"] not in tarot_library.PAY_AFTER_VERIFY
+                    elif entry == "mira" and request.headers.get("x-mira-preview") == "stream":
                         use_ai = result["plan"]["library"]["scene"] == tarot_library.ROXY_SCENE
                         if use_ai and not readings.enabled:
                             raise HTTPException(503, "provider_unconfigured")
@@ -5226,17 +5992,14 @@ def tarot_router(readings, *, mode_for_origin):
             try:
                 formal_id = body.draw_reference.report_id if full_report_test else preview_id
                 using_staged = readings.staged_enabled and body.draw_reference and not full_report_test
-                if using_staged or library_only:
+                if using_staged:
                     def is_library_draw():
                         with readings.store.connect() as db:
                             return db.execute("""
                                 SELECT 1 FROM tarot_draw_drafts WHERE report_id=%s AND question_plan->>'source'='library'
                             """, (formal_id,)).fetchone() is not None
 
-                    library_draw = await asyncio.to_thread(is_library_draw)
-                    if library_only and not library_draw:
-                        raise HTTPException(409, "tarot_draw_plan_conflict")
-                    using_staged = using_staged and not library_draw
+                    using_staged = not await asyncio.to_thread(is_library_draw)
                 if formal_id and not using_staged:
                     network = "tarot:network:" + readings.store.hash(request.client.host if request.client else "unknown")
                     visitor = request.headers.get(VISITOR_HEADER, "")
@@ -5244,7 +6007,8 @@ def tarot_router(readings, *, mode_for_origin):
                                        if library_only and re.fullmatch(VISITOR_PATTERN, visitor) else None)
                     row = await readings.read_formal(body, formal_id, network, on_card=on_card,
                                                      trace_id=getattr(request.state, "tarot_trace_id", None),
-                                                     preview_only=not full_report_test, preview_visitor=preview_visitor)
+                                                     preview_only=not full_report_test, preview_visitor=preview_visitor,
+                                                     library_only=library_only)
                     if full_report_test:
                         return {"test_reading": row["reading"]}
                     public = row["payload"]
@@ -5290,7 +6054,11 @@ def tarot_router(readings, *, mode_for_origin):
 
             def on_card(index, text, *, partial=False):
                 if index is None:
-                    publish({"type": "headline", "text": text})
+                    if partial:
+                        if request.headers.get("x-tarot-headline") == "stream":
+                            publish({"type": "headline_part", "text": text})
+                    else:
+                        publish({"type": "headline", "text": text})
                 else:
                     publish({"type": "card_part" if partial else "card", "index": index, "text": text})
 
@@ -5309,13 +6077,13 @@ def tarot_router(readings, *, mode_for_origin):
                 while True:
                     event = await events.get()
                     frame = f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                    if body.draw_reference and not first_content_sent and event["type"] in ("headline", "card_part", "card", "result"):
+                    if body.draw_reference and not first_content_sent and event["type"] in ("headline_part", "headline", "card_part", "card", "result"):
                         first_content_sent = True
                         log_tarot_timing("first_content_sent", report_id=body.draw_reference.report_id, trace_id=trace_id,
                                          frame_type=event["type"], card_index=event["index"] + 1 if "index" in event else None,
                                          timestamp=time(), duration_ms=round((monotonic() - arrived) * 1000, 2))
                     yield frame
-                    if event["type"] not in ("headline", "card_part", "card"):
+                    if event["type"] not in ("headline_part", "headline", "card_part", "card"):
                         return
             finally:
                 listening = False

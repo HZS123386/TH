@@ -1,12 +1,9 @@
 {
-  "line": "line_open",
   "closeout-line": "line_open",
   "line-direct": "line_link",
   "line-support": "line_link",
   "checkout": "payment_open",
   "cards": "payment_open",
-  "purchase-offer": "payment_open",
-  "closeout-buy": "payment_open",
   "pay": "payment_submit",
   "check-payment": "payment_check",
   "draw-card": "milestone",
@@ -26,5 +23,8 @@
   "new-draw": null,
   "home": null,
   "generate-report": null,
-  "return-to-reading": null
+  "return-to-reading": null,
+  "report-book": null,
+  "open-receipt": null,
+  "close-book": null
 }

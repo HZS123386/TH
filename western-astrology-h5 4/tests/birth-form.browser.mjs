@@ -464,6 +464,7 @@ test('a new visitor fills the native form with Flutter held, then submits exactl
     for (const query of ['offline','bad-json','bad-shape','server-error']) {
       await city.fill(query);
       if (query === 'offline') finishCancelled();
+      await expect.poll(()=>directory.at(-1)?.query).toBe(query);
       await expect(page.locator('#birth-options button[data-next]')).toBeVisible();
     }
     await city.fill('北京');
@@ -894,7 +895,7 @@ function preparedCheckoutOrder(report) {
     order_only:true,state:'CREATED',order_number:'ORDER_1',paid:false};
 }
 
-async function walletPrefetchFixture({hold=false,returned=false,legacy=false,walletState,paid=false,failure,checkFailure,missingOrder=false,preserve=false,prepareEnabled=false,holdPreparation=false,prepareFailure=false,quoteTtl=60,longReport=false,hidden=false,preparedPaid=false,preparedRetry=false}={}) {
+async function walletPrefetchFixture({hold=false,holdCheck=false,returned=false,legacy=false,walletState,paid=false,failure,checkFailure,missingOrder=false,preserve=false,prepareEnabled=false,holdPreparation=false,prepareFailure=false,quoteTtl=60,longReport=false,hidden=false,preparedPaid=false,preparedRetry=false}={}) {
   const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const browserErrors=[],checkoutClicks=[];
   page.on('pageerror',error=>browserErrors.push(error.message));
@@ -914,7 +915,7 @@ async function walletPrefetchFixture({hold=false,returned=false,legacy=false,wal
   if(!hold)release();
   let releasePreparation;
   const preparationGate=new Promise(resolve=>{releasePreparation=resolve;});
-  if(!holdPreparation)releasePreparation();
+  if(!holdPreparation&&!holdCheck)releasePreparation();
   await page.route('**/*',async route=>{
     const request=route.request(),address=new URL(request.url());
     if(address.href===wallet){walletNavigations++;return preserve?route.abort('aborted'):route.fulfill({contentType:'text/html',body:'<h1>Mock TrueMoney</h1>'});}
@@ -930,6 +931,10 @@ async function walletPrefetchFixture({hold=false,returned=false,legacy=false,wal
       assert.deepEqual(request.postDataJSON(),{method:'FM_ANTOM_TRUEMONEY',checkout:'pay'});
       await gate;
       return (failure?route.fulfill({status:503,json:{code:failure}}):route.fulfill({json:{redirect_url:wallet}})).catch(()=>{});
+    }
+    if(address.pathname===base+'/payment/check'&&holdCheck){
+      holdCheck=false;
+      await preparationGate;
     }
     if(address.pathname===base+'/payment/check')return checkFailure?route.fulfill({status:503,json:{code:checkFailure}})
       :route.fulfill({json:legacy?{paid}:{paid:paid||preparedPaid,order:paid||preparedPaid?undefined:order}});
@@ -1034,6 +1039,68 @@ for(const scenario of ['ready','early','closed','limited','disabled','expired'])
     await expect(page).toHaveURL(wallet);
     assert.equal(calls.filter(call=>call.path==='/payment/start').length,1);
     assert.equal(calls.filter(call=>call.path==='/payment?prepare=true').length,scenario==='disabled'?0:scenario==='expired'?2:1);
+  }finally{await fixture.close();}
+});
+
+test('stalled city search offers retry and keeps the entered form',async()=>{
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  let queries=0,release;
+  const gate=new Promise(resolve=>{release=resolve;});
+  try{
+    await page.route('**/api/**',async route=>{
+      if(new URL(route.request().url()).pathname!=='/api/thai-locations')return route.fulfill({json:{ok:true}});
+      if(++queries===1)await gate;
+      return route.fulfill({json:{items:[beijing],total:1}}).catch(()=>{});
+    });
+    await page.goto(url+'?lang=zh');
+    await selectBirthValue(page,'date','1995-08-17');
+    await page.clock.install();
+    await page.locator('#birth-city').click();
+    await expect.poll(()=>queries).toBe(1);
+    await page.clock.fastForward(9000);
+    await page.locator('[data-astro-button="birth_city_retry"]').click({timeout:2500});
+    await page.getByRole('option').first().click();
+    await expect(page.locator('#birth-date')).toHaveValue('1995-08-17');
+    assert.equal(queries,2);
+  }finally{release();await page.close();}
+});
+
+for(const stall of ['quote','start','navigation','status'])test('stalled astrology '+stall+' recovers the same order without a duplicate start',async()=>{
+  const fixture=await walletPrefetchFixture({prepareEnabled:stall==='quote',holdPreparation:stall==='quote',
+    hold:stall==='start',holdCheck:stall==='status',preserve:stall!=='quote',longReport:true});
+  const {page,calls}=fixture;
+  const checks=()=>calls.filter(c=>c.path.includes('/payment/check')).length;
+  try{
+    await page.clock.install();
+    await page.locator('[data-astro-button="payment_open"]').click();
+    await page.locator('[data-astro-button="payment_pay"]').click();
+    await expect.poll(()=>calls.length).toBe(1);
+    if(stall==='quote'){
+      await page.clock.fastForward(16000);
+      await expect(page).toHaveURL(fixture.wallet,{timeout:3000});
+    }else{
+      if(stall==='start'){
+        await page.clock.fastForward(91000);
+        await expect(page.getByRole('alert')).toBeVisible({timeout:2500});
+        // The polling effect is installed after the waiting state is painted.
+        await page.clock.resume();
+      }else{
+        await expect.poll(fixture.walletNavigations).toBe(1);
+        await page.clock.fastForward(5100);
+        if(stall==='status'){
+          await expect.poll(checks,{timeout:2500}).toBe(1);
+          await page.clock.fastForward(12000);
+          assert.equal(checks(),1);
+          await page.clock.fastForward(3300);
+          await expect(page.getByRole('alert')).toBeVisible();
+          await page.clock.fastForward(5100);
+        }
+      }
+      await expect(page.locator('[data-astro-button="payment_resume"]')).toBeVisible({timeout:8000});
+      await expect(page.locator('[data-astro-button="payment_close"]')).toBeEnabled();
+      assert.equal(checks(),stall==='status'?2:1);
+    }
+    assert.equal(calls.filter(c=>c.path==='/payment/start').length,1);
   }finally{await fixture.close();}
 });
 
@@ -1401,7 +1468,7 @@ for(const scenario of ['standard','personal_pending'])test(`astrology checkout $
   }finally{await page.close();}
 });
 
-for(const failure of ['life_checkout_start_busy','life_checkout_unavailable','life_order_access_denied'])test(`astrology checkout retries recoverable start error ${failure} after another deliberate click`,async()=>{
+for(const failure of ['life_checkout_start_busy','life_checkout_unavailable','life_order_access_denied','life_order_not_sent'])test(`astrology checkout retries recoverable start error ${failure} after another deliberate click`,async()=>{
   const page=await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const report={...fixture,personal:null,checkout_enabled:true,line_delivery:'payment_required',payment_simulation:false,
@@ -1572,10 +1639,10 @@ async function fulfillFromLocalLanding(route, address) {
   return route.fulfill({response});
 }
 
-for (const scenario of ['resume','retry','prepared','paid','closed','unknown','unavailable']) test('existing astrology checkout '+scenario+' resolves the original order with one action', async () => {
+for (const scenario of ['resume','retry','prepared','paid','closed','unknown','unavailable','expired','expires_on_check']) test('existing astrology checkout '+scenario+' resolves the original order with one action', async () => {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const fixture=JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
-  const walletState={resume:'resume',retry:'retry',paid:'resume',closed:'resume',unknown:'check_only',unavailable:'resume'}[scenario];
+  const walletState={resume:'resume',retry:'retry',paid:'resume',closed:'resume',unknown:'check_only',unavailable:'resume',expired:'expired',expires_on_check:'check_only'}[scenario];
   const preview={...fixture,format:'thai-marriage',checkout_enabled:true,line_delivery:'payment_required',
     checkout_wallet_state:walletState,payment_simulation:false,
     price:{amount:3200,currency:'THB',display:'฿32',mode:'sunlands_order_only'}};
@@ -1601,7 +1668,8 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
         if(scenario==='unavailable')return route.fulfill({status:503,json:{code:'life_payment_check_unavailable'}});
         paid=scenario==='paid';return route.fulfill({json:order});
       }
-      if(address.pathname===base+'/payment/check')return route.fulfill({json:{paid:false,order}});
+      if(address.pathname===base+'/payment/check')return route.fulfill({json:{paid:false,
+        order:scenario==='expires_on_check'?{...order,wallet_state:'expired',resume_url:walletUrl}:order}});
       if(address.pathname===base+'/payment/start')return route.fulfill({json:{redirect_url:trueMoneyUrl}});
       return route.fulfill({json:{ok:true}});
     });
@@ -1609,9 +1677,16 @@ for (const scenario of ['resume','retry','prepared','paid','closed','unknown','u
     await page.evaluate(()=>{window.fateH5.trackCheckoutClick=(...args)=>window.recordPaymentClick(args)});
     await page.locator('.report-payment-entry>.report-payment-button').click();
     const dialog=page.getByRole('dialog'),chooseMethod=['retry','prepared','closed'].includes(scenario);
-    const before=['prepared','retry'].includes(scenario)?[]:scenario==='unknown'?[lookup,check]:[lookup];
+    const before=['prepared','retry','expired'].includes(scenario)?[]:['unknown','expires_on_check'].includes(scenario)?[lookup,check]:[lookup];
     await expect.poll(()=>checkoutCalls).toEqual(before);
     assert.deepEqual(paymentClickEvents,[]);
+    if(scenario==='expired'||scenario==='expires_on_check'){
+      await expect(dialog.getByRole('alert')).toContainText('订单已过期');
+      await expect(dialog.locator('[data-astro-button="payment_pay"],[data-astro-button="payment_resume"],[data-astro-button="payment_retry"]')).toHaveCount(0);
+      assert.equal(page.url(),reportUrl);
+      assert.deepEqual(checkoutCalls,before);
+      return;
+    }
     if(scenario==='paid'){
       await expect(page.locator('.report-claim-number')).toHaveText('65689');
       await expect(page.locator('.report-downloads,.report-complete')).toHaveCount(0);
@@ -1793,7 +1868,8 @@ test('ipplay.top returns from a simulated wallet to the same report and checks i
   } finally { await page.close(); }
 });
 
-test('the React checkout surfaces gateway detail errors without retrying a rejected order', async () => {
+for (const [code,expected] of [['life_order_rejected','订单创建未完成'],['life_order_product_changed','商品信息已变更']])
+test('the React checkout surfaces gateway detail errors without retrying a rejected order '+code, async () => {
   const page = await browser.newPage({locale:'zh-CN',viewport:{width:390,height:844}});
   const fixture = JSON.parse(await readFile(new URL('../web-client/test/fixtures/zh-preview.json',import.meta.url),'utf8'));
   const report = {...fixture,checkout_enabled:true,payment_simulation:false,
@@ -1809,7 +1885,7 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
       if (request.method() === 'POST' && address.pathname === base + '/payment') return route.fulfill({json:preparedCheckoutOrder(report)});
       if (request.method() === 'POST' && address.pathname === base + '/payment/start') {
         creates++;
-        return route.fulfill({status:409,json:{detail:'life_order_rejected'}});
+        return route.fulfill({status:409,json:{detail:code}});
       }
       return route.fulfill({json:{ok:true}});
     });
@@ -1818,11 +1894,11 @@ test('the React checkout surfaces gateway detail errors without retrying a rejec
     const dialog = page.getByRole('dialog',{name:'解锁完整报告'});
     await dialog.getByRole('button',{name:'前往付款',exact:true}).click();
     await expect(dialog.getByRole('radio')).toHaveCount(0);
-    await expect(page.getByRole('alert')).toContainText('订单创建未完成');
+    await expect(page.getByRole('alert')).toContainText(expected);
     await expect(page.getByRole('dialog').getByRole('button',{name:'重试'})).toHaveCount(0);
     await page.getByRole('dialog').getByRole('button',{name:'返回报告'}).click();
     await page.locator('.report-payment-entry .report-payment-button').click();
-    await expect(page.getByRole('alert')).toContainText('订单创建未完成');
+    await expect(page.getByRole('alert')).toContainText(expected);
     assert.equal(creates,1);
   } finally { await page.close(); }
 });

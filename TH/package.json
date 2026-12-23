@@ -15,6 +15,7 @@
     "check:app": "node scripts/flutter-app.mjs analyze",
     "test:app": "node scripts/flutter-app.mjs test",
     "build": "pnpm build:tarot && tsc -b && vite build",
+    "build:sites": "node scripts/build-sites.mjs",
     "build:tarot": "vite build --config vite.tarot.config.ts",
     "build:brand": "node --experimental-strip-types scripts/build-brand.mjs",
     "build:zodiac": "node scripts/build-zodiac.mjs",

@@ -5,11 +5,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 
-const root = fileURLToPath(new URL('../backend/tarot_web/dist/', import.meta.url));
+const root = process.env.TAROT_TEST_BUILD || fileURLToPath(new URL('../backend/tarot_web/dist/', import.meta.url));
 const html = await readFile(path.join(root, 'index.html'), 'utf8');
 assert.match(html, /tarot-app-[^"']+\.js/);
 assert.match(html, /tarot-app-[^"']+\.css/);
 assert.doesNotMatch(html, /(?:content|core|motion|app)\.js/);
+for (const lang of ['th','zh-CN']) {
+  const page = html.split(`<template id="home-${lang}">`)[1]?.split('</template>')[0];
+  assert.ok(page?.includes('class="studio-welcome"') && page.includes('id="question-text"'));
+  assert.equal(page.match(/class="suggestion-row"/g)?.length,3);
+  assert.ok(page.includes('src="data:image/webp;base64,'));
+  assert.doesNotMatch(page, /正在加载|กำลังโหลด|home_draw_first/);
+}
+assert.match(html, /<style id="home-styles">[^<]*\.suggestion-row/);
+assert.match(html, /id="tarot-style" media="print"/);
+assert.match(html, /<script type="module" onerror=/);
+// The HTML now includes all home controls, their critical CSS and the 9.9 KB portrait.
+assert.ok((await stat(path.join(root, 'index.html.br'))).size < 20500, 'initial HTML with portrait should stay small');
 
 const runtime = await readFile(path.join(root, 'tarot-domain.js'), 'utf8');
 const entry = html.match(/src="\/tarot\/(assets\/tarot-app-[^"]+\.js)"/)?.[1];
@@ -21,13 +33,26 @@ assert.equal(preload?.length, 1);
 assert.ok(preload[0].includes(`href="/tarot/tarot-domain.js?v=${version}"`));
 assert.ok(preload[0].includes(`integrity="sha256-${integrity}"`));
 assert.doesNotMatch(html, /tarot-domain\.js["']/);
-for (const contract of ['TarotCore', 'TarotReading', 'TarotAnalytics', 'TarotLine']) {
+for (const contract of ['TarotCore', 'readTarotEvents', 'TarotAnalytics', 'TarotLine']) {
   assert.ok(runtime.includes(contract), `missing ${contract} in bundled runtime`);
 }
 assert.ok(runtime.length < 380_000, `tarot runtime is unexpectedly large: ${runtime.length}`);
 assert.ok(!runtime.includes('innerHTML='), 'domain bundle must not render UI');
 assert.ok(!runtime.includes('TarotMotion'), 'legacy motion runtime must not ship');
-assert.ok((await stat(path.join(root, 'tarot-domain.js.br'))).size < 90_000, 'tarot domain Brotli is too large');
+assert.doesNotMatch(runtime, /TarotReading/, 'reading code must not block the homepage');
+assert.doesNotMatch(html, /assets\/tarot-report-/, 'report files are on demand');
+const app = await readFile(path.join(root, entry), 'utf8');
+assert.match(app, /["']X-Tarot-Library["']\s*:\s*["']v13["']/, 'new H5 question plans must request V13');
+for (const ext of ['js', 'css']) {
+  const asset = app.match(new RegExp(`(?:assets|\\.)/(tarot-report-[\\w-]+\\.${ext})`))?.[1];
+  assert.ok(asset, `missing report ${ext}`);
+  assert.ok((await stat(path.join(root, 'assets', asset + '.br'))).size > 0);
+}
+const initialFiles = ['index.html.br', 'tarot-domain.js.br', entry + '.br',
+  html.match(/href="\/tarot\/(assets\/tarot-app-[\w-]+\.css)"/)[1] + '.br'];
+const sizes = await Promise.all(initialFiles.map(file => stat(path.join(root, file))));
+const total = sizes.reduce((sum, file) => sum + file.size, 0);
+assert.ok(total < 135_000, `home assets unexpectedly large: ${total} bytes`);
 for (const file of ['content.js', 'core.js', 'reading.js']) {
   assert.ok((await stat(path.join(root, file))).size > 0, `missing admin runtime ${file}`);
 }
@@ -46,6 +71,7 @@ context.window = context;
 for (const file of ['content.js', 'reading.js']) {
   runInNewContext(await readFile(path.join(root, file), 'utf8'), context);
 }
+assert.equal(context.TarotReading.readTarotEvents, context.TarotCore.readTarotEvents);
 const picks = [9, 18, 19].map(id => ({id, reversed:id === 18}));
 const sample = {id:'MIRA-COPY', claimCode:'T-COPY', question:'Q', topic:'general', spreadId:'timeline', cards:picks};
 for (const language of ['zh','th']) {

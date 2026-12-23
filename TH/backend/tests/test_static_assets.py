@@ -1,4 +1,5 @@
 import gzip
+from hashlib import sha256
 import json
 from pathlib import Path
 from runpy import run_path
@@ -145,18 +146,24 @@ def test_tarot_caches_only_hashed_bundles_across_encodings(tmp_path):
     assets = tmp_path / 'assets'
     assets.mkdir()
     for name in ('assets/tarot-app-Abcd_123.js', 'assets/tarot-app-Abcd-123.css',
-                 'assets/tarot-app-dev.js', 'tarot-domain.js', 'index.html'):
+                 'assets/tarot-report-Abcd_123.js', 'assets/tarot-report-Abcd-123.css', 'assets/tarot-report-dev.js',
+                 'assets/tarot-app-dev.js', 'assets/mira-home-cutout-Abcd_123.webp',
+                 'assets/mira-home-cutout.webp', 'tarot-domain.js', 'index.html'):
         file = tmp_path / name
         file.write_bytes(b'tarot')
         Path(f'{file}.gz').write_bytes(gzip.compress(b'tarot'))
         Path(f'{file}.br').write_bytes(BROTLI_PAYLOAD)
+    entry = b'assets/tarot-app-Abcd_123.js'
+    (tmp_path / 'index.html').write_bytes(b'<script src="/tarot/' + entry + b'"></script>')
+    version = sha256(b'tarot' + entry).hexdigest()[:16]
     app = Starlette(routes=[
         Mount('/tarot', LandingStaticFiles(directory=tmp_path, html=True, cache_tarot_bundles=True)),
         Mount('/thai-landing', LandingStaticFiles(directory=tmp_path, html=True)),
     ])
     with TestClient(app) as client:
-        for name in ('tarot-app-Abcd_123.js', 'tarot-app-Abcd-123.css'):
-            url = f'/tarot/assets/{name}'
+        for url in ('/tarot/assets/tarot-app-Abcd_123.js', '/tarot/assets/tarot-app-Abcd-123.css',
+                    '/tarot/assets/tarot-report-Abcd_123.js', '/tarot/assets/tarot-report-Abcd-123.css',
+                    f'/tarot/tarot-domain.js?v={version}'):
             for encoding in ('identity', 'gzip', 'br'):
                 headers = {'Accept-Encoding': encoding}
                 with client.stream('GET', url, headers=headers) as response:
@@ -168,9 +175,16 @@ def test_tarot_caches_only_hashed_bundles_across_encodings(tmp_path):
                 cached = client.get(url, headers={**headers, 'If-None-Match': response.headers['etag']})
                 assert cached.status_code == 304
                 assert cached.headers['cache-control'] == response.headers['cache-control']
+        assert client.get('/tarot/assets/mira-home-cutout-Abcd_123.webp').headers['cache-control'].endswith('immutable')
         for url in ('/tarot/', '/tarot/tarot-domain.js', '/tarot/assets/tarot-app-dev.js',
+                    '/tarot/assets/tarot-report-dev.js',
+                    '/tarot/assets/mira-home-cutout.webp', '/tarot/tarot-domain.js?v=0000000000000000',
+                    f'/thai-landing/tarot-domain.js?v={version}',
                     '/thai-landing/assets/tarot-app-Abcd_123.js'):
             assert client.get(url, headers={'Accept-Encoding': 'gzip'}).headers['cache-control'] == 'no-cache'
+        (tmp_path / 'tarot-domain.js').write_bytes(b'next local build')
+        changed = client.get(f'/tarot/tarot-domain.js?v={version}', headers={'Accept-Encoding': 'identity'})
+        assert changed.headers['cache-control'] == 'no-cache'
 
 
 @pytest.mark.parametrize(('directory', 'prefix'), [

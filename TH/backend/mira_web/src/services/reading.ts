@@ -1,4 +1,4 @@
-import { activityHeaders } from './activity'
+import { activityHeaders, previewFailure } from './activity'
 import {
   libraryCardId,
   librarySpreadId,
@@ -118,7 +118,7 @@ export async function loadLibrary({spread, cards}: Selection, draw: SavedDraw, q
   // Offer only the selected spread so analysis cannot change the card count or order.
   const body = { question, language, draw_reference: reference, spread_options: { [spreadId]: positions } }
   const path = 'question-analysis?library_only=true&entry=mira'
-  const headers = { 'X-Mira-Preview': 'stream', 'X-Mira-Draw': 'saved' }
+  const headers = { 'X-Mira-Preview': 'stream', 'X-Mira-Draw': 'saved', 'X-Tarot-Library': 'v13' }
   const analyze = () => post<LibraryPlan>(path, body, signal, headers).catch(error => {
     if (!(error instanceof Error) || error.message !== 'tarot_plan_retry_required') throw error
     return post<LibraryPlan>(path + '&retry=true', body, signal, headers)
@@ -152,25 +152,52 @@ export async function loadLibrary({spread, cards}: Selection, draw: SavedDraw, q
 }
 
 export type LibraryReading = Awaited<ReturnType<typeof loadLibrary>>
+export function confirmedPreview(request: LibraryReading['request'], current: Preview, report: Preview) {
+  const language = current.language
+  if (report?.source !== 'word' || report.language !== language || !text(report.summary)
+    || ![report.card_previews, report.base_meanings].every(list =>
+      Array.isArray(list) && list.length === request.cards.length && list.every(text))
+    || (current.summary && report.summary !== current.summary)
+    || current.card_previews.some((part, i) => part && part !== report.card_previews[i])) {
+    throw new Error('changed_preview')
+  }
+  return report
+}
+
 export async function streamPreview(request: LibraryReading['request'], initial: Preview, signal: AbortSignal,
-                                    publish: (next: Preview) => void) {
+                                    publish: (next: Preview) => void, onHeadlinePart: (text: string) => void) {
   const language = initial.language
-  const response = await fetch('/api/tarot/readings?library_only=true', {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...activityHeaders() },
-    body: JSON.stringify({ ...request, language }), signal, redirect: 'error',
-  })
-  if (!response.ok) {
-    if (response.status === 429) throw new Error('too_many_requests')
-    const error = await response.json().catch(() => null)
-    throw new Error(error?.code || 'preview_unavailable')
-  }
-  if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
-    throw new Error('preview_unavailable')
-  }
+  const path = 'readings?library_only=true'
+  const body = { ...request, language }
+  const headers = activityHeaders()
   let current = initial
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = ''
+  function finish(report: Preview) {
+    if (report?.source !== 'word' || report.language !== language || !text(report.summary)
+      || ![report.card_previews, report.base_meanings].every(list =>
+        Array.isArray(list) && list.length === request.cards.length && list.every(text))
+      || (current.summary && report.summary !== current.summary)
+      || current.card_previews.some((part, i) => part && part !== report.card_previews[i])) {
+      throw new Error('changed_preview')
+    }
+    publish(report)
+  }
+
+  let reader: ReadableStreamDefaultReader<string> | undefined
   try {
+    const response = await fetch('/api/tarot/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', 'X-Tarot-Headline': 'stream', ...headers },
+      body: JSON.stringify(body), signal, redirect: 'error',
+    })
+    if (!response.ok) {
+      if (response.status === 429) throw new Error('too_many_requests')
+      const error = await response.json().catch(() => null)
+      throw new Error(error?.code || 'preview_unavailable')
+    }
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+      throw new Error('preview_unavailable')
+    }
+    reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
     while (true) {
       const { done, value } = await reader.read()
       if (done) throw new Error('incomplete_preview')
@@ -180,20 +207,14 @@ export async function streamPreview(request: LibraryReading['request'], initial:
       for (const frame of frames) {
         if (!frame.startsWith('data:')) continue
         const event = JSON.parse(frame.slice(5))
+        if (!event) throw new Error('invalid_preview')
         if (event.type === 'error') throw new Error(event.code || 'preview_unavailable')
-        if (event.type === 'result') {
-          const report: Preview = event.report
-          if (report?.source !== 'word' || report.language !== language || !text(report.summary)
-            || ![report.card_previews, report.base_meanings].every(list =>
-              Array.isArray(list) && list.length === request.cards.length && list.every(text))
-            || (current.summary && report.summary !== current.summary)
-            || current.card_previews.some((part, i) => part && part !== report.card_previews[i])) {
-            throw new Error('changed_preview')
-          }
-          publish(report)
-          return
-        }
+        if (event.type === 'result') return finish(event.report)
         if (!text(event.text)) throw new Error('invalid_preview')
+        if (event.type === 'headline_part') {
+          if (!current.summary) onHeadlinePart(event.text)
+          continue
+        }
         if (event.type === 'headline') {
           if (current.summary && current.summary !== event.text) throw new Error('changed_preview')
           current = { ...current, summary: event.text }
@@ -207,8 +228,12 @@ export async function streamPreview(request: LibraryReading['request'], initial:
         publish(current)
       }
     }
+  } catch (error) {
+    if (previewFailure(error, signal) !== 'network') throw error
+    // Rejoin the original draw once as JSON if the stream lost its final frame.
+    finish(await post<Preview>(path, body, signal, headers))
   } finally {
-    await reader.cancel().catch(() => {})
+    await reader?.cancel().catch(() => {})
   }
 }
 
@@ -229,7 +254,10 @@ export type FullReport = {
 }
 export type Reports = Partial<Record<Language, FullReport>>
 export type BilingualReport = FullReport & { translation?: FullReport }
-export type CardProgress = Pick<FullReport, 'language' | 'headline' | 'cards'> & { card_previews: string[] }
+export type CardProgress = Pick<FullReport, 'language' | 'headline' | 'cards'> & {
+  card_previews: string[]
+  additional_cards?: Record<string, FullReport['cards'][number]>
+}
 
 export const localReports = location.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(location.hostname)
 
@@ -238,12 +266,22 @@ const text = (value: unknown) => typeof value === 'string' && value.trim().lengt
 export function checkCardProgress(progress: CardProgress, cards: LibraryReading['request']['cards'], lang: Language,
                                   result?: LibraryReading, previous?: CardProgress) {
   const preview = result?.[lang]
+  if (progress.additional_cards) {
+    // Preserve the original indexes. Array iteration skips the missing card until it is repaired.
+    const checked = progress.cards.slice()
+    for (const [key, card] of Object.entries(progress.additional_cards)) {
+      const i = Number(key)
+      if (!Number.isInteger(i) || i <= progress.cards.length || i >= cards.length) throw new Error('invalid_card_progress')
+      checked[i] = card
+    }
+    progress = { ...progress, cards: checked, additional_cards: undefined }
+  }
   if (progress.language !== lang || !text(progress.headline) || !cards.length
       || (result && !usesAiReport(result))
       || !Array.isArray(progress.card_previews) || progress.card_previews.length !== cards.length
       || !progress.card_previews.every(text) || !Array.isArray(progress.cards) || progress.cards.length > cards.length
-      || (preview && (preview.summary !== progress.headline
-        || preview.card_previews.some((part, i) => part !== progress.card_previews[i])))
+      || (preview && ((preview.source !== 'pending' || preview.summary) && preview.summary !== progress.headline
+        || preview.card_previews.some((part, i) => (preview.source !== 'pending' || part) && part !== progress.card_previews[i])))
       || (previous && (previous.language !== lang || previous.headline !== progress.headline
         || previous.card_previews.some((part, i) => part !== progress.card_previews[i])
         || previous.cards.some((card, i) => card.id !== progress.cards[i]?.id || card.reversed !== progress.cards[i].reversed
@@ -252,13 +290,15 @@ export function checkCardProgress(progress: CardProgress, cards: LibraryReading[
         && text(card.keyword) && text(card.interpretation) && !card.interpretation.includes(progress.card_previews[i]))) {
     throw new Error('invalid_card_progress')
   }
+  return progress
 }
 
 function verifyReport(report: FullReport, cards: LibraryReading['request']['cards'], lang: Language, result?: LibraryReading) {
   const preview = result?.[lang]
   if (report?.language !== lang || !['word','library'].includes(report.source)
       || (result && report.source !== (usesAiReport(result) ? 'word' : 'library'))
-      || !text(report.headline) || (preview && report.headline !== preview.summary) || !text(report.summary) || !text(report.next_step)
+      || !text(report.headline) || (preview && (preview.source !== 'pending' || preview.summary) && report.headline !== preview.summary)
+      || !text(report.summary) || !text(report.next_step)
       || !Array.isArray(report.synthesis) || !report.synthesis.length || !report.synthesis.every(text)
       || (report.guidance != null && (!text(report.guidance.farewell)
           || !Array.isArray(report.guidance.stages) || report.guidance.stages.length !== 3 || !report.guidance.stages.every(text)
@@ -310,7 +350,8 @@ export function checkedReports(report: BilingualReport, cards: LibraryReading['r
   return reports
 }
 
-export function readingFor({ spread, cards }: Selection, result: LibraryReading, lang: Language) {
+export function readingFor({ spread, cards }: Selection, result: LibraryReading, lang: Language,
+                           progress?: CardProgress, report?: FullReport) {
   const t = words[lang]
   const layout = spreads[spread]
   const { request, topic } = result
@@ -322,7 +363,7 @@ export function readingFor({ spread, cards }: Selection, result: LibraryReading,
       reversed,
       name: t[card],
       position: positions[i],
-      part: preview.card_previews[i],
+      part: progress?.card_previews[i] ?? preview.card_previews[i],
       offer: cardOffers[lang][card],
     }
   })
@@ -338,8 +379,8 @@ export function readingFor({ spread, cards }: Selection, result: LibraryReading,
     result,
     layout: layout[lang].name,
     lead: layout.lead,
-    insight: preview.summary,
-    streaming: preview.source === 'pending',
+    insight: report?.headline ?? progress?.headline ?? preview.summary,
+    streaming: preview.source === 'pending' && !progress && !report,
     aiPreview: preview.source === 'word' || preview.source === 'pending',
     meanings: preview.base_meanings,
     hook: spread === 'choice' ? t.choicePurchaseHook : t.purchaseHooks[topic],
@@ -354,7 +395,9 @@ function intent(text: string) {
   return 'card'
 }
 
-export function replyFor(reading: Reading, text: string, offset: number) {
+export function replyFor(reading: Reading, { text, offset, answer }: { text: string; offset: number; answer?: string }) {
+  if (answer) return answer
+  // Only old saved turns lack the original reply. Never regenerate them or charge a turn.
   const { cards, t, topic, meanings, lead } = reading
   const kind = intent(text)
   const named = cards.findIndex(({id}) => Object.values(words).some((w) => text.includes(w[id])))

@@ -7,7 +7,7 @@ import mimetypes
 import re
 import time
 from collections import defaultdict, deque
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -18,13 +18,13 @@ from zoneinfo import ZoneInfo
 import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .bazi import calculate
-from .config import Settings
+from .config import Settings, TAROT_NOTIFY_PATH
 from .i18n import LOCALES, MESSAGES, message, request_language
 from .modules import MODULES
 from .providers import ProviderError, ProviderRegistry, route_tools
@@ -40,11 +40,12 @@ from .roxy import RoxyBazi, RoxyError
 from .bazi_testing import generate_bazi_test
 from .bazi_reports import BaziReports
 from .thai_readings import ThaiReports, generate_reading
-from .life_reports import LifeReports, life_report_router
+from .life_card_payments import LifeCardPayments
+from .life_reports import LifeReports, life_report_router, sunlands_notification
 from .landing_features import LandingFeatures, landing_router, owner_for
 from .tarot_analytics import ACTIVITY_PATH, PAYMENT_ACTIVITY, VISITOR_HEADER, VISITOR_PATTERN, tarot_activity_router
 from .tarot_readings import TarotReadings, tarot_router
-from .tarot_receipts import tarot_receipt_router
+from .tarot_receipts import PAYMENT_PATH, tarot_receipt_router
 from .western_app import NOTICE as WESTERN_NOTICE, WesternApp, WesternProfileInput, western_router
 from .static_assets import LandingStaticFiles
 from h5_admin.service import H5Admin, admin_page_router, admin_router
@@ -52,6 +53,7 @@ from h5_admin.service import H5Admin, admin_page_router, admin_router
 logger = logging.getLogger(__name__)
 H5_LOGIN_CODE_CLEANUP_INTERVAL = 60
 TAROT_ACTIVITY_NETWORK_LIMIT = 240
+TAROT_POLL_NETWORK_LIMIT = 240
 
 
 def tarot_activity_quota(body: bytearray) -> str:
@@ -95,25 +97,34 @@ def create_app(settings: Settings | None = None):
         raise RuntimeError("BAZI_PROVIDER must be github or roxy")
     store, registry = Storage(settings.database_url), ProviderRegistry(settings)
     store.verify_schema()
+    # A shared API can keep Tarot writes and background jobs on the original site database.
+    tarot_store, tarot_settings = store, settings
+    if settings.tarot_database_url:
+        tarot_store = Storage(settings.tarot_database_url)
+        tarot_store.verify_schema(tarot_only=True)
+        tarot_settings = replace(settings, database_url=settings.tarot_database_url, tarot_database_url="")
 
     @asynccontextmanager
     async def lifespan(_app):
-        async with life_reports.card_payments.sunlands_worker(), tarot_readings.model_clients():
+        extra_worker = tarot_payments.sunlands_worker() if tarot_store is not store else nullcontext()
+        async with tarot_store.tarot_pools(), life_reports.card_payments.sunlands_worker(), extra_worker, tarot_readings.model_clients():
             stop = asyncio.Event()
             cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
             tarot_recovery = asyncio.create_task(tarot_readings.recover_checkout_jobs(stop)) if tarot_readings.enabled and not settings.tarot_local_payment_isolated else None
             formal_recovery = asyncio.create_task(tarot_readings.recover_formal_jobs(stop)) if tarot_readings.enabled and not settings.tarot_local_payment_isolated else None
-            payment_reconciliation = None
-            h5_checkout = settings.h5_checkout_enabled or settings.sunlands_payment_required
-            if (settings.tarot_checkout_enabled or h5_checkout) and settings.sunlands_order_only and settings.app_env == "production":
-                payment_reconciliation = asyncio.create_task(life_reports.card_payments.recover_sunlands_payments(stop))
+            workers = []
+            if settings.sunlands_order_only and settings.app_env == "production":
+                if settings.h5_checkout_enabled or settings.sunlands_payment_required:
+                    workers.append(life_reports.card_payments)
+                if settings.tarot_checkout_enabled and tarot_payments not in workers:
+                    workers.append(tarot_payments)
+            reconciliations = [asyncio.create_task(payments.recover_sunlands_payments(stop)) for payments in workers]
             try:
                 yield
             finally:
                 stop.set()
                 await cleanup
-                if payment_reconciliation is not None:
-                    await payment_reconciliation
+                await asyncio.gather(*reconciliations)
                 if tarot_recovery is not None:
                     await tarot_recovery
                     await formal_recovery
@@ -147,20 +158,30 @@ def create_app(settings: Settings | None = None):
     app.state.life_reports = life_reports
     app.include_router(life_report_router(life_reports))
     app.include_router(landing_router(LandingFeatures(store, settings, life_reports)))
-    tarot_readings = TarotReadings(store, settings, model_slots)
-    tarot_mode = life_reports.card_payments.tarot_conversion_mode
+    tarot_payments = (life_reports.card_payments if tarot_store is store else
+                      LifeCardPayments(tarot_store, tarot_settings, tarot_only=True))
+    app.state.tarot_payments = tarot_payments
+    tarot_readings = TarotReadings(tarot_store, tarot_settings, model_slots)
+    tarot_mode = tarot_payments.tarot_conversion_mode
     app.include_router(tarot_router(tarot_readings, mode_for_origin=tarot_mode))
-    app.include_router(tarot_receipt_router(tarot_readings, life_reports.card_payments))
+    app.include_router(tarot_receipt_router(tarot_readings, tarot_payments))
     if settings.tarot_payment_test_mode:
         from .local_payment_test import local_wallet_router
-        app.include_router(local_wallet_router(life_reports.card_payments.local_test))
+        app.include_router(local_wallet_router(tarot_payments.local_test))
     app.include_router(tarot_activity_router(
-        store, require_https=settings.app_env == "production",
+        tarot_store, require_https=settings.app_env == "production",
         pixel_id=settings.tarot_meta_pixel_id, meta_access_token=settings.tarot_meta_capi_access_token,
+        paid_product=tarot_payments.tarot_product,
         mode_for_origin=tarot_mode,
         internal_visitors=frozenset(settings.tarot_internal_visitor_hashes),
     ))
-    app.state.h5_admin = H5Admin(store, settings, life_reports, tarot_readings=tarot_readings)
+    app.state.h5_admin = H5Admin(store, settings, life_reports, tarot_readings=tarot_readings,
+                                 tarot_payments=tarot_payments)
+
+    @app.post(TAROT_NOTIFY_PATH)
+    async def tarot_notify(request: Request):
+        return await sunlands_notification(request, tarot_payments)
+
     natal_admin = None
     if settings.admin_natal_database_url:
         natal_store = Storage(settings.admin_natal_database_url)
@@ -168,6 +189,8 @@ def create_app(settings: Settings | None = None):
             raise RuntimeError("The shared natal admin requires a separate database and an admin host")
         natal_settings = replace(
             settings, database_url=settings.admin_natal_database_url,
+            tarot_database_url="", tarot_site="", admin_tarot_support_urls={},
+            admin_tarot_line_database_url="", admin_tarot_t59_database_url="", admin_tarot_mira_database_url="",
             h5_checkout_enabled=False, sunlands_payment_required=False,
             sunlands_order_only=False, sunlands_app_secret="", tarot_checkout_enabled=False,
         )
@@ -193,7 +216,8 @@ def create_app(settings: Settings | None = None):
 
     rates: dict[tuple[str, str], deque] = defaultdict(deque)
     tarot_rates: dict[tuple[str, str], deque] = defaultdict(deque)
-    tarot_network_rates: dict[str, deque] = defaultdict(deque)
+    tarot_network_rates: dict[tuple[str, str], deque] = defaultdict(deque)
+    poll_rates: dict[tuple[str, str], deque] = defaultdict(deque)
 
     def error_response(code: str, status: int, request: Request):
         request.state.failure_code = code
@@ -244,7 +268,10 @@ def create_app(settings: Settings | None = None):
         if request.url.path.startswith("/api/"):
             client_host = request.client.host if request.client else "unknown"
             tarot_telemetry = request.method == "POST" and request.url.path == ACTIVITY_PATH
-            if tarot_telemetry:
+            # Only passive status reads share a network allowance. Gateway checks retain their own limit.
+            passive_poll = (request.method == "POST" and request.url.path == "/api/tarot/payment/status"
+                            and not request.url.query)
+            if tarot_telemetry or passive_poll:
                 network = client_host
                 try:
                     address = ip_address(client_host)
@@ -254,14 +281,15 @@ def create_app(settings: Settings | None = None):
                     pass
                 for stale in [key for key, times in tarot_network_rates.items() if not times or times[-1] < started - 60]:
                     del tarot_network_rates[stale]
-                if len(tarot_network_rates) >= 2000 and network not in tarot_network_rates:
+                network_key = (network, request.url.path)
+                if len(tarot_network_rates) >= 2000 and network_key not in tarot_network_rates:
                     response = error_response("busy", 429, request)
                     response.headers["Retry-After"] = "60"
                     return response
-                network_bucket = tarot_network_rates[network]
+                network_bucket = tarot_network_rates[network_key]
                 while network_bucket and network_bucket[0] < started - 60:
                     network_bucket.popleft()
-                if len(network_bucket) >= TAROT_ACTIVITY_NETWORK_LIMIT:
+                if len(network_bucket) >= (TAROT_POLL_NETWORK_LIMIT if passive_poll else TAROT_ACTIVITY_NETWORK_LIMIT):
                     response = error_response("too_many_requests", 429, request)
                     response.headers["Retry-After"] = str(max(1, int(network_bucket[0] + 60 - started) + 1))
                     return response
@@ -277,6 +305,10 @@ def create_app(settings: Settings | None = None):
                     return response
             request._body = bytes(body)
             key = (client_host, request.url.path)
+            payment_options = request.method == "GET" and request.url.path == PAYMENT_PATH
+            if payment_options:
+                # Opening and returning from a wallet both read options. Neither consumes a checkout.
+                key = (client_host, "GET " + PAYMENT_PATH)
             telemetry = request.method == "POST" and request.url.path == "/api/landing/visits"
             report_key = request.headers.get("X-Report-Key", "")
             if telemetry and re.fullmatch(r"[A-Za-z0-9_-]{32,128}", report_key):
@@ -286,7 +318,16 @@ def create_app(settings: Settings | None = None):
                 visitor = request.headers.get(VISITOR_HEADER, "")
                 if re.fullmatch(VISITOR_PATTERN, visitor):
                     key = (store.hash(visitor), tarot_activity_quota(body))
-            rate_buckets = tarot_rates if tarot_telemetry else rates
+            if passive_poll:
+                try:
+                    lookup = json.loads(body)
+                except (ValueError, RecursionError):
+                    lookup = None
+                if isinstance(lookup, dict):
+                    proof = lookup.get("request_key") or lookup.get("return_token")
+                    if isinstance(proof, str) and re.fullmatch(r"[a-f0-9]{32}|(?:restore-)?[a-f0-9]{64}", proof):
+                        key = (client_host, store.hash(proof))
+            rate_buckets = poll_rates if passive_poll else tarot_rates if tarot_telemetry else rates
             now = time.monotonic()
             # Keep the prototype limiter bounded, including arbitrary requested paths.
             for stale in [key for key, times in rate_buckets.items() if not times or times[-1] < now - 60]:
@@ -302,6 +343,8 @@ def create_app(settings: Settings | None = None):
                 bucket.popleft()
             # Report creation/listing has its own allowance; payment and other routes keep their limit.
             limit = 120 if telemetry else settings.life_requests_per_minute if request.url.path == "/api/life-reports" else 30
+            if payment_options:
+                limit = 60
             if request.method == "POST" and request.url.path == "/api/tarot/draw-drafts":
                 # A report now confirms each of its three picks on the same endpoint.
                 limit *= 3
@@ -419,13 +462,18 @@ def create_app(settings: Settings | None = None):
     async def health():
         return {"status": "ok", "version": "0.1.0"}
 
+    def check_databases():
+        store.database_ready()
+        if tarot_store is not store:
+            tarot_store.database_ready()
+
     readiness_probe = None
 
     @app.get("/ready")
     async def ready():
         nonlocal readiness_probe
         if readiness_probe is None or readiness_probe.done():
-            readiness_probe = asyncio.create_task(asyncio.to_thread(store.database_ready))
+            readiness_probe = asyncio.create_task(asyncio.to_thread(check_databases))
         try:
             await asyncio.shield(readiness_probe)
         except psycopg.Error:
@@ -842,10 +890,23 @@ def create_app(settings: Settings | None = None):
         app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
 
     mira_build = Path(__file__).resolve().parents[1] / "mira_web" / "dist"
-    if tarot_readings.library_enabled and (mira_build / "index.html").is_file():
+    if (settings.tarot_site in ("", "mira") and not settings.tarot_web_copy
+            and tarot_readings.library_enabled and (mira_build / "index.html").is_file()):
         app.mount("/tarot/mira", LandingStaticFiles(directory=mira_build, html=True), name="mira")
 
-    tarot_build = Path(__file__).resolve().parents[1] / "tarot_web" / "dist"
+    if settings.tarot_site == "line":
+        line_build = Path(__file__).resolve().parents[1] / "tarot_web_line" / "dist"
+        if not (line_build / "index.html").is_file():
+            raise RuntimeError("Missing LINE build")
+
+        @app.get("/tarot/")
+        async def line_home(request: Request):
+            return RedirectResponse("/" + ("?" + request.url.query if request.url.query else ""))
+
+        app.mount("/", LandingStaticFiles(directory=line_build, html=True), name="line")
+        return app
+
+    tarot_build = settings.tarot_web_dir / "dist"
     if (tarot_build / "index.html").is_file():
         app.mount("/tarot", LandingStaticFiles(directory=tarot_build, html=True, cache_tarot_bundles=True), name="tarot")
 

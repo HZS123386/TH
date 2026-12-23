@@ -10,7 +10,7 @@ type PaymentOrder = {
   gatewayOrder?:string;
   action?:string;
   fields?:Record<string,string>;
-  walletState?:'resume'|'check_only'|'retry';
+  walletState?:LifeReport['checkout_wallet_state'];
   resumeUrl?:string;
   paid?:boolean;
 };
@@ -26,8 +26,8 @@ type CashierPreparation = {promise:Promise<void>;expires:number;pending:boolean}
 
 const pendingKey='fate-pending-checkout-report';
 const trueMoney='FM_ANTOM_TRUEMONEY';
-const terminalOrderErrors=['life_order_needs_review','life_order_rejected','life_order_channel_invalid'];
-const beforeWalletErrors=['life_order_configuration_required','life_order_access_denied','life_order_phone_invalid',
+const terminalOrderErrors=['life_order_needs_review','life_order_rejected','life_order_channel_invalid','life_order_expired','life_order_product_changed'];
+const beforeWalletErrors=['life_order_configuration_required','life_order_access_denied','life_order_phone_invalid','life_order_not_sent',
   'life_checkout_unavailable','life_checkout_method_unavailable','life_checkout_return_unavailable',
   'life_personal_time_required','life_personal_periods_unavailable'];
 const lineCheckoutCopy={
@@ -78,12 +78,24 @@ async function request<T>(report:LifeReport,path:string,method='GET',body?:unkno
   if(method==='POST'&&(endpoint.endsWith('/payment')||endpoint.endsWith('/payment/start'))){
     try { const visit=JSON.parse(window.fateH5?.visitContext?.()||'{}'); if(visit?.id)headers['X-Visit-Id']=visit.id; } catch {}
   }
-  const response=await fetch(path,{method,headers,cache:'no-store',signal,body:body===undefined?undefined:JSON.stringify(body)});
-  if(response.status===204)return null;
-  let result:unknown;
-  try { result=await response.json(); } catch { result=null; }
-  if(!response.ok){const failure=result as {code?:string;detail?:string}|null;const error=Object.assign(new Error('payment'),{status:response.status,code:failure?.code||failure?.detail||'network'});throw error;}
-  return result as T;
+  // A timeout belongs to this request only. The same report must still be able to check its order.
+  const controller=new AbortController();
+  const cancel=()=>controller.abort();
+  if(signal?.aborted)cancel();
+  else signal?.addEventListener('abort',cancel,{once:true});
+  const writing=method==='POST'&&(endpoint.endsWith('/payment/start')||path.endsWith('/payment'));
+  const deadline=window.setTimeout(cancel,writing?90000:15000);
+  try{
+    const response=await fetch(path,{method,headers,cache:'no-store',signal:controller.signal,body:body===undefined?undefined:JSON.stringify(body)});
+    if(response.status===204)return null;
+    let result:unknown;
+    try { result=await response.json(); } catch(error) { if(controller.signal.aborted)throw error;result=null; }
+    if(!response.ok){const failure=result as {code?:string;detail?:string}|null;const error=Object.assign(new Error('payment'),{status:response.status,code:failure?.code||failure?.detail||'network'});throw error;}
+    return result as T;
+  }finally{
+    window.clearTimeout(deadline);
+    signal?.removeEventListener('abort',cancel);
+  }
 }
 
 function validateOrder(report:LifeReport,value:unknown):PaymentOrder {
@@ -102,7 +114,7 @@ function validateOrder(report:LifeReport,value:unknown):PaymentOrder {
   const gatewayOrder=String(order.order_number||'');
   if(order.order_only!==true||order.state!=='CREATED'||!/^[A-Za-z0-9_-]{1,64}$/.test(gatewayOrder))throw Object.assign(new Error('bad'),{code:'badResult'});
   const walletState=order.wallet_state;
-  if(walletState!==undefined&&!['resume','check_only','retry'].includes(String(walletState)))throw Object.assign(new Error('bad'),{code:'badResult'});
+  if(walletState!==undefined&&!['resume','check_only','retry','expired'].includes(String(walletState)))throw Object.assign(new Error('bad'),{code:'badResult'});
   if(order.paid!==undefined&&typeof order.paid!=='boolean')throw Object.assign(new Error('bad'),{code:'badResult'});
   const paid=order.paid===true;
   let resumeUrl:string|undefined;
@@ -182,7 +194,21 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
   const closeBlocked=isSunlands?phase==='opening'&&awaitingWalletReturn.current:['preparing','opening'].includes(phase);
   const base=`/api/life-reports/${encodeURIComponent(report.id)}`;
   const track=(action:string)=>{try{const visit=JSON.parse(window.fateH5?.visitContext?.()||'{}');const owner=window.fateH5?.ownerKey?.();if(visit?.id&&owner)window.fateH5?.trackActivity?.(JSON.stringify({...visit,activity:{page:'payment',action}}),owner,'/api/landing/visits')}catch{}};
-  const message=(reason:unknown)=>{const code=(reason as PaymentError)?.code||'network';const aliases:Record<string,string>={life_order_configuration_required:'configurationRequired',life_order_access_denied:'accessDenied',life_order_rejected:'orderRejected',life_order_channel_invalid:'channelInvalid',life_order_needs_review:'orderNeedsReview'};return copy[aliases[code]||code]||copy.network;};
+  function message(reason:unknown){
+    const code=(reason as PaymentError)?.code||'network';
+    const locale=language==='zh'?0:language==='th'?1:2;
+    if(code==='life_order_expired')return ['订单已过期，未收到付款。','คำสั่งซื้อหมดอายุแล้ว ยังไม่ได้รับชำระเงิน','This order expired without payment.'][locale];
+    if(code==='life_order_product_changed')return ['商品信息已变更，请联系客服核对。','ข้อมูลสินค้าเปลี่ยนแปลง กรุณาติดต่อฝ่ายบริการลูกค้า','Product details changed. Please contact support.'][locale];
+    if(code==='life_order_not_sent')return ['未能连接收银台，请稍后重试。','เชื่อมต่อระบบชำระเงินไม่ได้ กรุณาลองอีกครั้ง','Could not connect to checkout. Please try again.'][locale];
+    const aliases:Record<string,string>={life_order_configuration_required:'configurationRequired',life_order_access_denied:'accessDenied',life_order_rejected:'orderRejected',life_order_channel_invalid:'channelInvalid',life_order_needs_review:'orderNeedsReview'};
+    return copy[aliases[code]||code]||copy.network;
+  }
+
+  function stopCheckout(reason:unknown){
+    clearPending();
+    preparingCheckout.current={status:'terminal',promise:Promise.resolve(undefined)};
+    setCanRetry(false);setPhase('idle');setError(message(reason));
+  }
 
   function timing(step:'dialog_open'|'quote_start'|'quote_ready'|'wallet_ready'|'pay_click'|'navigation') {
     try{
@@ -208,6 +234,8 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
 
   function acceptOrder(currentOrder:PaymentOrder|undefined) {
     setOrder(currentOrder);
+    if(currentOrder?.walletState==='expired'){stopCheckout({code:'life_order_expired'});return;}
+    setError('');
     if(currentOrder?.walletState==='resume'&&currentOrder.resumeUrl){
       const target=currentOrder.resumeUrl;
       preparingCheckout.current={status:'ready',url:target,promise:Promise.resolve(target)};
@@ -255,11 +283,16 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
           currentOrder=saved?validateOrder(report,saved):undefined;
           if(currentOrder?.paid){await completePayment();return;}
           acceptOrder(currentOrder);
+          if(currentOrder?.walletState==='expired')return;
         }
         const readyToPay=isSunlands&&(!currentOrder?.walletState||currentOrder.walletState==='retry');
         if(!isSunlands)setPhase('waiting');
         if(manual&&!readyToPay)setError(copy.life_payment_required);
-      }catch(reason){if(!signal.aborted){setPhase('waiting');setError(message(reason));}}
+      }catch(reason){
+        if(signal.aborted)return;
+        if(terminalOrderErrors.includes((reason as PaymentError).code||'')){stopCheckout(reason);return;}
+        setPhase('waiting');setError(message(reason));
+      }
     })();
     checking.current=pending;
     try{return await pending;}finally{checking.current=null;}
@@ -273,6 +306,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     track('open_payment');
     if(creating.current)return;
     if(!canRetry)return;
+    if(walletState==='expired'){stopCheckout({code:'life_order_expired'});return;}
     const prepared=preparingCheckout.current;
     if(prepared?.status==='ready'){
       setError('');setPhase(order?.walletState==='resume'?'waiting':'methods');return;
@@ -293,7 +327,7 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
       if(signal.aborted)return;
       const saved=value?validateOrder(report,value):undefined;
       if(saved?.paid){await completePayment();return;}
-      if(saved&&(saved.walletState==='retry'||saved.walletState==='resume'&&saved.resumeUrl))acceptOrder(saved);
+      if(saved&&(saved.walletState==='expired'||saved.walletState==='retry'||saved.walletState==='resume'&&saved.resumeUrl))acceptOrder(saved);
       else await checkPayment();
     }catch(reason){if(!signal.aborted){requireWalletCheck();setError(message(reason));}}
     finally{creating.current=false;}
@@ -365,7 +399,8 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
         const terminal=terminalOrderErrors.includes(code);
         const uncertain=!terminal&&!beforeWalletErrors.includes(code);
         prepared.status=terminal?'terminal':uncertain?'uncertain':'retryable';
-        if(terminal)setCanRetry(false);
+        if(terminal)stopCheckout(reason);
+        if(!uncertain)clearPending();
         setPhase(uncertain?'waiting':'idle');setError(message(reason));track('cashier_failed');
       }
     })();
@@ -493,18 +528,24 @@ export function ReportPayment({report,onReport,children}:ReportPaymentProps) {
     const opener=trigger.current;
     return ()=>{if(opener?.isConnected)opener.focus({preventScroll:true});};
   },[open]);
+  function restoreWalletReturn() {
+    if(!awaitingWalletReturn.current||document.visibilityState==='hidden')return;
+    awaitingWalletReturn.current=false;
+    void prepare(true);
+  }
+
+  useEffect(()=>{
+    if(!isSunlands||!open||phase!=='opening')return;
+    // Some embedded browsers accept the navigation but never leave this document.
+    const timer=window.setTimeout(restoreWalletReturn,5000);
+    return()=>window.clearTimeout(timer);
+  },[isSunlands,open,phase,report.id]);
   useEffect(()=>{
     if(!enabled)return;
     const query=new URLSearchParams(location.search);
     if(query.get('payment_return')==='1'||readPending()===report.id)void prepare(true);
     if(!isSunlands)return;
 
-    function restoreWalletReturn() {
-      if(!awaitingWalletReturn.current||document.visibilityState==='hidden')return;
-      // A cached document can resume without remounting the payment dialog.
-      awaitingWalletReturn.current=false;
-      void prepare(true);
-    }
     function onPageShow(event:PageTransitionEvent) {
       if(event.persisted)restoreWalletReturn();
     }

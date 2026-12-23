@@ -5,7 +5,7 @@ import { Draw } from './components/Draw'
 import { Cards } from './components/Cards'
 import { Chat } from './components/Chat'
 import { WalletReturn } from './components/Payment'
-import { restored, selectedCards } from './services/payment'
+import { reportBook, restored, selectedCards } from './services/payment'
 import { conversation, initialLanguage, rememberLanguage } from './services/conversation'
 import { usePayment } from './services/usePayment'
 import { previewFailure, track } from './services/activity'
@@ -17,20 +17,30 @@ export function App() {
   const [result, setResult] = useState<LibraryReading | undefined>(restored?.saved?.result ?? conversation?.result)
   const [selection, setSelection] = useState<Revealed | undefined>(() => result && selectedCards(result.request))
   const [spread, setSpread] = useState<Spread>(selection?.spread ?? 'universal')
-  const payment = usePayment(result)
+  const payment = usePayment(result, lang, selection?.saved, setResult)
+  const book = useRef<HTMLDialogElement>(null)
+  const [entries, setEntries] = useState<ReturnType<typeof reportBook>>([])
+  const bookTitle = lang === 'zh' ? '我的塔罗报告' : 'คำอ่านไพ่ของฉัน'
   const [typing, setTyping] = useState(false)
   const [retry, setRetry] = useState(0)
   const [failed, setFailed] = useState<Language>()
+  const [partial, setPartial] = useState<{request: LibraryReading['request']; lang: Language; text: string}>()
   const request = result?.request
-  const needsPreview = result?.[lang].source === 'pending'
+  const opening = payment.status?.card_progress ?? payment.paid?.opening
+  const progress = opening?.language === lang ? opening : undefined
+  const report = payment.paid?.reports[lang]
+  const needsPreview = result?.[lang].source === 'pending' && !progress && !report
   useEffect(() => {
     if (!request || !result || !needsPreview) return
     const controller = new AbortController()
     let active = true
     setFailed(undefined)
+    setPartial(undefined)
     const timeout = window.setTimeout(() => controller.abort(), 100000)
     void streamPreview(request, result[lang], controller.signal, preview => {
       if (active) setResult(current => current?.request === request ? { ...current, [lang]: preview } : current)
+    }, text => {
+      if (active) setPartial({request, lang, text})
     }).catch(error => {
       if (active) {
         track('preview_error', request.draw_reference.report_id, undefined, previewFailure(error, controller.signal))
@@ -44,8 +54,45 @@ export function App() {
     }
   }, [request, lang, needsPreview, retry])
   const phase = result || restored ? 'chat' : selection ? 'question' : 'draw'
+  const phone = useRef<HTMLElement>(null)
   const t = words[lang]
   const locale = lang === 'zh' ? 'zh-CN' : 'th'
+
+  useLayoutEffect(() => {
+    if (phase === 'draw') return
+    const panel = phone.current!
+    const viewport = window.visualViewport
+    let frame = 0
+    function alignInput() {
+      frame = 0
+      // iOS can pan and shrink only the visual viewport when the keyboard opens.
+      const visible = viewport?.scale === 1 && viewport.height < document.documentElement.clientHeight
+      panel.style.setProperty('--mn-visible-height', visible ? `${viewport.height}px` : '')
+      panel.style.top = visible ? `${viewport.offsetTop}px` : ''
+      const field = document.activeElement
+      if ((field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) && panel.contains(field)
+        && (!viewport || viewport.scale === 1)) {
+        field.parentElement?.scrollIntoView({ block: 'nearest' })
+      }
+    }
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(alignInput)
+    }
+    panel.addEventListener('focusin', schedule)
+    viewport?.addEventListener('resize', schedule)
+    viewport?.addEventListener('scroll', schedule)
+    window.addEventListener('resize', schedule)
+    schedule()
+    return () => {
+      cancelAnimationFrame(frame)
+      panel.removeEventListener('focusin', schedule)
+      viewport?.removeEventListener('resize', schedule)
+      viewport?.removeEventListener('scroll', schedule)
+      window.removeEventListener('resize', schedule)
+      panel.style.removeProperty('--mn-visible-height')
+      panel.style.top = ''
+    }
+  }, [phase])
 
   useLayoutEffect(() => {
     document.documentElement.lang = locale
@@ -63,7 +110,7 @@ export function App() {
       data-avatar="ready"
       data-art="ready"
     >
-      <article className="mn-phone relative isolate grid overflow-clip" lang={locale}>
+      <article ref={phone} className="mn-phone relative isolate grid overflow-clip" lang={locale}>
         <header className="mn-head relative z-[1] grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5">
           <div className="mn-person flex min-w-0 items-center gap-2.5">
             <div className="mn-identity flex min-w-0 flex-wrap items-center gap-x-[9px] gap-y-1">
@@ -74,6 +121,15 @@ export function App() {
               </p>
             </div>
           </div>
+          <div className="flex items-center gap-1">
+            <button type="button" className="grid size-11 place-items-center" data-action="report-book"
+              aria-label={bookTitle} aria-haspopup="dialog" onClick={() => {
+                setEntries(reportBook())
+                book.current?.showModal()
+              }}>
+              <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.6"
+                strokeLinejoin="round" aria-hidden="true"><path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/></svg>
+            </button>
           <div className="mn-language-picker flex items-center gap-2" role="group" aria-label="语言 / ภาษา">
             {(['th', 'zh'] as const).map((key) => (
               <button
@@ -90,9 +146,27 @@ export function App() {
               </button>
             ))}
           </div>
+          </div>
         </header>
+        <dialog ref={book} aria-labelledby="mn-book-title" className="m-auto max-h-[80dvh] w-[90%] max-w-sm rounded-2xl bg-white p-5 text-slate-900 backdrop:bg-black/60">
+          <div className="flex items-center justify-between">
+            <h2 id="mn-book-title">{bookTitle}</h2>
+            <button type="button" data-action="close-book" className="size-11 text-xl" aria-label={lang === 'zh' ? '关闭' : 'ปิด'}
+              onClick={() => book.current?.close()}>×</button>
+          </div>
+          <p className="mb-3 text-sm">{lang === 'zh' ? '本浏览器近 30 天的订单，打开可查看最新进度。' : 'รายการในเบราว์เซอร์นี้ในช่วง 30 วันที่ผ่านมา แตะเพื่อดูสถานะล่าสุด'}</p>
+          {entries.length === 0 && <p>{lang === 'zh' ? '暂无记录' : 'ยังไม่มีรายการ'}</p>}
+          {entries.map(entry => <button key={entry.id} type="button" data-action="open-receipt"
+            className="block min-h-11 w-full border-t border-slate-200 py-3 text-left" onClick={() => {
+              history.replaceState(null, '', location.pathname + '?lang=' + entry.language + '#report/' + entry.id)
+              location.reload()
+            }}>
+            {new Date(entry.time).toLocaleString(locale)} · {entry.id.slice(-8)}
+          </button>)}
+        </dialog>
         {result && selection ? (
-          <Chat reading={readingFor(selection, result, lang)} onTyping={setTyping} payment={payment} onLanguage={setLang}
+          <Chat reading={readingFor(selection, result, lang, progress, report)} onTyping={setTyping} payment={payment} onLanguage={setLang}
+            liveHeadline={partial && partial.request === request && partial.lang === lang ? partial.text : undefined}
             previewFailed={failed === lang} onRetry={() => {
               track('preview_retry', result.request.draw_reference.report_id)
               setFailed(undefined)
@@ -255,7 +329,7 @@ function Question({ lang, selection, onSubmit }: QuestionProps) {
                 aria-pressed={selected === i}
                 onClick={() => {
                   update(example)
-                  input.current?.scrollIntoView({ block: 'nearest' })
+                  input.current?.focus({ preventScroll: true })
                 }}
               >
                 {example}

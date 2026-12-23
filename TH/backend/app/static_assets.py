@@ -1,3 +1,4 @@
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import json
 import mimetypes
@@ -5,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from starlette.exceptions import HTTPException
-from starlette.responses import RedirectResponse, Response
+from starlette.responses import FileResponse, RedirectResponse, Response
 from starlette.staticfiles import StaticFiles
 
 
@@ -41,6 +42,17 @@ class LandingStaticFiles(StaticFiles):
     def __init__(self, *, directory=None, cache_tarot_bundles=False, **options):
         super().__init__(directory=directory, **options)
         self.cache_tarot_bundles = cache_tarot_bundles
+        self.tarot_runtime = None
+        if cache_tarot_bundles and directory is not None:
+            root = Path(directory)
+            runtime = root / 'tarot-domain.js'
+            if runtime.is_file() and (root / 'index.html').is_file():
+                entry = re.search(rb'src="/tarot/(assets/tarot-app-[\w-]+\.js)"', (root / 'index.html').read_bytes())
+                if entry:
+                    # Match the build's version, never cache an old URL served by a new release.
+                    etag = FileResponse(runtime, stat_result=runtime.stat()).headers['etag']
+                    version = sha256(runtime.read_bytes() + entry[1]).hexdigest()[:16]
+                    self.tarot_runtime = (f'v={version}'.encode(), etag)
         self.wasm_redirects = {}
         manifest = Path(directory) / 'wasm-redirects.json' if directory is not None else None
         if manifest and manifest.is_file():
@@ -79,8 +91,11 @@ class LandingStaticFiles(StaticFiles):
             return response
         # Stable app URLs still revalidate after a release.
         revisioned = re.match(r'^engine/[a-f0-9]{40}/', asset) or (
-            self.cache_tarot_bundles and re.fullmatch(r'assets/tarot-app-[A-Za-z0-9_-]{8,}\.(?:js|css)', asset)
+            self.cache_tarot_bundles and re.fullmatch(
+                r'assets/(?:tarot-(?:app|report)-[\w-]{8,}\.(?:js|css)|mira-home-cutout-[\w-]{8,}\.webp)', asset, re.ASCII)
         )
+        if asset == 'tarot-domain.js' and self.tarot_runtime:
+            revisioned = (scope.get('query_string'), response.headers.get('etag')) == self.tarot_runtime
         cache_control = 'public, max-age=31536000, immutable' if revisioned else 'no-cache'
         response.headers['Cache-Control'] = cache_control
         if b'range' in headers or suffix not in {'.html', '.js', '.mjs', '.css', '.json', '.svg', '.wasm', '.ttf', '.otf'}:

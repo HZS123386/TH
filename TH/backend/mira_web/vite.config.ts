@@ -36,7 +36,7 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 5186,
     strictPort: true,
-    fs: { allow: ['.'] },
+    fs: { allow: ['.', '../tarot_payment'] },
   },
   build: { reportCompressedSize: false },
 }))

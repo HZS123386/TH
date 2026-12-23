@@ -3,7 +3,7 @@ import qr from '../../assets/line-qr.jpg'
 import { lineUrl } from '../../app.config.json'
 import type { Language } from '../content'
 import { loadFullReport, usesAiReport, type Reading, type Reports } from '../services/reading'
-import { wallets, type Wallet } from '../services/payment'
+import { miraWallet, wallets, type Wallet } from '../services/payment'
 import type { Payment } from '../services/usePayment'
 import type { Turn } from './Conversation'
 import { PaymentStatus } from './Payment'
@@ -38,11 +38,12 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
   const canGenerate = payment.local && !stopped[lang] && failure !== 'reportUnavailable'
   const [chosen, setChosen] = useState<Wallet>()
   const preferred = chosen ?? payment.status?.wallet_method
-  const method = preferred && payment.methods.includes(preferred) ? preferred : payment.methods[0]
+  const method = payment.chooseWallet && preferred && payment.methods.includes(preferred) ? preferred : miraWallet
   const resume = payment.status?.wallet_state === 'resume' && payment.status.wallet_method === method
   const link = resume && payment.link?.order.wallet_method === method ? payment.link : undefined
   useLayoutEffect(() => {
     if (!modal) return
+    setChosen(undefined)
     setFailure(undefined)
     setLoading(false)
     const dialog = (modal === 'line' ? line : checkout).current!
@@ -177,23 +178,8 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
           </button>
         </div>
         <div className={body}>
-          <fieldset className="mn-payment-methods m-0 grid gap-2 border-0 p-0" disabled={!!payment.busy} hidden={!payment.canPay}>
-            <legend>{t.paymentMethods}</legend>
-            {payment.methods.map((wallet) => (
-              <label key={wallet}>
-                <input
-                  type="radio"
-                  name="mn-payment-method"
-                  value={wallet}
-                  checked={method === wallet}
-                  onChange={() => setChosen(wallet)}
-                />
-                <span>{wallets[wallet]}</span>
-              </label>
-            ))}
-          </fieldset>
-          <section className="mn-assurance grid gap-2.5" aria-labelledby="mn-assurance-title" hidden={!canGenerate && !payment.canPay}>
-            <h3 id="mn-assurance-title">{payment.local ? t.assuranceTitle : payment.options?.test_mode ? t.walletTest : t.paymentTitle}</h3>
+          <section className="mn-assurance grid gap-2.5" aria-labelledby="mn-assurance-title" hidden={!canGenerate}>
+            <h3 id="mn-assurance-title">{t.assuranceTitle}</h3>
             <div className="mn-assurance-row grid grid-cols-[19px_minmax(0,1fr)] items-start gap-2">
               <span className="mn-assurance-check" aria-hidden="true">
                 ✓
@@ -210,11 +196,10 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
               <div>
                 <strong>{t.assuranceUnlock}</strong>
                 <p>{t.assuranceReport}</p>
-                {payment.canPay && payment.options?.chat_limit && <p>{t.chatBenefit(payment.options.chat_limit)}</p>}
               </div>
             </div>
           </section>
-          {!payment.local && !payment.status?.card_progress && <PaymentStatus payment={payment} t={t} stalled={!!link} />}
+          {modal === 'checkout' && !payment.local && !payment.status?.card_progress && <PaymentStatus payment={payment} t={t} stalled={!!link} />}
           {payment.chat.history?.enabled && payment.chat.remaining > 0 && (
             <button type="button" className="mn-primary min-h-11" data-action="continue-chat" onClick={onClose}>
               {t.continueChat}
@@ -222,6 +207,23 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
           )}
           {payment.canPay && (
             <div className="mn-checkout-actions grid">
+              {payment.chooseWallet && (
+                <fieldset className="mn-payment-methods m-0 grid min-w-0 gap-2 border-0 p-0" disabled={!!payment.busy}>
+                  <legend>{t.paymentMethods}</legend>
+                  {payment.methods.map((wallet) => (
+                    <label key={wallet}>
+                      <input
+                        type="radio"
+                        name="mn-payment-method"
+                        value={wallet}
+                        checked={method === wallet}
+                        onChange={() => setChosen(wallet)}
+                      />
+                      <span>{wallets[wallet]}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
               {link && !payment.busy ? (
                 <a className="mn-primary mn-pay-submit min-h-11 cursor-pointer rounded-[10px] px-3 py-1.5 no-underline"
                   data-action="pay" href={link.url} rel="noreferrer" draggable={false}
@@ -234,7 +236,7 @@ export function Dialogs({ reading, payment, turns, modal, onClose, onReport }: P
                 </a>
               ) : <button className="mn-primary mn-pay-submit min-h-11 cursor-pointer" type="button" data-action="pay"
                 disabled={!!payment.busy} aria-busy={payment.busy === 'start'}
-                onClick={() => payment.pay(method, lang, turns)}>
+                onClick={() => payment.pay(lang, turns, method)}>
                 <span>{payment.busy === 'start' ? t.launch : resume ? t.resumePay : t.pay}</span>
                 <b>{payment.price}</b>
               </button>}

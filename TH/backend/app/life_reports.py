@@ -1903,6 +1903,35 @@ class LifeReports:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+async def sunlands_notification(request: Request, payments, *, reports=None):
+    if not payments.order_only:
+        return JSONResponse({"code": 0, "msg": "unavailable"}, status_code=404)
+    try:
+        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
+            raise HTTPException(415, "invalid_content_type")
+        params = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True, max_num_fields=32)
+        if any(len(values) != 1 for values in params.values()):
+            raise ValueError("duplicate_fields")
+        notice = {key: values[0] for key, values in params.items()}
+        number = notice.get("orderNumber", "")
+        if reports is None:
+            order = await asyncio.to_thread(payments.from_sunlands_number, number, tarot_only=True)
+        else:
+            order = await asyncio.to_thread(payments.from_sunlands_number, number)
+        if not order:
+            raise HTTPException(404, "order_not_found")
+        # The documented callback is a signal; only an authenticated server inquiry can grant access.
+        confirmed = (await payments.confirm_sunlands(order, notice) if reports is None
+                     else await reports.confirm_card_order(order, order["owner"], notice))
+        if not confirmed:
+            raise HTTPException(409, "life_payment_required")
+    except (ValueError, UnicodeError):
+        return JSONResponse({"code": 0, "msg": "invalid_form"}, status_code=400)
+    except HTTPException as error:
+        return JSONResponse({"code": 0, "msg": error.detail}, status_code=error.status_code)
+    return {"code": 1, "msg": "success"}
+
+
 def life_report_router(service):
     @asynccontextmanager
     async def lifespan(app):
@@ -2106,26 +2135,7 @@ def life_report_router(service):
 
     @router.post("/payment/sunlands/notify")
     async def sunlands_notify(request: Request):
-        if not service.card_payments.order_only:
-            return JSONResponse({"code": 0, "msg": "unavailable"}, status_code=404)
-        try:
-            if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/x-www-form-urlencoded":
-                raise HTTPException(415, "invalid_content_type")
-            params = parse_qs((await request.body()).decode("utf-8"), keep_blank_values=True, max_num_fields=32)
-            if any(len(values) != 1 for values in params.values()):
-                raise ValueError("duplicate_fields")
-            notice = {key: values[0] for key, values in params.items()}
-            order = await asyncio.to_thread(service.card_payments.from_sunlands_number, notice.get("orderNumber", ""))
-            if not order:
-                raise HTTPException(404, "order_not_found")
-            # The documented callback is a signal; only an authenticated server inquiry can grant access.
-            if not await service.confirm_card_order(order, order["owner"], notice):
-                raise HTTPException(409, "life_payment_required")
-        except (ValueError, UnicodeError):
-            return JSONResponse({"code": 0, "msg": "invalid_form"}, status_code=400)
-        except HTTPException as error:
-            return JSONResponse({"code": 0, "msg": error.detail}, status_code=error.status_code)
-        return {"code": 1, "msg": "success"}
+        return await sunlands_notification(request, service.card_payments, reports=service)
 
     @router.post("/{report_id}/feedback")
     async def feedback(report_id: str, body: Feedback, request: Request, key: key_header):

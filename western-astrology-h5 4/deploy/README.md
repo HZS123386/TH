@@ -31,6 +31,28 @@ sudo docker compose logs --tail 80 app
 
 ## 制作新版本
 
+### 付费塔罗、米拉与占星的本地候选包
+
+在总仓库执行 `pnpm deploy:prepare --candidate`，默认构建付费塔罗、米拉和占星三个入口，输出到 `output/deploy/candidates/<版本号>/`，保留 `latest` 和 `previous`。此命令仅在本机打包，不上传、不迁移、不切换服务。保持 `FATE_DEPLOY_DATABASE_URL` 未设置。正式包同样默认构建米拉。其他站点可显式指定 `--without-mira` 或 `FATE_INCLUDE_MIRA=0`，命令行参数优先。核对清单中的 `mira_included`。米拉需要 `TAROT_STATIC_LIBRARY_ENABLED=true` 和主站页面。首次构建前在 `TH/backend/mira_web` 执行 `npm ci` 安装锁定依赖。
+
+1. 从干净目标版本制作正式包。核对代码、迁移、米拉和内容库文件已包含在该版本里。首次安装或更新时都应使用同版本的 `start_server.sh`，它在切换前用新镜像校验存量配置和数据库版本，失败会保留旧容器，不会自动修改数据库。
+2. 用数据库所有者在隔离副本演练 `alembic -c backend/alembic.ini upgrade head`。迁移链从 `20261209_tarot_draw_before_plan` 经 `20261210_tarot_locked_draw`、`20261210_tarot_aux_delivery`、`20261213_tarot_first_pick`、`20261214_mira_chat` 到 `20261214_tarot_library_plan`。已在 12 月 10 日版本的库从当前节点继续，保留锁牌、用量编号和未投递队列，升级不会主动重放旧事件。遇到未知版本、多个版本或结构异常时先核实来源，禁止直接改版本号。正式升级和回退均须先暂停写入并验证备份。回退至 12 月 9 日保留旧队列表及新增字段。已有新牌阵元数据、米拉聊天或未完成的预建订单时，降级会拒绝删除相关数据。此时保留原库，在隔离副本中核对兼容版本与增量数据后再决定恢复方式。
+3. 现有网关不会随应用镜像自动更新。在原站点的 `@tarotApi` 白名单中核对 `/api/tarot/payment/handoff`、`/api/tarot/payment/resume`、`/api/tarot/mira/chat`，按 `Caddyfile.fatehoro` 合并，保留现场其他路由。已有站点不要重复添加域名块。校验配置后再安排切换，核对三个入口和原有订单恢复。
+
+### 59 泰铢站的支付审计目录
+
+制作 59 站候选包时设置 `TAROT_WEB_COPY=true`，按独立站流程使用 `pnpm deploy:prepare --candidate --without-mira`。59 站沿用自己的项目配置 `/opt/fatecard/releases/<新版本>/compose.yaml`。不要用构建目录里的主站 Compose 替换它。
+
+在获准发布后，从原版本复制出未启用的新版本目录，沿用原站的版本化应用服务名规则。把候选包解压到新版本的 `context` 后，在创建新应用容器前执行以下步骤。增量发布也要从本次候选包带上同一份脚本。
+
+```sh
+sudo python3 -I -B "$release/context/stage_fatecard_audit.py" "$release"
+```
+
+`$release` 是新版本的绝对目录。该步骤只准备目录和未启用版本的配置，不启动容器。核对应用新增的两个可写挂载 `/opt/fatecard/shared/sunlands-http` 和 `/opt/fatecard/shared/.sunlands-keys`，分别对应容器内 `/app/TH/data/` 下的同名目录。目录属主为 `10001:10001`，权限为 `0700`，日志和加密密钥文件权限为 `0600`。根文件系统和地点库继续只读，原数据库卷和网络不变。只切换应用服务。回退时保留两个目录和原密钥。验收只观察自然流量，核对请求与响应是否配对、原文加密字段和审计写入告警。
+
+### 常规构建
+
 在统一仓库总目录执行 `pnpm deploy:prepare`，或在落地页目录执行同名命令。已有最新构建时，可在落地页目录执行 `node ../TH/scripts/python.mjs -X utf8 deploy/prepare_release.py` 仅打包。生成结果固定为总目录的 `output/deploy/latest/`，上一份保留在 `output/deploy/previous/`；不在桌面创建项目副本。发布版本号仍写入 manifest，服务器端的版本和回滚流程保持原样。普通本地构建可使用 `pnpm build`。
 
 本版生产占星 H5 由 React 构建，使用 `/thai-landing/` 路径。打包前清除旧 Flutter 发布流程的 `FATE_H5_WASM_BASE_URL`。本版 `manifest.json` 的 `wasm_objects` 应为空。

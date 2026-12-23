@@ -98,21 +98,39 @@ body.report-v8 .report-story-shell .report-spread-stage .card-orientation{displa
 .chapter-answer{padding-top:17px}
 .chapter-answer>p{font-size:14px;line-height:2;color:#d1bdd7;white-space:pre-line;margin:0 0 14px}
 .chapter-answer>p:last-child{margin-bottom:0}
+.chapter-preview-blur::before { content:attr(data-preview-copy); }
+.chapter-preview-blur::before,
+.tarot-reading-preview-mask span::before {
+  color:transparent;
+  -webkit-text-fill-color:transparent;
+  text-shadow:0 0 6px #55435ca8;
+  pointer-events:none;
+  user-select:none;
+  -webkit-user-select:none;
+}
 .tarot-reading-preview-mask {
+  /* Decorative text only. No reading content is needed for the locked paragraphs. */
+  --preview-line:"每张牌在牌阵中的位置，画面上的人物、颜色和象征。结合你提出的问题，看看这些细节如何联系起来，再回到整组牌的含义。你也可以从「最先注意到的画面」开始，留意人物的视线落在哪里。有哪些相似的元素？把几张牌放在一起，看看它们之间的联系。";
   display:grid;
-  gap:0.85em;
+  grid-template-columns:minmax(0,1fr);
   margin:0.75em 0 0;
-  padding:0.35em 0.15em 0.55em;
+  font:400 14px/2 var(--sans);
+}
+.tarot-reading-preview-mask:lang(th) {
+  --preview-line:"ตำแหน่งของไพ่แต่ละใบในชุดนี้ ภาพบนหน้าไพ่ สีสัน และสัญลักษณ์ต่าง ๆ เมื่อพิจารณาร่วมกับคำถามของคุณ ลองมองความเชื่อมโยงของไพ่แต่ละใบและภาพรวมของไพ่ทั้งชุด “อะไรคือสิ่งแรกที่คุณสังเกตเห็น” อาจเป็นทิศทางที่ตัวละครกำลังมองไป หรือรายละเอียดเล็ก ๆ ที่ปรากฏซ้ำกันบนไพ่มากกว่าหนึ่งใบ ลองวางไพ่เรียงกันแล้วสังเกตภาพรวมอีกครั้ง";
 }
 .tarot-reading-preview-mask span {
-  height:0.5em;
-  border-radius:1em;
-  background:repeating-linear-gradient(90deg,#795f8277 0 0.46em,transparent 0.46em 0.62em);
-  filter:blur(2px);
+  overflow:hidden;
+  white-space:nowrap;
 }
-.tarot-reading-preview-mask span:nth-child(2) { width:94%; }
-.tarot-reading-preview-mask span:nth-child(3) { width:98%; }
-.tarot-reading-preview-mask span:nth-child(4) { width:68%; }
+.tarot-reading-preview-mask span::before { content:var(--preview-line); }
+.tarot-reading-preview-mask span:nth-child(2) { width:94%; text-indent:-36em; }
+.tarot-reading-preview-mask span:nth-child(3) { width:98%; text-indent:-72em; }
+.tarot-reading-preview-mask span:nth-child(4) { width:68%; text-indent:-12em; }
+.tarot-reading-preview-mask span:nth-child(5) { margin-top:1.2em; text-indent:-53em; }
+.tarot-reading-preview-mask span:nth-child(6) { width:97%; text-indent:-21em; }
+.tarot-reading-preview-mask span:nth-child(7) { width:95%; text-indent:-64em; }
+.tarot-reading-preview-mask span:last-child { width:80%; text-indent:-30em; }
 .chapter-answer>h4{font:400 18px/1.7 var(--serif);color:#dfd7c1;margin:23px 0 10px}
 .report-story-shell .report-chapter .plan-list{margin:17px 0 0;gap:10px}
 .report-story-shell .report-chapter .plan-list>label{padding:12px 11px;gap:10px;border-color:#aeb79834;background:#6b765617}

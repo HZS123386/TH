@@ -38,7 +38,7 @@ class LocalPaymentTestGateway:
     def __call__(self, request):
         path = request.url.path
         self.calls[path] += 1
-        if request.url.host not in {"api-prod.sunlands.com", "api-test.sunlands.com", "trade.sunlands.com", "epay.sunlands.com"}:
+        if request.url.host not in {httpx.URL(self.settings.sunlands_base_url).host, "trade.sunlands.com", "epay.sunlands.com"}:
             return httpx.Response(503, json={"code": "local_test_request_unknown"})
         form = parse_qs(request.content.decode()) if request.content else {}
         if path == SUNLANDS_CREATE_ORDER and request.method == "POST":

@@ -1,11 +1,13 @@
 """Package the existing applications without local users or build-time secrets."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
 import tarfile
 from datetime import datetime
 from pathlib import Path
@@ -15,16 +17,36 @@ from urllib.parse import quote, unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 TH = ROOT.parent / 'TH'
 PRIVATE = ROOT.parent / 'output' / 'deploy'
-SKIP = {'__pycache__', '.pytest_cache', '.ruff_cache', 'tests', 'node_modules', '.git'}
+SKIP = {'__pycache__', '.pytest_cache', '.ruff_cache', 'tests', 'node_modules', '.git', 'output', '.DS_Store', 'tmp', 'test-results'}
+TAROT_PAGES = ('tarot_web', 'tarot_web_copy', 'tarot_web_line')
+SUNLANDS_LIVE_URL = 'https://apigw.hillstg.com'
 
 
 def copy_tree(source: Path, target: Path):
+    # Vite preserves old chunks for open local tabs. Only ship the current page and its imports.
+    assets = source / 'dist' / 'assets'
+    omitted = set()
+    if source.name in TAROT_PAGES:
+        pattern = re.compile(r'tarot-(?:app|report)-[A-Za-z0-9_-]+\.(?:js|css)')
+        pending = set(pattern.findall((source / 'dist/index.html').read_text('utf8')))
+        current = set()
+        while pending:
+            name = pending.pop()
+            current.add(name)
+            pending.update(set(pattern.findall((assets / name).read_text('utf8'))) - current)
+        if sum(name.startswith('tarot-app-') and name.endswith('.js') for name in current) != 1:
+            raise RuntimeError('Missing or ambiguous Tarot entry')
+        for file in assets.iterdir():
+            raw = file.name.removesuffix('.br').removesuffix('.gz')
+            if pattern.fullmatch(raw) and raw not in current:
+                omitted.add(file.name)
     shutil.copytree(source, target, symlinks=False,
                     ignore=lambda directory, names: [
                         name for name in names if name in SKIP or name.startswith('.env')
-                        or (name == 'mira_web' and Path(directory) == TH / 'backend')
+                        or (name in omitted and Path(directory) == assets)
+                        or (name in (*TAROT_PAGES, 'mira_web') and Path(directory) == TH / 'backend')
                         or name.lower().endswith(('.env', '.pyc', '.pyo', '.pem', '.key',
-                                                 '.db', '.sqlite', '.sqlite3', '-wal', '-shm'))
+                                                 '.db', '.log', '.sqlite', '.sqlite3', '-wal', '-shm'))
                     ])
 
 
@@ -110,9 +132,11 @@ def write_bootstrap_settings(path: Path, database_url: str, env: dict[str, str])
         'WESTERN_REVIEW_ENABLED', 'WESTERN_REVIEW_PROVIDER', 'WESTERN_REVIEW_MODEL',
         'WESTERN_REVIEW_FALLBACK_PROVIDER', 'WESTERN_REVIEW_FALLBACK_MODEL',
         'TAROT_META_PIXEL_ID', 'TAROT_META_CAPI_ACCESS_TOKEN', 'TAROT_UNLOCK_META_CAPI_ACCESS_TOKEN',
-        'TAROT_STATIC_LIBRARY_ENABLED',
-        'TAROT_CHECKOUT_ENABLED', 'TAROT_LINE_PAY_ENABLED', 'TAROT_PREPARE_ENABLED', 'TAROT_PREPARE_PERCENT',
-        'TAROT_GATEWAY_ORDERS_PER_MINUTE',
+        'TAROT_STATIC_LIBRARY_ENABLED', 'TAROT_REPORT_PROVIDER', 'LIFE_GENERATION_CONCURRENCY',
+        'TAROT_CHECKOUT_ENABLED', 'TAROT_LINE_PAY_ENABLED', 'MIRA_LINE_PAY_ENABLED', 'TAROT_PREPARE_ENABLED', 'TAROT_PREPARE_PERCENT',
+        'TAROT_GATEWAY_ORDERS_PER_MINUTE', 'TAROT_SITE', 'TAROT_WEB_COPY', 'TAROT_DATABASE_URL',
+        'TAROT_SUNLANDS_NOTIFY_URI', 'ADMIN_NATAL_DATABASE_URL',
+        *(f'ADMIN_TAROT_{site}_{kind}DATABASE_URL' for site in ('T59', 'LINE', 'MIRA') for kind in ('', 'SUPPORT_')),
         'TAROT_INTERNAL_VISITOR_HASHES', 'TAROT_SUNLANDS_RETURN_URL', 'TAROT_SUNLANDS_ITEM_NO',
         'TAROT_SUNLANDS_PRODUCT_NO', 'TAROT_SUNLANDS_AMOUNT',
         'H5_CHECKOUT_ENABLED', 'H5_PAYMENT_PREPARE_ENABLED', 'SUNLANDS_PAYMENT_REQUIRED', 'SUNLANDS_H5_RETURN_URL',
@@ -126,7 +150,7 @@ def write_bootstrap_settings(path: Path, database_url: str, env: dict[str, str])
             'API_KEY', 'BASE_URL', 'MODEL', 'PROXY_URL', 'REASONING_EFFORT'))
     config.update({key: env[key] for key in optional if env.get(key)})
     if config.get('SUNLANDS_ORDER_ONLY', '').lower() == 'true':
-        if (config.get('SUNLANDS_BASE_URL', 'https://api-prod.sunlands.com') != 'https://api-prod.sunlands.com'
+        if (config.get('SUNLANDS_BASE_URL', SUNLANDS_LIVE_URL) != SUNLANDS_LIVE_URL
                 or not all(config.get(key) for key in ('SUNLANDS_APP_SECRET', 'SUNLANDS_PROVINCE_ID'))):
             raise RuntimeError('Production Sunlands requires the live gateway and complete credentials')
     if any('\n' in value or '\r' in value for value in config.values()):
@@ -141,24 +165,61 @@ def write_bootstrap_settings(path: Path, database_url: str, env: dict[str, str])
     path.write_text(''.join(f'{key}={value}\n' for key, value in config.items()), encoding='utf-8', newline='\n')
 
 
-def prepare(release: Path, version: str):
+def include_mira():
+    value = os.environ.get('FATE_INCLUDE_MIRA', '1')
+    if value not in ('0', '1'):
+        raise RuntimeError('FATE_INCLUDE_MIRA must be 0 or 1')
+    return value == '1'
+
+
+def prepare(release: Path, version: str, *, candidate=False):
     database_url = os.environ.get('FATE_DEPLOY_DATABASE_URL', '')
-    env = read_local_settings()
+    if candidate and database_url:
+        raise RuntimeError('Local candidates must not include runtime settings')
+    offline = candidate and os.environ.get('PYTHON_DOTENV_DISABLED') == '1'
+    env = {} if offline else read_local_settings()
     if database_url:
+        if include_mira():
+            if env.setdefault('TAROT_STATIC_LIBRARY_ENABLED', 'true').lower() != 'true':
+                raise RuntimeError('Mira requires TAROT_STATIC_LIBRARY_ENABLED=true or use --without-mira')
         write_bootstrap_settings(release / 'runtime.env', database_url, env)
 
-    tarot_build = TH / 'backend' / 'tarot_web' / 'dist'
-    if not all((tarot_build / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
-        raise RuntimeError('Build the Tarot release with pnpm build:release before packaging.')
+    fatecard = os.environ.get('TAROT_WEB_COPY', '').lower() == 'true'
+    for page in TAROT_PAGES:
+        dist = TH / 'backend' / page / 'dist'
+        if not all((dist / file).is_file() for file in ('index.html', 'tarot-domain.js', 'content.js', 'core.js', 'reading.js')):
+            raise RuntimeError(f'Missing {page} build. Run pnpm build:sites before packaging.')
     context = release / 'context'
     context.mkdir(parents=True)
     for name in ('Dockerfile', 'compose.yaml', 'Caddyfile.ip', 'Caddyfile.domain', 'Caddyfile.fatehoro'):
         shutil.copy2(ROOT / 'deploy' / name, context / name)
+    if fatecard:
+        # T59 keeps its versioned Compose file outside the application build context.
+        shutil.copy2(ROOT / 'deploy' / 'stage_fatecard_audit.py', context / 'stage_fatecard_audit.py')
+    gateway = (context / 'Caddyfile.fatehoro').read_text(encoding='utf-8')
+    routes = {path for line in gateway.splitlines() if line.split()[:2] == ['@tarotApi', 'path']
+              for path in line.partition('#')[0].split()[2:]}
+    for path in ('payment', 'payment/prepare', 'payment/status', 'payment/handoff', 'payment/resume', 'payment/sunlands/notify', 'mira/chat'):
+        if '/api/tarot/' + path not in routes:
+            raise RuntimeError(f'Missing Tarot gateway route: {path}')
     copy_tree(TH / 'backend', context / 'TH' / 'backend')
-    if os.environ.get('FATE_INCLUDE_MIRA') == '1':
+    for page in TAROT_PAGES:
+        copy_tree(TH / 'backend' / page, context / 'TH/backend' / page)
+    required = ('alembic.ini', 'app/mira_chat.py', 'app/mira_cards.json', 'app/sunlands_audit.py',
+                'tarot_web/checkout.json', 'tarot_web_copy/checkout.json', 'app/tarot_library/v9.py',
+                *(f'app/tarot_library/v9_{name}.json' for name in
+                  ('release', 'examples', 'headlines', 'positions', 'long_term_fit_th', 'long_term_fit_zh')),
+                'migrations/versions/20261210_tarot_locked_draw.py',
+                'migrations/versions/20261210_tarot_auxiliary_delivery.py',
+                'app/tarot_library/__init__.py', 'migrations/versions/20261213_tarot_first_pick.py',
+                'migrations/versions/20261214_mira_chat.py', 'migrations/versions/20261214_tarot_library_plan.py')
+    for name in required:
+        if not (context / 'TH/backend' / name).is_file():
+            raise RuntimeError(f'Incomplete backend release: missing {name}')
+    if include_mira():
         # Vite inlines all Mira resources. Keep its source, tests and local settings out of releases.
         entry = Path('backend/mira_web/dist/index.html')
-        if not (TH / entry).is_file():
+        if not (TH / entry).is_file() or not (TH / entry).stat().st_size:
             raise RuntimeError('Build Mira with npm run build --prefix TH/backend/mira_web before packaging.')
         target = context / 'TH' / entry
         target.parent.mkdir(parents=True)
@@ -183,14 +244,18 @@ def prepare(release: Path, version: str):
         if not path.is_file():
             continue
         body = path.read_bytes()
-        if any(secret.encode() in body for secret in sensitive):
+        if (b'-----BEGIN PRIVATE KEY-----' in body or re.search(rb'postgres(?:ql)?://[^\s/]+:[^\s/]+@', body)
+                or re.search(rb'\bsk-(?:proj-)?[A-Za-z0-9_-]{35,}\b', body)
+                or any(secret.encode() in body for secret in sensitive)):
             raise RuntimeError('A local secret entered the build context')
         manifest.append({'path': path.relative_to(context).as_posix(), 'bytes': len(body), 'sha256': hashlib.sha256(body).hexdigest()})
     archive = release / 'application.tar.gz'
     with tarfile.open(archive, 'w:gz') as output:
         for path in sorted(context.iterdir()):
             output.add(path, arcname=path.name)
-    metadata = {'version': version, 'archive': str(PRIVATE / 'latest' / archive.name), 'archive_bytes': archive.stat().st_size,
+    destination = PRIVATE / 'candidates' / version if candidate else PRIVATE / 'latest'
+    metadata = {'version': version, 'archive': str(destination / archive.name), 'archive_bytes': archive.stat().st_size,
+                'mira_included': (context / 'TH/backend/mira_web/dist/index.html').is_file(),
                 'files': len(manifest), 'manifest': manifest, 'wasm_objects': wasm_objects,
                 'runtime_env_included': bool(database_url),
                 'secrets_excluded_from_build': True, 'old_user_database_excluded': True,
@@ -213,13 +278,21 @@ def verified_generated_directory(path: Path):
         raise RuntimeError('Existing output is not a recognized FATE release; leave it unchanged')
 
 
-def main():
+def main(*, candidate=False):
+    if candidate and os.environ.get('FATE_DEPLOY_DATABASE_URL'):
+        raise RuntimeError('Local candidates must not include runtime settings')
     PRIVATE.mkdir(parents=True, exist_ok=True)
     staging, latest, previous = (PRIVATE / name for name in ('.building', 'latest', 'previous'))
     # A fixed staging directory prevents simultaneous runs from mixing releases.
     staging.mkdir()
     try:
-        metadata = prepare(staging, datetime.now().strftime('%Y%m%d-%H%M%S'))
+        metadata = prepare(staging, datetime.now().strftime('%Y%m%d-%H%M%S'), candidate=candidate)
+        if candidate:
+            destination = Path(metadata['archive']).parent
+            destination.parent.mkdir(exist_ok=True)
+            staging.rename(destination)
+            print(json.dumps({key: metadata[key] for key in ('version', 'archive', 'files', 'mira_included')}, ensure_ascii=False))
+            return
         for path in (latest, previous):
             if path.exists():
                 verified_generated_directory(path)
@@ -246,4 +319,14 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--candidate', action='store_true', help='Keep latest and previous unchanged')
+    mira = parser.add_mutually_exclusive_group()
+    mira.add_argument('--with-mira', dest='mira', action='store_const', const='1', help='Include paid Mira (default)')
+    mira.add_argument('--without-mira', dest='mira', action='store_const', const='0', help='Build a site without Mira')
+    args = parser.parse_args()
+    if args.mira is not None:
+        os.environ['FATE_INCLUDE_MIRA'] = args.mira
+    if include_mira():
+        subprocess.run([shutil.which('npm') or 'npm', 'run', 'build'], cwd=TH / 'backend/mira_web', check=True)
+    main(candidate=args.candidate)

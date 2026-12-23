@@ -1,20 +1,20 @@
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import type { Copy, Language } from '../content'
 import type { PaidChat } from '../services/usePaidChat'
 import { replyFor, type CardProgress, type FullReport, type Reading } from '../services/reading'
 
 export type Turn =
-  | { kind: 'question'; text: string; offset: number; answered: boolean }
+  | { kind: 'question'; text: string; offset: number; answered: boolean; answer?: string; language?: Language }
   | { kind: 'cards'; requested: boolean; released: number }
 
-export function LineFriendButton({ t, dock = false, expanded, onClick }: {
-  t: Copy; dock?: boolean; expanded: boolean; onClick: () => void
+function LineFriendButton({ t, expanded, onClick }: {
+  t: Copy; expanded: boolean; onClick: () => void
 }) {
   return (
     <button
       type="button"
-      className={`mn-line cursor-pointer ${dock ? 'mn-dock-line' : 'mn-next-action'}`}
-      data-action={dock ? 'line' : 'closeout-line'}
+      className="mn-line cursor-pointer mn-next-action"
+      data-action="closeout-line"
       aria-haspopup="dialog"
       aria-controls="mn-line-sheet"
       aria-expanded={expanded}
@@ -23,28 +23,27 @@ export function LineFriendButton({ t, dock = false, expanded, onClick }: {
       <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="currentColor" className="shrink-0">
         <path fillRule="evenodd" d="M12 2C6.1 2 1.5 5.9 1.5 10.8c0 4.4 3.6 7.9 8.6 8.6l-.4 2.2c-.1.6.4.9 1 .7 5.4-2.4 11.8-6.6 11.8-11.5C22.5 5.9 17.9 2 12 2Zm-1 4.8h2v3h3v2h-3v3h-2v-3H8v-2h3z" />
       </svg>
-      <span>
-        {t.dockLine}
-        {dock && <small className="block">{t.lineHint}</small>}
-      </span>
+      <span>{t.dockLine}</span>
     </button>
   )
 }
 
 export function Composer({ t, pending, hidden, send, draft, setDraft }: {
   t: Copy; pending: boolean; hidden: boolean; send: (text: string) => boolean | Promise<boolean>
-  draft: string; setDraft: (value: string) => void
+  draft: string; setDraft: Dispatch<SetStateAction<string>>
 }) {
   return (
     <div className="mn-compose" hidden={hidden}>
       <form className="mn-form grid grid-cols-[minmax(0,1fr)_auto] gap-2" onSubmit={async e => {
         e.preventDefault()
         const text = draft.trim()
-        if (text && !pending && !hidden && await send(text)) setDraft('')
+        if (text && !pending && !hidden && await send(text)) {
+          setDraft(current => current === draft ? '' : current)
+        }
       }}>
         <label htmlFor="mn-own-question" className="mn-sr">{t.inputLabel}</label>
         <input id="mn-own-question" type="text" maxLength={120} autoComplete="off" placeholder={t.placeholder}
-          readOnly={pending} value={draft} onChange={e => setDraft(e.target.value)} />
+          value={draft} onChange={e => setDraft(e.target.value)} />
         <button className="mn-send cursor-pointer" data-action="send" type="submit" disabled={pending}>{t.send}</button>
       </form>
     </div>
@@ -123,7 +122,7 @@ export function MiraRow({
 
 interface Props {
   reading: Reading
-  price: string
+  chatLimit?: number
   paid: boolean
   turns: Turn[]
   pending: boolean
@@ -131,14 +130,13 @@ interface Props {
   progress?: CardProgress
   offer: boolean
   done: boolean
-  lineFromEnd: boolean
+  lineOpen: boolean
   onLine: () => void
-  onCheckout: () => void
 }
 
 export function Conversation({
   reading,
-  price,
+  chatLimit,
   paid,
   turns,
   pending,
@@ -146,9 +144,8 @@ export function Conversation({
   progress,
   offer,
   done,
-  lineFromEnd,
+  lineOpen,
   onLine,
-  onCheckout,
 }: Props) {
   const { t, cards, details, hook } = reading
   return (
@@ -168,7 +165,7 @@ export function Conversation({
               <p className="mn-ask-bubble">{turn.text}</p>
               {turn.answered && (
                 <MiraRow className="mn-reply">
-                  <p className="mn-answer-bubble">{replyFor(reading, turn.text, turn.offset)}</p>
+                  <p className="mn-answer-bubble whitespace-pre-line" lang={turn.language}>{replyFor(reading, turn)}</p>
                 </MiraRow>
               )}
             </Fragment>
@@ -190,7 +187,7 @@ export function Conversation({
                     key={detail.card}
                     className="mn-card-row"
                     name={detail.card}
-                    hidden={i >= turn.released || !detail.part}
+                    hidden={i >= turn.released || (!detail.part && !report)}
                   >
                     <article className="mn-card-detail mn-answer-bubble grid min-w-0 justify-self-stretch gap-2">
                       <div className="mn-card-detail-head grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
@@ -205,7 +202,7 @@ export function Conversation({
                         <span data-spread-position={i}>{detail.position}</span>
                       </div>
                       {(report?.guidance || progress?.cards[i]) && <h4 className="m-0">{(report ?? progress)?.cards[i].keyword}</h4>}
-                      <p className="mn-card-part whitespace-pre-line" data-card-part={i}>
+                      <p className="mn-card-part whitespace-pre-line" data-card-part={i} hidden={!detail.part}>
                         {detail.part}
                       </p>
                       <div className="mn-card-mask relative grid place-items-center" hidden={!!report || paid}>
@@ -233,17 +230,7 @@ export function Conversation({
                   <div className="mn-answer-bubble mn-purchase-bubble">
                     <p className="mn-next-hook mn-purchase-hook">{report ? t.purchasePaidHook : hook}</p>
                     <p className="mn-purchase-copy">{report ? t.purchaseDone : t.offerBody(cards.length)}</p>
-                    <button
-                      className="mn-primary mn-next-action cursor-pointer"
-                      type="button"
-                      data-action="purchase-offer"
-                      aria-haspopup="dialog"
-                      hidden={!!report}
-                      onClick={onCheckout}
-                    >
-                      <span>{paid ? t.view : t.offerUnlock}</span>
-                      <b>{price}</b>
-                    </button>
+                    {!report && !paid && <p className="mn-purchase-guide">{t.offerGuide(t.unlock)}</p>}
                   </div>
                 </MiraRow>
               </section>
@@ -264,20 +251,13 @@ export function Conversation({
         <div className="mn-answer-bubble mn-closeout-bubble">
           <p className="mn-next-hook mn-closeout-hook">{report ? t.closeoutPaidHook : t.closeoutHook}</p>
           <p className="mn-closeout-copy">{report ? t.closeoutPaidCopy : t.closeoutCopy}</p>
-          <div className="mn-closeout-actions grid gap-2">
-            <button
-              className="mn-primary mn-next-action cursor-pointer"
-              type="button"
-              data-action="closeout-buy"
-              aria-haspopup="dialog"
-              hidden={!!report}
-              onClick={onCheckout}
-            >
-              <span>{paid ? t.view : t.unlock}</span>
-              <b>{price}</b>
-            </button>
-            <LineFriendButton t={t} expanded={lineFromEnd} onClick={onLine} />
-          </div>
+          <LineFriendButton t={t} expanded={lineOpen} onClick={onLine} />
+          {!report && !paid && (
+            <p className="mn-closeout-guide">
+              {t.offerGuide(t.unlock)}
+              {!!chatLimit && <> {t.chatBenefit(chatLimit)}</>}
+            </p>
+          )}
         </div>
       </MiraRow>
     </section>

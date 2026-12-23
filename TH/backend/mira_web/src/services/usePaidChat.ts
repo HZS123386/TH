@@ -6,10 +6,10 @@ import { track } from './activity'
 
 type Pair = { question: string; answer: string }
 type Message = { question: string; language: Language; index: number; free_context?: Pair[] }
-type History = { turns: (Pair & { language: Language })[]; limit: number; enabled: boolean }
+export type ChatHistory = { turns: (Pair & { language: Language })[]; limit: number; enabled: boolean }
 
 export function usePaidChat(proof?: Key) {
-  const [history, setHistory] = useState<History>()
+  const [history, setHistory] = useState<ChatHistory>()
   const [pending, setPending] = useState<Message>()
   const [problem, setProblem] = useState<'chatFailed' | 'chatBusy' | 'chatChanged'>()
   const active = useRef<AbortController | null>(null)
@@ -24,13 +24,14 @@ export function usePaidChat(proof?: Key) {
     setPending(message)
     setProblem(undefined)
     try {
-      const result = await post<History>('mira/chat', { proof, message }, controller.signal)
+      const result = await post<ChatHistory>('mira/chat', { proof, message }, controller.signal)
       if (active.current !== controller) return false
       setHistory(result)
       if (message) {
         unconfirmed.current = undefined
         const saved = result.turns[message.index]
         if (saved?.question !== message.question || saved.language !== message.language) {
+          track('paid_chat_error', proof.report_id)
           setProblem('chatChanged')
           return false
         }
@@ -39,7 +40,7 @@ export function usePaidChat(proof?: Key) {
     } catch (error) {
       if (active.current === controller) {
         if (message) unconfirmed.current = message
-        if (message) track('chat_error', proof.report_id)
+        if (message) track('paid_chat_error', proof.report_id)
         setProblem(error instanceof Error && error.message === 'mira_chat_busy' ? 'chatBusy' : 'chatFailed')
       }
       return false

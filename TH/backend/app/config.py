@@ -4,11 +4,17 @@ from ipaddress import IPv4Interface, IPv4Network
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import psycopg
 from dotenv import load_dotenv
 from psycopg.conninfo import conninfo_to_dict
 
 
+TAROT_SITES = ("t32", "t59", "line", "mira")
+TAROT_NOTIFY_PATH = "/api/tarot/payment/sunlands/notify"
 PRIVATE_PREVIEW_NETWORKS = tuple(IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+SUNLANDS_LIVE_URL = "https://apigw.hillstg.com"
+# Both hosts identify the same merchant ledger. Only the new host receives requests.
+SUNLANDS_LIVE_GATEWAYS = (SUNLANDS_LIVE_URL, "https://api-prod.sunlands.com")
 PROVIDER_URLS = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com", "qwen": "",
                  "kimi": "https://api.moonshot.cn/v1", "doubao": "https://ark.cn-beijing.volces.com/api/v3"}
 
@@ -33,6 +39,26 @@ class ProviderConfig:
     @property
     def enabled(self) -> bool:
         return bool(self.key and self.base_url.startswith("https://") and self.model)
+
+
+def release_database(url, site, role=""):
+    """Require a dedicated target and a site-specific principal for secondary connections."""
+    if site not in TAROT_SITES or not url.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("Missing Tarot release database")
+    try:
+        conn = conninfo_to_dict(url)
+    except psycopg.Error:
+        raise RuntimeError("Invalid Tarot release database") from None
+    name = "fate_tarot_" + site
+    host = conn.get("host", "")
+    if (conn.get("dbname") != name or not host or "," in host or not conn.get("user")
+            or any(key in conn for key in ("hostaddr", "service", "options"))
+            or (role and conn["user"] != name + "_" + role)
+            or (not role and conn["user"].endswith(("_support", "_audit")))
+            or (host not in ("localhost", "127.0.0.1", "::1") and not host.startswith("/")
+                and conn.get("sslmode") != "verify-full")):
+        raise RuntimeError(f"Check the {site} database, role and verified connection")
+    return host, conn.get("port", "5432")
 
 
 @dataclass
@@ -83,7 +109,7 @@ class Settings:
     h5_checkout_enabled: bool = False
     sunlands_payment_required: bool = False
     sunlands_order_only: bool = False
-    sunlands_base_url: str = "https://api-prod.sunlands.com"
+    sunlands_base_url: str = SUNLANDS_LIVE_URL
     sunlands_app_key: str = "sunlands_fb_fate"
     sunlands_app_secret: str = field(default="", repr=False)
     sunlands_order_mobile: str = field(default="", repr=False)
@@ -95,8 +121,14 @@ class Settings:
     sunlands_item_title: str = "测试产品包"
     sunlands_province_id: str = ""
     sunlands_merchant_notify_uri: str = ""
+    tarot_site: str = ""
+    tarot_database_url: str = field(default="", repr=False)
+    tarot_sunlands_notify_uri: str = ""
+    admin_tarot_support_urls: dict[str, str] = field(default_factory=dict, repr=False)
+    tarot_web_copy: bool = False
     tarot_checkout_enabled: bool = False
     tarot_line_pay_enabled: bool = False
+    mira_line_pay_enabled: bool = False
     tarot_prepare_enabled: bool = False
     tarot_payment_test_mode: bool = False
     tarot_local_payment_live: bool = False
@@ -104,7 +136,7 @@ class Settings:
     tarot_live_lan_password: str = field(default="", repr=False)
     tarot_local_live_wallet_links: bool = False
     tarot_prepare_percent: int = 100
-    tarot_gateway_orders_per_minute: int = 60
+    tarot_gateway_orders_per_minute: int = 120
     tarot_full_report_test: bool = False
     tarot_staged_test: bool = False
     tarot_report_provider: str = ""
@@ -121,6 +153,8 @@ class Settings:
     admin_password_hash: str = field(default="", repr=False)
     admin_natal_database_url: str = field(default="", repr=False)
     admin_tarot_line_database_url: str = field(default="", repr=False)
+    admin_tarot_t59_database_url: str = field(default="", repr=False)
+    admin_tarot_mira_database_url: str = field(default="", repr=False)
     admin_natal_host: str = ""
     report_support_username: str = ""
     report_support_password_hash: str = field(default="", repr=False)
@@ -129,10 +163,52 @@ class Settings:
     tarot_unlock_meta_capi_access_token: str = field(default="", repr=False)
 
     @property
+    def tarot_web_dir(self):
+        return Path(__file__).resolve().parents[1] / ("tarot_web_copy" if self.tarot_web_copy else "tarot_web")
+
+    @property
     def tarot_local_payment_isolated(self):
         return self.tarot_payment_test_mode or self.tarot_local_payment_live
 
     def __post_init__(self):
+        if self.tarot_site and self.tarot_site not in TAROT_SITES:
+            raise RuntimeError("Unknown Tarot site")
+        if self.tarot_database_url and (not self.tarot_site or self.tarot_database_url == self.database_url
+                                        or self.tarot_local_payment_isolated or self.tarot_staged_test):
+            raise RuntimeError("A separate Tarot database requires an explicit site and isolated connection")
+        if self.tarot_site and (self.tarot_web_copy != (self.tarot_site == "t59")
+                                or (self.tarot_site == "line" and self.tarot_checkout_enabled)
+                                or (self.tarot_site in ("mira", "line") and not self.tarot_static_library_enabled)):
+            raise RuntimeError("Tarot site does not match the selected product")
+        if self.app_env == "development" and self.tarot_database_url:
+            db = conninfo_to_dict(self.tarot_database_url)
+            name = db.get("dbname", "")
+            site = "tarot" if self.tarot_site == "t32" else self.tarot_site
+            if (db.get("host") != "127.0.0.1" or db.get("hostaddr", "127.0.0.1") != "127.0.0.1"
+                    or db.get("service") or not (name.startswith("fate_test_") or
+                        (name == f"fate_local_{site}" and db.get("port") == "55732" and not db.get("options")))):
+                raise RuntimeError("Use the dedicated local Tarot database")
+        if self.app_env == "production" and (self.tarot_site or self.admin_tarot_support_urls):
+            self.validate_release()
+        elif self.admin_tarot_support_urls and (
+                self.app_env != "development" or self.tarot_site not in ("", "t32") or self.tarot_web_copy
+                or self.tarot_local_payment_isolated
+                or self.tarot_staged_test or self.admin_tarot_support_urls.keys() != {"line", "t59", "mira"}):
+            raise RuntimeError("Only the local T32 admin may connect to all three support databases.")
+        if self.app_env == "development" and self.admin_tarot_support_urls:
+            names = set()
+            testing = conninfo_to_dict(self.tarot_database_url or self.database_url).get("dbname", "").startswith("fate_test_")
+            for site, url in {"tarot": self.tarot_database_url or self.database_url, **self.admin_tarot_support_urls}.items():
+                conn = conninfo_to_dict(url)
+                name = conn.get("dbname", "")
+                target = (name, conn.get("options"))
+                if (conn.get("host") != "127.0.0.1" or conn.get("hostaddr", "127.0.0.1") != "127.0.0.1"
+                        or conn.get("service") or target in names
+                        or (testing and not name.startswith("fate_test_"))
+                        or (not testing and (name != f"fate_local_{site}" or conn.get("port") != "55732"
+                                             or conn.get("options") or (site != "tarot" and conn.get("user") != name + "_support")))):
+                    raise RuntimeError("Support databases must be separate local Tarot sites.")
+                names.add(target)
         lan = self.tarot_live_lan_interface
         if lan or self.tarot_live_lan_password:
             if not self.tarot_local_payment_live or not lan or len(self.tarot_live_lan_password) < 16:
@@ -159,7 +235,7 @@ class Settings:
                     or os.environ.get("PGHOSTADDR") not in (None, "", "127.0.0.1", "::1")
                     or not self.tarot_checkout_enabled or not self.sunlands_order_only
                     or self.sunlands_payment_required or self.h5_checkout_enabled or self.admin_natal_database_url
-                    or self.admin_tarot_line_database_url
+                    or self.admin_tarot_line_database_url or self.admin_tarot_t59_database_url or self.admin_tarot_mira_database_url
                     or self.tarot_meta_capi_access_token or self.tarot_unlock_meta_capi_access_token
                     or self.payso_test_api_key or self.payso_test_secret_key or self.payso_test_merchant_id
                     or self.sunlands_merchant_notify_uri or self.sunlands_h5_return_url or self.tarot_sunlands_dev_return_url
@@ -171,10 +247,34 @@ class Settings:
             raise RuntimeError("Mock local payments require synthetic merchant credentials.")
         if self.tarot_local_payment_live and (
                 connection.get("dbname") != "fate_test_tarot_live"
-                or self.sunlands_base_url != "https://api-prod.sunlands.com"
+                or self.sunlands_base_url != SUNLANDS_LIVE_URL
                 or not self.sunlands_app_secret or not self.sunlands_app_key
                 or self.sunlands_app_secret == "local-payment-test-only" or self.sunlands_app_key == "local_payment_test"):
             raise RuntimeError("Live local payments require the dedicated database and real merchant configuration.")
+
+    def validate_release(self):
+        site = self.tarot_site
+        release_database(self.tarot_database_url or self.database_url, site)
+        if self.tarot_local_payment_isolated or self.tarot_staged_test:
+            raise RuntimeError("Tarot test mode in production")
+        notify = self.tarot_sunlands_notify_uri or self.sunlands_merchant_notify_uri
+        if self.tarot_checkout_enabled and (not notify or notify.startswith("/api/life-reports/")
+                                            or not self.tarot_sunlands_return_url):
+            raise RuntimeError("Confirm the Tarot gateway notification URI and site return URL")
+        if (self.tarot_checkout_enabled and (self.h5_checkout_enabled or self.sunlands_payment_required)
+                and notify == self.sunlands_merchant_notify_uri):
+            raise RuntimeError("Separate the astrology and Tarot payment notifications")
+        if site != "t32":
+            if self.admin_tarot_support_urls or any((self.admin_tarot_line_database_url, self.admin_tarot_mira_database_url,
+                                                      self.admin_tarot_t59_database_url)):
+                raise RuntimeError("Only T32 may access other Tarot sites")
+            return
+        if set(self.admin_tarot_support_urls) != set(TAROT_SITES[1:]):
+            raise RuntimeError("T32 requires all three independent support connections")
+        for name, url in self.admin_tarot_support_urls.items():
+            stats = getattr(self, f"admin_tarot_{name}_database_url")
+            if release_database(url, name, "support") != release_database(stats, name, "audit"):
+                raise RuntimeError("Statistics and support must address the same Tarot site")
 
     @classmethod
     def from_env(cls):
@@ -231,7 +331,7 @@ class Settings:
             sunlands_order_nation_code=os.getenv("SUNLANDS_ORDER_NATION_CODE", "86"),
             sunlands_h5_return_url=os.getenv("SUNLANDS_H5_RETURN_URL", ""),
             sunlands_order_only=os.getenv("SUNLANDS_ORDER_ONLY", "false").lower() == "true",
-            sunlands_base_url=os.getenv("SUNLANDS_BASE_URL", "https://api-prod.sunlands.com"),
+            sunlands_base_url=os.getenv("SUNLANDS_BASE_URL", SUNLANDS_LIVE_URL),
             sunlands_app_key=os.getenv("SUNLANDS_APP_KEY", "sunlands_fb_fate"),
             sunlands_app_secret=os.getenv("SUNLANDS_APP_SECRET", ""),
             sunlands_channel_code=os.getenv("SUNLANDS_CHANNEL_CODE"),
@@ -240,8 +340,17 @@ class Settings:
             sunlands_item_title=os.getenv("SUNLANDS_ITEM_TITLE", "测试产品包"),
             sunlands_province_id=os.getenv("SUNLANDS_PROVINCE_ID", ""),
             sunlands_merchant_notify_uri=os.getenv("SUNLANDS_MERCHANT_NOTIFY_URI", ""),
+            tarot_site=os.getenv("TAROT_SITE", "").strip(),
+            tarot_database_url=os.getenv("TAROT_DATABASE_URL", "").strip(),
+            tarot_sunlands_notify_uri=os.getenv("TAROT_SUNLANDS_NOTIFY_URI", "").strip(),
+            tarot_web_copy=os.getenv("TAROT_WEB_COPY", "false").lower() == "true",
+            admin_tarot_support_urls={
+                site: url for site in ("line", "t59", "mira")
+                if (url := os.getenv(f"ADMIN_TAROT_{site.upper()}_SUPPORT_DATABASE_URL", "").strip())
+            },
             tarot_checkout_enabled=os.getenv("TAROT_CHECKOUT_ENABLED", "false").lower() == "true",
             tarot_line_pay_enabled=os.getenv("TAROT_LINE_PAY_ENABLED", "false").lower() == "true",
+            mira_line_pay_enabled=os.getenv("MIRA_LINE_PAY_ENABLED", "false").lower() == "true",
             tarot_prepare_enabled=os.getenv("TAROT_PREPARE_ENABLED", "false").lower() == "true",
             tarot_payment_test_mode=os.getenv("TAROT_PAYMENT_TEST_MODE", "false").lower() == "true",
             tarot_local_payment_live=os.getenv("TAROT_LOCAL_PAYMENT_LIVE", "false").lower() == "true",
@@ -249,7 +358,8 @@ class Settings:
             tarot_live_lan_password=os.getenv("TAROT_LIVE_LAN_PASSWORD", ""),
             tarot_local_live_wallet_links=os.getenv("TAROT_LOCAL_LIVE_WALLET_LINKS", "false").lower() == "true",
             tarot_prepare_percent=min(100, max(0, int(os.getenv("TAROT_PREPARE_PERCENT", "100")))),
-            tarot_gateway_orders_per_minute=max(1, int(os.getenv("TAROT_GATEWAY_ORDERS_PER_MINUTE", "60"))),
+            tarot_gateway_orders_per_minute=max(1, int(os.getenv(
+                "TAROT_GATEWAY_ORDERS_PER_MINUTE", cls.tarot_gateway_orders_per_minute))),
             tarot_full_report_test=os.getenv("TAROT_FULL_REPORT_TEST", "false").lower() == "true",
             tarot_staged_test=os.getenv("TAROT_STAGED_TEST", "false").lower() == "true",
             tarot_report_provider=os.getenv("TAROT_REPORT_PROVIDER", "").strip().lower(),
@@ -267,10 +377,13 @@ class Settings:
             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),
             admin_natal_database_url=os.getenv("ADMIN_NATAL_DATABASE_URL", ""),
             admin_tarot_line_database_url=os.getenv("ADMIN_TAROT_LINE_DATABASE_URL", ""),
+            admin_tarot_t59_database_url=os.getenv("ADMIN_TAROT_T59_DATABASE_URL", "").strip(),
+            admin_tarot_mira_database_url=os.getenv("ADMIN_TAROT_MIRA_DATABASE_URL", "").strip(),
             admin_natal_host=os.getenv("ADMIN_NATAL_HOST", "").strip().lower(),
             report_support_username=os.getenv("REPORT_SUPPORT_USERNAME", ""),
             report_support_password_hash=os.getenv("REPORT_SUPPORT_PASSWORD_HASH", ""),
-            tarot_meta_pixel_id=os.getenv("TAROT_META_PIXEL_ID", "4517930138423951").strip(),
+            tarot_meta_pixel_id=os.getenv("TAROT_META_PIXEL_ID", "1296822022649363" if os.getenv("TAROT_SITE") == "line"
+                                          else "4517930138423951").strip(),
             tarot_meta_capi_access_token=os.getenv("TAROT_META_CAPI_ACCESS_TOKEN", "").strip(),
             tarot_unlock_meta_capi_access_token=os.getenv("TAROT_UNLOCK_META_CAPI_ACCESS_TOKEN", "").strip(),
         )

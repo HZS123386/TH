@@ -343,7 +343,7 @@ it("replays unacknowledged events after refresh without including credentials in
   first.h5.trackActivity(payload, 'synthetic-owner', '/api/landing/visits');
   await vi.advanceTimersByTimeAsync(250);
   const old = JSON.parse(first.fetch.mock.calls[0][1].body).events[0];
-  vi.clearAllTimers();
+  suspendDocumentTimers();
   const reloaded = openDocument(first.storage);
   reloaded.h5.trackActivity(payload, 'synthetic-owner', '/api/landing/visits');
   await vi.advanceTimersByTimeAsync(250);

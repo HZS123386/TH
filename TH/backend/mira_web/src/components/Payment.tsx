@@ -6,24 +6,31 @@ import type { Payment } from '../services/usePayment'
 import { PaidComposer, PaidMessages } from './Conversation'
 import { track, useDisplay } from '../services/activity'
 
-export function PaymentStatus({ payment, t, stalled }: { payment: Payment; t: Copy; stalled?: boolean }) {
+export function PaymentStatus({ payment, t, stalled, compact }: { payment: Payment; t: Copy; stalled?: boolean; compact?: boolean }) {
   const { busy, status, problem, canCheck, options, canPay } = payment
   const state = status?.state
-  const review = state === 'review' || !!status?.switch_block_reason || status?.wallet_state === 'check_only'
+  const review = payment.legacyWallet || state === 'review' || !!status?.switch_block_reason || status?.wallet_state === 'check_only'
   const manual = ['manual_review', 'refund_review'].includes(status?.report_resolution ?? '') || !!status?.report_error
   const failed = state === 'paid_report_failed'
   const progress = status?.card_progress
-  const waiting = !progress ? t.paidWaiting : progress.cards.length === progress.card_previews.length
-    ? t.writingSummary : t.writingCard(progress.cards.length + 1, progress.card_previews.length)
+  const nextCard = progress?.card_previews.findIndex((_, i) => !progress.cards[i]) ?? -1
+  const waiting = !progress ? t.paidWaiting : nextCard < 0
+    ? t.writingSummary : t.writingCard(nextCard + 1, progress.card_previews.length)
   const missing = restored && !restored.saved && (!canCheck || state === 'none')
   const message = busy === 'start' ? t.launch : busy === 'check' ? t.checking
+    : payment.retrySeconds && !state?.startsWith('paid') ? t.paymentRateLimit(payment.retrySeconds)
     : problem ? t[problem] : missing ? t.lostOrder
+    : status?.report_resolution === 'delayed' ? t.paidDelayed
     : state === 'paid_generating' || busy === 'retry' ? waiting
     : failed ? (manual ? t.invalidReport : t.paidFailed)
     : review ? t.review : stalled ? t.walletStayed : state === 'pending' ? t.pendingPay : state === 'creating' ? t.creating
     : state === 'retryable' || state === 'none' ? t.launchFailed
     : canCheck ? t.checking : options === undefined ? t.loadPayment : !canPay ? t.reportUnavailable : ''
   const showSupport = review || failed || missing || problem === 'invalidReport' || problem === 'checkFailed'
+  if (compact) {
+    if (busy === 'check' || busy === 'start' || (!showSupport && state !== 'paid_generating')) return null
+    return <p role="status" className="text-sm">{message}</p>
+  }
   return (
     <div className="mn-checkout-actions grid gap-2 text-sm">
       <div role="status" aria-atomic="true">
@@ -39,7 +46,7 @@ export function PaymentStatus({ payment, t, stalled }: { payment: Payment; t: Co
           onClick={() => payment.check('retry')}>{t.retryReport}</button>
       )}
       {options === null && !state?.startsWith('paid') && (
-        <button className="mn-secondary min-h-11" data-action="reload-payment" onClick={payment.loadOptions}>{t.reloadPayment}</button>
+        <button className="mn-secondary min-h-11" data-action="reload-payment" disabled={!!payment.retrySeconds} onClick={payment.loadOptions}>{t.reloadPayment}</button>
       )}
       {showSupport && (
         <a className="grid min-h-11 place-items-center underline" data-action="line-support"
@@ -96,7 +103,7 @@ export function WalletReturn({ payment, lang }: { payment: Payment; lang: Langua
   const progress = payment.status?.card_progress
   const draw = paid?.original ?? payment.status?.report
   const visible = report ?? progress
-  useDisplay('full_visible', report && draw ? restored?.id : undefined)
+  useDisplay('full_visible', report && draw ? restored?.id : undefined, paid?.recovered)
   const t = words[visible?.language ?? lang]
   return (
     <div className="mn-chat-shell grid min-h-0 grid-rows-[minmax(0,1fr)_auto]">

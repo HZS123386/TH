@@ -57,11 +57,12 @@ def isolated_database(revision="head"):
             db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
 
 
-def mira_settings(database_url, *, ai_report=False, wallet_port=None):
-    from backend.app.config import PROVIDER_URLS, ProviderConfig, Settings
+def mira_settings(database_url, *, ai_report=False, wallet_port=None, tarot_preview=False):
+    from backend.app.config import Settings
 
     wallet = {} if wallet_port is None else dict(
-        tarot_checkout_enabled=True, tarot_payment_test_mode=True, tarot_line_pay_enabled=True,
+        tarot_checkout_enabled=True, tarot_payment_test_mode=True,
+        tarot_line_pay_enabled=not tarot_preview, tarot_prepare_enabled=tarot_preview,
         sunlands_order_only=True, sunlands_app_secret="local-payment-test-only", sunlands_app_key="local_payment_test",
         sunlands_order_mobile="13000000000", sunlands_province_id="4",
         tarot_sunlands_return_url=f"http://127.0.0.1:{wallet_port}/tarot/",
@@ -69,13 +70,7 @@ def mira_settings(database_url, *, ai_report=False, wallet_port=None):
     settings = Settings(database_url=database_url, tarot_static_library_enabled=True,
                         tarot_full_report_test=wallet_port is None, **wallet)
     if ai_report:
-        # Only the selected writer is shared with the regular site. Keep business and checkout settings isolated.
-        env = {**dotenv_values(ROOT / ".env"), **os.environ}
-        provider = (env.get("TAROT_REPORT_PROVIDER") or env.get("BAZI_REPORT_PROVIDER") or "qwen").strip().lower()
-        if provider not in PROVIDER_URLS or not (config := ProviderConfig.from_mapping(provider, env)).enabled:
-            raise RuntimeError("Configure the selected Tarot report provider before starting Mira with --ai-report.")
-        settings.tarot_report_provider = provider
-        settings.providers = {provider: config}
+        raise RuntimeError("Only simulated model responses are supported in fixtures.")
     return settings
 
 
@@ -86,10 +81,19 @@ if __name__ == "__main__":
 
     # Browser automation runs without real credentials.
     with isolated_database() as database_url, ExitStack() as fixtures:
-        settings = (mira_settings(database_url, ai_report="--ai-report" in sys.argv[2:],
-                                  wallet_port=int(sys.argv[1]) if "--local-payment-test" in sys.argv[2:] else None)
-                    if "--mira" in sys.argv[2:] else Settings(database_url=database_url))
-        if "--mira" in sys.argv and "--ai-report" not in sys.argv:
+        flags = set(sys.argv[2:])
+        tarot_preview = bool(flags & {"--tarot", "--tarot-copy"})
+        if "--line" in flags:
+            settings = Settings(database_url=database_url, tarot_site="line",
+                                tarot_static_library_enabled=True, tarot_meta_pixel_id="")
+        elif tarot_preview or "--mira" in flags:
+            wallet_port = int(sys.argv[1]) if tarot_preview or "--local-payment-test" in flags else None
+            settings = mira_settings(database_url, ai_report="--ai-report" in flags, wallet_port=wallet_port,
+                                     tarot_preview=tarot_preview)
+            settings.tarot_web_copy = "--tarot-copy" in flags
+            settings.tarot_meta_pixel_id = ""
             from backend.tests.mira_model_fixture import simulated_mira_model
             fixtures.enter_context(simulated_mira_model(settings))
+        else:
+            settings = Settings(database_url=database_url)
         uvicorn.run(create_app(settings), host="127.0.0.1", port=int(sys.argv[1]))

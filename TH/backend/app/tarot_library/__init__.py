@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from unicodedata import normalize
 
-from . import v2, v3, v4, v5, v6, v6_1, v7, v8, v8_1
+from . import v2, v3, v4, v5, v6, v6_1, v7, v8, v8_1, v9, v10, v11, v12, v13
 from .catalog import verified_release
 from .v1 import CARDS, RESPONSES, SCENES
 from .v1_preview import ANSWERS, BRIEF, QUESTION_FOCUS
@@ -15,6 +15,11 @@ from .v1_topics import GENERAL_DETAILS
 from .v2_content import LINKS, STEPS
 
 CURRENT_VERSION = v8_1.VERSION
+PAY_AFTER_VERIFY = (v12.VERSION, v13.VERSION)
+NARRATIVE_VERSIONS = (v11.VERSION, *PAY_AFTER_VERIFY)
+EDITIONS = {edition.VERSION: edition for edition in (v10, v11, v12, v13)}
+EDITORIAL_VERSIONS = tuple(EDITIONS)
+H5_PREVIEW_VERSION = CURRENT_VERSION
 POSITIONAL_VERSIONS = {engine.VERSION: engine for engine in (v2, v3, v4, v5, v6, v7, v8, v8_1)}
 TOPIC_VERSIONS = (v8.VERSION, v8_1.VERSION)
 PARAGRAPH_VERSIONS = (v7.VERSION, *TOPIC_VERSIONS)
@@ -29,9 +34,9 @@ def question_key(question):
 
 
 def scene_for(version, scene_id):
-    if version != "v1" and version not in POSITIONAL_VERSIONS:
+    if version not in ("v1", v9.VERSION, *EDITORIAL_VERSIONS) and version not in POSITIONAL_VERSIONS:
         raise ValueError("unknown_tarot_library_version")
-    if version in POSITIONAL_VERSIONS and scene_id == "overthinking":
+    if version != "v1" and scene_id == "overthinking":
         return {**SCENES[scene_id], "positions": v2.CLARITY_POSITIONS}
     return SCENES[scene_id]
 
@@ -39,7 +44,7 @@ def scene_for(version, scene_id):
 def release_metadata(version):
     if version == "v1":
         return None
-    if version != v6_1.VERSION and version not in POSITIONAL_VERSIONS:
+    if version not in (v6_1.VERSION, v9.VERSION, *EDITORIAL_VERSIONS) and version not in POSITIONAL_VERSIONS:
         raise ValueError("unknown_tarot_library_version")
     return {"version": version, "release": verified_release(version)}
 
@@ -77,6 +82,8 @@ class Material:
 
 @lru_cache(maxsize=sum(len(scene["positions"]) for scene in SCENES.values()) * len(CARDS) * 2 * 2)
 def material(version, scene_id, position, card_id, reversed_card, language):
+    if version == v9.VERSION:
+        raise ValueError("tarot_library_requires_full_draw")
     scene = scene_for(version, scene_id)
     direction, theme, th, zh = CARDS[card_id][int(reversed_card)]
     keyword, detail, sign = th if language == "th" else zh
@@ -206,6 +213,12 @@ def select_draw(version, scene_id, cards, question="", timeframes=None, limit=16
         return None
     if version == v6_1.VERSION and scene_id == ROXY_SCENE:
         return v6_1.select(question, cards, timeframes or {}, limit)
+    if version == v13.VERSION:
+        return v13.select(scene_id, cards, timeframes or {}, limit)
+    if version == v9.VERSION:
+        if scene_id not in SCENES or len(cards) != len(SCENES[scene_id]["positions"]):
+            raise ValueError("tarot_library_card_count")
+        return v9.select(scene_id, cards, timeframes or {}, limit)
     if version not in POSITIONAL_VERSIONS:
         raise ValueError("unknown_tarot_library_version")
     if scene_id == ROXY_SCENE:

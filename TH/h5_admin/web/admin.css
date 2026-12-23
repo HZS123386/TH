@@ -450,6 +450,26 @@ nav {
   .mira-group tbody td:last-child { grid-column: 1/-1; color: var(--mira-purple); }
 }
 
+.tarot-products { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; margin-bottom: 14px; }
+.tarot-products [role="group"] { display: flex; flex-wrap: wrap; gap: 8px; }
+.tarot-products button {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid #ccd0dc;
+  background: white;
+  color: #35394a;
+  font-weight: 600;
+}
+.tarot-products button:hover { background: var(--purple-soft); }
+.tarot-products button small { display: block; font-size: 12px; font-weight: 400; }
+.tarot-products button[aria-pressed="true"] { color: white; border-color: #5548c9; background: #5548c9; }
+.tarot-products button:focus-visible { outline-color: #42349c; }
+.tarot-products p { margin: 0; color: #565c70; }
+@media (max-width: 520px) {
+  .tarot-products [role="group"] { width: 100%; display: grid; grid-template-columns: repeat(2, 1fr); }
+  .tarot-products button { padding: 4px; }
+}
 .tarot-filters {
   display: flex;
   flex-wrap: wrap;

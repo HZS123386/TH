@@ -29,7 +29,7 @@ body[data-view="home"] .studio-portrait::after {
   content: "";
   position: absolute;
   inset: 8% 0 10%;
-  z-index: 2;
+  z-index: 0;
   pointer-events: none;
   opacity: .55;
   background:

@@ -52,10 +52,14 @@ before(async () => {
         json(res, req.method === 'GET' ? paymentOptions : {...pendingPayment,redirect_url:'https://wallet.test/checkout'}); return;
       }
       if (url.pathname === '/api/tarot/payment/status') { json(res,pendingPayment); return; }
+      if (url.pathname === '/api/tarot/payment/handoff') { res.writeHead(204); res.end(); return; }
       if (url.pathname === '/api/tarot/status') { json(res,{enabled:true}); return; }
       if (url.pathname === '/api/tarot/readings') {
         if(heldReading){
           res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+          assert.equal(req.headers['x-tarot-headline'],'stream');
+          res.write('data: '+JSON.stringify({type:'headline_part',text:heldReading.prefix})+'\n\n');
+          await heldReading.confirm;
           res.write('data: '+JSON.stringify({type:'headline',text:heldReading.headline})+'\n\n');
           await heldReading.gate;
           res.end('data: '+JSON.stringify({type:'result',report:{language:body.language,summary:heldReading.headline,
@@ -114,6 +118,25 @@ async function freshPage(seed, storageState) {
   return {context,page,errors};
 }
 const button = (page,id) => page.locator(`[data-tarot-button="${id}"]`);
+async function expectQuestionHome(page) {
+  await expect(page.locator('.studio-entry #question-text')).toBeVisible();
+  await expect(page.locator('.studio-quick-actions')).toBeHidden();
+  await expect(button(page,'home_draw_first')).toBeHidden();
+}
+
+// Existing card-first drafts can still be opened from their saved #draw URL.
+function savedDrawState(variant='tarot') {
+  const draft={entryMode:'cards-first',spreadId:'universal',topic:'general',question:'',background:'',
+    deck:Array.from({length:22},(_,id)=>({id,reversed:false})),selected:[]};
+  const name=variant==='fallback'?'fate-mira-h5-v1':'fate-mira-react-v2';
+  return {cookies:[],origins:[{origin,localStorage:[{name,value:JSON.stringify({draft})}]}]};
+}
+
+async function resumeSavedDraw(page) {
+  await expectQuestionHome(page);
+  await page.evaluate(()=>{location.hash='draw'});
+}
+
 async function expectDirectPaymentPreparing(page,language='zh') {
   const pay=button(page,'payment_open');
   await expect(pay).toHaveText(language==='th'?'กำลังเตรียมการชำระเงิน…':'正在准备付款…');
@@ -141,6 +164,232 @@ async function assertControls(page) {
     nodes.map(node=>({id:node.dataset.tarotButton,html:node.outerHTML.slice(0,160)})));
   for(const item of controls)assert.ok(ids.has(item.id), `Control missing a registered ID: ${item.html}`);
 }
+
+for(const language of ['zh','th'])test(`tarot: card preview shows 100%, 50%, 10% of V9 text in ${language}`,async()=>{
+  const library=path.resolve(web,'../app/tarot_library');
+  const bank=JSON.parse(await readFile(path.join(library,`v9_long_term_fit_${language}.json`),'utf8'));
+  const headlines=JSON.parse(await readFile(path.join(library,'v9_headlines.json'),'utf8'));
+  const summary=headlines.headlines.long_term_fit.cautious[headlines.languages.indexOf(language)];
+  const faces=[18,36,25].map(f=>bank.faces[f]);
+  const copies=[faces[0].self,faces[1].partner_by_self['18'],faces[2].future.cautious];
+  const card_previews=copies.map((copy,i)=>
+    [faces[i].image,faces[i].meaning,copy.reading].join(language==='zh'?'':' ')+'\n\n'+copy.lead);
+  const saved={...report,question:bank.question,spreadId:'relationship-assessment',
+    cards:faces.map(face=>({id:face.card_id,reversed:face.reversed})),
+    questionPlan:{source:'library',library:{scene:bank.scene,version:'v9'},report_style:'mira_three_paragraphs'},
+    drawReference:{report_id:report.id,request_key:'e'.repeat(32),revision:1}};
+  const {context,page,errors}=await freshPage(saved);
+  try{
+    await page.route('**/api/tarot/readings',route=>route.fulfill({json:{
+      language,summary,card_previews,card_titles:copies.map(copy=>copy.title),
+    }}));
+    await page.goto(origin+'/tarot/?lang='+language+'#report/'+report.id);
+    const chapters=page.locator('.report-chapter:not([data-chapter="synthesis"]) .chapter-answer');
+    await expect(chapters).toHaveCount(3);
+    await expect(chapters.first().locator('h4')).toHaveText(copies[0].title);
+    await expect(page.locator('.chapter-half-mask')).toHaveCount(0);
+    await expect(chapters.locator('.tarot-reading-preview-mask')).toHaveCount(3);
+    const summaryChapter=page.locator('[data-chapter="synthesis"]');
+    const mask=summaryChapter.locator('.tarot-reading-preview-mask');
+    await expect(mask).toBeVisible();
+    await expect(mask).toHaveAttribute('aria-hidden','true');
+    await expect(mask.locator('span')).toHaveCount(8);
+    await expect(button(page,'payment_open')).toBeVisible();
+    const count=text=>[...new Intl.Segmenter(language).segment(text)].filter(x=>x.segment.trim()).length;
+    await page.evaluate(()=>document.fonts.ready);
+    for(const width of [320,390]){
+      await page.setViewportSize({width,height:844});
+      const textMasks=page.locator('.report-chapter .tarot-reading-preview-mask');
+      assert.ok(await textMasks.evaluateAll((masks,language)=>{
+        const script=language==='th'?/\p{Script=Thai}/u:/\p{Script=Han}/u;
+        return masks.length===4 && masks.every(mask=>!mask.textContent && Array.from(mask.children).every(row=>{
+          const glyphs=getComputedStyle(row,'::before');
+          return script.test(glyphs.content) && glyphs.color==='rgba(0, 0, 0, 0)' && glyphs.textShadow!=='none'
+            && getComputedStyle(row).backgroundImage==='none' && row.clientWidth>0;
+        }));
+      },language),`Expected blurred ${language} text on all cards and summary at ${width}px`);
+      for(const [i,copy] of copies.entries()){
+        const chapter=chapters.nth(i);
+        await expect(chapter.locator('h4')).toHaveText(copy.title);
+        const visible=await chapter.locator('p').textContent();
+        const blur=chapter.locator('.chapter-preview-blur');
+        assert.equal(count(visible),Math.round(count(card_previews[i])*[1,.5,.1][i]));
+        const continuation=chapter.locator('p ~ .tarot-reading-preview-mask');
+        await expect(continuation).toBeVisible();
+        await expect(continuation).toHaveAttribute('aria-hidden','true');
+        await expect(continuation.locator('span')).toHaveCount(8);
+        assert.ok(await continuation.evaluate(mask=>{
+          const rows=Array.from(mask.children,row=>row.getBoundingClientRect());
+          return rows[0].top>=mask.parentElement.querySelector('p').getBoundingClientRect().bottom
+            && rows[4].top-rows[3].bottom>rows[1].top-rows[0].bottom;
+        }));
+        if(i===0){
+          assert.equal(visible,card_previews[i]);
+          await expect(blur).toHaveCount(0);
+        }else{
+          const tail=await blur.getAttribute('data-preview-copy');
+          assert.equal(visible+tail,card_previews[i]);
+          assert.doesNotMatch(tail,/^\p{M}/u);
+          await expect(blur).toHaveAttribute('aria-hidden','true');
+          assert.ok(await blur.evaluate(node=>{
+            const style=getComputedStyle(node,'::before');
+            const row=node.closest('.chapter-answer').querySelector('.tarot-reading-preview-mask span');
+            return style.textShadow===getComputedStyle(row,'::before').textShadow
+              && style.color==='rgba(0, 0, 0, 0)' && style.content!=='none';
+          }));
+        }
+        assert.ok(await chapter.evaluate(node=>{
+          const p=node.querySelector('p');
+          return getComputedStyle(p).maskImage==='none'&&getComputedStyle(p).whiteSpace==='pre-line'
+            &&node.scrollWidth<=node.clientWidth+1;
+        }));
+      }
+      const gap=await summaryChapter.evaluate(node=>{
+        window.scrollTo({top:document.documentElement.scrollHeight,behavior:'instant'});
+        return document.querySelector('.report-purchase-bar').getBoundingClientRect().top-node.getBoundingClientRect().bottom;
+      });
+      assert.ok(gap>=8&&gap<=28,`Summary gap above the payment bar at ${width}px: ${gap}px`);
+      if(width===390&&process.env.TAROT_PREVIEW_SAMPLE){
+        await page.screenshot({fullPage:true,path:path.join(process.env.TAROT_PREVIEW_SAMPLE,language+'.png')});
+        for(const [index,name] of ['first','second','third'].entries()){
+          const card=page.locator(`[data-chapter="${index}"]`);
+          await card.evaluate(node=>node.scrollIntoView({block:'start',behavior:'instant'}));
+          await card.screenshot({path:path.join(process.env.TAROT_PREVIEW_SAMPLE,`${language}-${name}.png`)});
+        }
+      }
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
+test('tarot: card preview also limits streamed text and preserves later cards and paid readings',async()=>{
+  const cards=[...report.cards,{id:3,reversed:false},{id:4,reversed:true}];
+  const saved={...report,cards,spreadId:'decision',drawReference:{report_id:report.id,request_key:'c'.repeat(32),revision:1},
+    checkoutStarted:true,checkoutReceipt:{key:'b'.repeat(32),question:report.question,language:'zh',orderAmount:3200}};
+  const {context,page,errors}=await freshPage(saved);
+  const part='一二三四五六七八九十';
+  const card_previews=cards.map(()=>part.repeat(2));
+  const chapter=i=>page.locator(`[data-chapter="${i}"] .chapter-answer`);
+  let attempts=0,paid=false,release;
+  const gate=new Promise(resolve=>{release=resolve});
+  try{
+    await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:paid?{
+      state:'paid',amount:3200,claim_code:'T86421',reading:{language:'zh',summary:'总览',synthesis:['综合'],next_step:'建议',
+        cards:cards.map(card=>({...card,interpretation:'完整解读'+card.id}))},
+    }:pendingPayment}));
+    await page.route('**/api/tarot/readings',async route=>{
+      if(++attempts===1)return route.fulfill({contentType:'text/event-stream',body:[0,1,2].map(index=>
+        'data: '+JSON.stringify({type:'card_part',index,text:part})+'\n\n').join('')});
+      await gate;
+      return route.fulfill({json:{language:'zh',summary:'本次解读',card_previews}});
+    });
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    for(const [i,text] of [part,'一二三四五','一'].entries())await expect(chapter(i).locator('p')).toHaveText(text);
+    const continuations=page.locator('.report-chapter:not([data-chapter="synthesis"]) .tarot-reading-preview-mask');
+    await expect(continuations).toHaveCount(0);
+    release();
+    for(const [i,text] of [part.repeat(2),part,'一二'].entries())await expect(chapter(i).locator('p')).toHaveText(text);
+    await expect(continuations).toHaveCount(3);
+    for(const i of [3,4])await expect(chapter(i).locator('.chapter-half-mask')).toHaveCount(1);
+    paid=true;
+    await page.reload();
+    await expect(page.locator('.is-unlocked')).toBeVisible();
+    for(const i of cards.keys())await expect(chapter(i).locator('p')).toHaveText('完整解读'+i);
+    await expect(page.locator('.chapter-preview-blur,.chapter-half-mask,.tarot-reading-preview-mask')).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+  }finally{release();await context.close()}
+});
+
+test('tarot: custom AI preview stops on an explicit model rejection without a payment or automatic retry',async()=>{
+  const saved={...report,drawReference:{report_id:report.id,request_key:'b'.repeat(32),revision:1},
+    questionPlan:{source:'library',ai_preview:true,library:{scene:'roxy_general',version:'v13'}}};
+  const {context,page,errors}=await freshPage(saved);
+  let requests=0;
+  try{
+    await page.route('**/api/tarot/readings',route=>{
+      requests++;
+      return route.fulfill({contentType:'text/event-stream',
+        body:'data: {"type":"error","code":"preview_request_rejected"}\n\n'});
+    });
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect(page.locator('.report-purchase-bar')).toContainText('这次提问无法生成解读');
+    await expect(button(page,'payment_open')).toHaveCount(0);
+    await expect(button(page,'report_preview_retry')).toHaveCount(0);
+    assert.equal(requests,1);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+test('tarot: custom AI preview can fail and retry without delaying a wallet tap',async()=>{
+  const saved={...report,drawReference:{report_id:report.id,request_key:'b'.repeat(32),revision:1},
+    questionPlan:{source:'library',ai_preview:true,library:{scene:'roxy_general',version:'v13'}}};
+  const {context,page,errors}=await freshPage(saved);
+  const requests=[],payments=[];
+  let finish;
+  const held=new Promise(resolve=>{finish=resolve});
+  try{
+    await page.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
+      payments.push(route.request().postDataJSON());
+      return route.fulfill({json:{...pendingPayment,redirect_url:'https://wallet.test/checkout'}});
+    });
+    await page.route('**/api/tarot/readings',async route=>{
+      requests.push(route.request().postDataJSON());
+      if(requests.length===1)return route.fulfill({contentType:'text/event-stream',
+        body:'data: {"type":"error","code":"preview_model_limited"}\n\n'});
+      await held;
+      return route.fulfill({json:{language:'zh',summary:'Recovered preview',card_previews:['One','Two','Three']}});
+    });
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    const retry=button(page,'report_preview_retry');
+    await expect(retry).toBeVisible();
+    await expect(button(page,'payment_open')).toBeEnabled();
+    await expect(page.getByText('暂时无法确认原付款状态。',{exact:false})).toHaveCount(0);
+    await retry.click();
+    await expect.poll(()=>requests.length).toBe(2);
+    await expect(button(page,'payment_open')).toBeEnabled();
+    assert.deepEqual(requests,[requests[0],requests[0]]);
+    assert.deepEqual(requests[0].draw_reference,saved.drawReference);
+    assert.deepEqual(payments,[]);
+    await button(page,'payment_open').click();
+    await page.waitForURL('https://wallet.test/checkout');
+    assert.equal(payments.length,1);
+    assert.deepEqual(payments[0].draw_reference,saved.drawReference);
+    assert.deepEqual(errors,[]);
+  }finally{finish();await context.close()}
+});
+
+test('tarot: a pending preview at checkout never turns a prepared order into a wallet review',async()=>{
+  const saved={...report,drawReference:{report_id:report.id,request_key:'d'.repeat(32),revision:1},
+    questionPlan:{source:'library',ai_preview:true,library:{scene:'roxy_general',version:'v13'}}};
+  const {context,page,errors}=await freshPage(saved);
+  const payments=[],prepared=[];
+  try{
+    await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:{state:'none'}}));
+    await page.route('**/api/tarot/payment/prepare',route=>{
+      prepared.push(route.request().postDataJSON());
+      return route.fulfill({json:{state:'prepared',amount:3200,order_reference:'000000000001',quote_expires_in:60}});
+    });
+    await page.route(paymentRoute,route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:true}});
+      payments.push(route.request().postDataJSON());
+      if(payments.length===1)return route.fulfill({status:409,json:{code:'tarot_preview_pending'}});
+      return route.fulfill({json:{...pendingPayment,redirect_url:'https://wallet.test/checkout'}});
+    });
+    await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect.poll(()=>prepared.length).toBe(1);
+    await button(page,'payment_open').click();
+    await expect(button(page,'report_preview_retry')).toBeVisible();
+    await expect(button(page,'payment_verify')).toHaveCount(0);
+    await expect(button(page,'payment_open')).toBeEnabled();
+    await button(page,'payment_open').click();
+    await page.waitForURL('https://wallet.test/checkout');
+    assert.equal(payments.length,2);
+    assert.ok([...prepared,...payments].every(req=>req.request_key===payments[0].request_key));
+    assert.deepEqual(payments[0].draw_reference,payments[1].draw_reference);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
 
 test('tarot: transient preview failures retry the same draw automatically without touching checkout',async()=>{
   const saved={...report,drawReference:{report_id:report.id,request_key:'b'.repeat(32),revision:1}};
@@ -286,19 +535,27 @@ test('tarot: reconnects the same report after an interrupted stream',async()=>{
 test('tarot: a persisted opening is visible and measured before any card or result',async()=>{
   const saved={...report,analyticsId:'HEADLINE-FIRST'};
   const {context,page}=await freshPage(saved);
-  let release;
-  const headline='The opening arrived before the card readings.';
-  heldReading={headline,gate:new Promise(resolve=>{release=resolve})};
+  let release,confirm;
+  const prefix='The opening arrived';
+  const headline=prefix+' before the card readings.';
+  heldReading={headline,prefix,confirm:new Promise(resolve=>{confirm=resolve}),gate:new Promise(resolve=>{release=resolve})};
   try{
     await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
+    await expect(page.getByText(prefix,{exact:true})).toBeVisible();
+    const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1')||localStorage.getItem('fate-tarot-t59-visitor-v1'));
+    assert.ok(visitor);
+    const visible=event=>received.some(row=>row.visitor===visitor&&row.report_id===report.id&&row.event===event);
+    assert.equal(visible('preview_visible'),false);
+    confirm();
     await expect(page.getByText(headline,{exact:true})).toBeVisible();
     await expect(page.locator('.tarot-card-loader')).toHaveCount(3);
-    await waitFor(()=>received.some(row=>row.event==='preview_visible'&&row.report_id===report.id));
-    assert.equal(received.filter(row=>row.event==='full_visible'&&row.report_id===report.id).length,0);
+    await waitFor(()=>visible('preview_visible'));
+    assert.equal(visible('full_visible'),false);
     release();
     await expect(page.locator('.tarot-card-loader')).toHaveCount(0);
     await expect(page.getByText(headline,{exact:true})).toHaveCount(1);
   }finally{
+    confirm();
     release();
     await context.close();
     heldReading=undefined;
@@ -473,6 +730,207 @@ test('tarot: a failed preview still restores a verified purchase',async()=>{
   }
 });
 
+const returningReport={...report,question:'',spreadId:'timeline',checkoutStarted:true,
+  cards:[{id:15,reversed:true},{id:14,reversed:false},{id:9,reversed:false}],
+  checkoutReceipt:{key:'a'.repeat(32),question:'',language:'zh',orderAmount:3200}};
+const returnUrl=language=>origin+'/tarot/?lang='+language+'&payment_return=1&id='+report.id;
+
+for(const lang of ['zh','th'])for(const paid of [false,true]){
+  test(`tarot: return gift in ${lang} (${paid?'paid':'pending'})`,async()=>{
+    const {context,page,errors}=await freshPage(returningReport);
+    const code='T86421';
+    let payments=0;
+    try{
+      const answer=lang==='zh'?'过去、现在与未来，三张牌连成一条时间线。':'ไพ่สามใบสะท้อนอดีต ปัจจุบัน และอนาคตของคุณ';
+      await page.route('**/api/tarot/readings',route=>route.fulfill({json:{language:lang,summary:answer,card_previews:['A','B','C']}}));
+      await page.route(paymentRoute,route=>{
+        if(route.request().method()==='POST')payments++;
+        return route.continue();
+      });
+      await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:paid?{
+        state:'paid',amount:3200,claim_code:code,reading:{language:lang,summary:answer,synthesis:[answer],next_step:answer,
+          cards:returningReport.cards.map(card=>({...card,interpretation:answer}))},
+      }:pendingPayment}));
+      await page.goto(returnUrl(lang));
+      const sheet=page.locator('.return-offer[open]');
+      await expect(sheet).toBeVisible();
+      assert.equal(new URL(page.url()).searchParams.has('payment_return'),false);
+      await expect(sheet.locator('.return-ticket > div')).toHaveCount(paid?2:1);
+      await expect(sheet.locator('.return-ticket')).toContainText('2027');
+      await expect(button(sheet,'line_open')).toHaveAttribute('href',await page.evaluate(()=>window.TarotLine.addFriendUrl));
+      await expect(sheet.locator('.return-code strong')).toHaveCount(paid?1:0);
+      await assertControls(page);
+      for(const [width,height] of [[390,664],[390,844],[320,568],[768,840]]){
+        await page.setViewportSize({width,height});
+        if(process.env.TAROT_RETURN_SAMPLE&&width!==768&&height!==664){
+          await page.evaluate(()=>document.fonts.ready);
+          await page.screenshot({scale:'css',path:path.join(process.env.TAROT_RETURN_SAMPLE,`${lang}-${paid?'paid':'pending'}-${width}.png`)});
+        }
+        await expect.poll(()=>sheet.evaluate(el=>({
+          overflow:el.scrollWidth-el.clientWidth,above:Math.min(0,el.getBoundingClientRect().top),
+          bottomGap:Math.floor(Math.abs(el.getBoundingClientRect().bottom-innerHeight)),
+          undersized:[...el.querySelectorAll('a,button')].filter(b=>b.offsetHeight<44||b.offsetWidth<44).map(b=>b.className),
+        }))).toEqual({overflow:0,above:0,bottomGap:0,undersized:[]});
+      }
+      if(paid){
+        await expect(sheet.locator('.return-code strong')).toHaveText(code);
+        await expect(button(page,'payment_resume')).toHaveCount(0);
+        if(!mobileWebKit)await context.grantPermissions(['clipboard-write','clipboard-read'],{origin});
+        await button(sheet,'line_copy').press('Enter');
+        if(!mobileWebKit)await expect.poll(()=>page.evaluate(()=>navigator.clipboard.readText())).toBe(code);
+        await button(sheet,'return_view').click();
+        await expect(sheet).toHaveCount(0);
+        await expect(page.locator('#report-chapters')).toBeInViewport();
+      }else{
+        await expect(sheet.locator('h2')).toHaveText(lang==='zh'?'恭喜你，收到一份幸运赠礼':'ยินดีด้วย คุณได้รับของขวัญนำโชค');
+        await button(sheet,'payment_resume').click();
+        await expect(page.locator('#tarot-payment-dialog')).toBeVisible();
+        await button(page,'payment_close').click();
+      }
+      await restoreFromPageCache(page);
+      await expect(sheet).toHaveCount(0);
+      await page.reload();
+      await expect(page.locator(paid?'.paid-line':'.report-purchase-bar')).toBeVisible();
+      await expect(sheet).toHaveCount(0);
+      assert.equal(payments,0);
+      assert.deepEqual(errors,[]);
+    }finally{await context.close()}
+  });
+}
+
+test('tarot: return gift waits for verification, updates on delayed payment and stays dismissed',async()=>{
+  const {context,page,errors}=await freshPage(returningReport);
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  let state='pending',checks=0;
+  try{
+    await page.clock.install();
+    await page.route('**/api/tarot/payment/status*',async route=>{
+      checks++;
+      await gate;
+      return route.fulfill({json:{...pendingPayment,state,claim_code:'T99999'}});
+    });
+    await page.goto(returnUrl('zh'));
+    const sheet=page.locator('.return-offer');
+    await expect.poll(()=>checks).toBeGreaterThan(0);
+    await expect(sheet).toHaveCount(0);
+    release();
+    await expect(sheet.locator('.return-ticket > div')).toHaveCount(1);
+    await expect(sheet.locator('.return-code')).toHaveCount(0);
+    state='paid_generating';
+    await page.clock.fastForward(5300);
+    await expect(sheet.locator('h2')).toHaveText('支付成功');
+    await expect(sheet.locator('.return-ticket > div')).toHaveCount(2);
+    await expect(sheet).toContainText('完整报告生成中');
+    await expect(button(page,'payment_resume')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await page.clock.fastForward(2200);
+    await expect(sheet).toHaveCount(0);
+    assert.deepEqual(errors,[]);
+  }finally{release();await context.close()}
+});
+
+test('tarot: return gift is absent on review, missing or failed checks',async()=>{
+  const {context,page,errors}=await freshPage(returningReport);
+  try{
+    for(const state of ['review','none','failed']){
+      await page.route('**/api/tarot/payment/status*',route=>route.fulfill(
+        state==='failed'&&route.request().url().includes('check=true')?{status:503,json:{code:'life_payment_check_failed'}}:
+          {json:state==='failed'?pendingPayment:{state}}));
+      const checked=page.waitForResponse(response=>response.url().includes('/status?check=true'));
+      await page.goto(returnUrl('zh'));
+      await checked;
+      await button(page,'payment_open').click();
+      await expect(page.locator('#tarot-payment-dialog')).toBeVisible();
+      await expect(page.locator('.return-offer')).toHaveCount(0);
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+test('tarot: return gift never offers to pay again when the verified report fails',async()=>{
+  const {context,page,errors}=await freshPage(returningReport);
+  try{
+    await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:{
+      state:'paid_report_failed',claim_code:'T85422',order_reference:'123456789012',report_resolution:'manual_review',
+    }}));
+    await page.goto(returnUrl('zh'));
+    const sheet=page.locator('.return-offer');
+    await expect(sheet.locator('h2')).toHaveText('支付成功');
+    await expect(sheet).not.toContainText('已解锁');
+    await expect(button(page,'payment_open')).toHaveCount(0);
+    await expect(button(page,'payment_resume')).toHaveCount(0);
+    await button(sheet,'return_view').click();
+    await expect(sheet).toHaveCount(0);
+    await expect(page.locator('#tarot-delivery-title')).toBeInViewport();
+    await expect(page.locator('.line-receipt-panel')).toContainText('123456789012');
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+test('tarot: return gift with a token only allows a status check and keeps recovery after dismissal',async()=>{
+  const {context,page,errors}=await freshPage();
+  const token='a'.repeat(64);
+  const calls=[];
+  try{
+    await page.route('**/api/tarot/payment**',route=>{
+      const request=route.request(),url=new URL(request.url());
+      calls.push([url.pathname+url.search,request.postDataJSON()]);
+      return route.fulfill({json:{state:'pending'}});
+    });
+    await page.goto(returnUrl('zh')+'#payment-return='+token);
+    const sheet=page.locator('.return-offer');
+    await expect(sheet).toContainText('请回到原浏览器继续支付');
+    await expect(button(page,'payment_resume')).toHaveCount(0);
+    await button(sheet,'return_check').click();
+    await expect.poll(()=>calls.length).toBe(2);
+    await expect(sheet).toHaveCount(0);
+    await page.reload();
+    await expect.poll(()=>calls.length).toBe(3);
+    await expect(sheet).toHaveCount(0);
+    for(const call of calls)assert.deepEqual(call,['/api/tarot/payment/status?check=true',{report_id:report.id,return_token:token}]);
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+test('tarot: delayed receipt survives closing the wallet tab and opens from the book',async()=>{
+  const {context,page}=await freshPage();
+  const token='e'.repeat(64), paths=[];
+  try {
+    await context.route('**/api/tarot/payment**',route=>{
+      const req=route.request();
+      if(req.method()!=='POST')return route.fallback();
+      const url=new URL(req.url());
+      paths.push(url.pathname+url.search);
+      assert.deepEqual(req.postDataJSON(),{report_id:report.id,return_token:token});
+      const order={amount:3200,order_reference:'123456789012'};
+      const part=i=>({...report.cards[i],keyword:'沟通',interpretation:'已校验'+i});
+      return route.fulfill({json:paths.length===1?{...order,state:'paid_generating',report_resolution:'delayed',
+        report:{language:'zh',question:report.question,topic:report.topic,spread_id:report.spreadId,
+          cards:report.cards,created_at:Date.now()/1000},
+        card_progress:{language:'zh',headline:'开始',card_previews:['甲','乙','丙'],cards:[part(0)],additional_cards:{2:part(2)}}}:
+        {...order,state:'paid',report:{language:'zh',question:report.question,topic:report.topic,spread_id:report.spreadId,
+          cards:report.cards,created_at:Date.now()/1000},
+        reading:{language:'zh',summary:'现在已完成',synthesis:['综合解读'],next_step:'下一步',
+          cards:report.cards.map(card=>({...card,meaning:'意义',interpretation:'已付解读 '+card.id}))}}});
+    });
+    await page.goto(returnUrl('zh')+'#payment-return='+token);
+    await expect(page.locator('.return-offer').getByText(/明天用同一浏览器/)).toBeVisible();
+    await button(page,'return_close').click();
+    await expect(page.locator('[data-chapter="0"]')).toContainText('甲已校验0');
+    await expect(page.locator('[data-chapter="1"]')).not.toContainText('已校验');
+    await expect(page.locator('[data-chapter="2"]')).toContainText('丙已校验2');
+    await page.close();
+    const reopened=await context.newPage();
+    await reopened.goto(origin+'/tarot/?lang=zh');
+    await button(reopened,'nav_archive').first().click();
+    await button(reopened,'archive_report_open').first().click();
+    await expect(reopened.getByText('已付解读 0',{exact:true})).toBeVisible();
+    assert.deepEqual(paths,['/api/tarot/payment/status?check=true','/api/tarot/payment/status?check=true']);
+  } finally {await context.close()}
+});
+
 test('tarot: a wallet return resumes automatic unlock after a disconnected reload',async()=>{
   const {context,page}=await freshPage();
   try {
@@ -509,6 +967,18 @@ test('tarot: a wallet return resumes automatic unlock after a disconnected reloa
     await page.evaluate(()=>window.dispatchEvent(new Event('online')));
     await page.getByText('คำอ่านเต็มของไพ่ 0',{exact:true}).waitFor();
     await expect(page.locator('.paid-line-recovery strong')).toHaveText('T74259');
+    await expect(page.locator('.return-offer .return-code strong')).toHaveText('T74259');
+    const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-t59-visitor-v1')||localStorage.getItem('fate-tarot-visitor-v1'));
+    const fullVisible=()=>received.some(row=>row.visitor===visitor&&row.event==='full_visible');
+    assert.equal(fullVisible(),false);
+    await button(page,'return_close').click();
+    await expect(page.locator('.return-offer')).toHaveCount(0);
+    await waitFor(fullVisible);
+    await waitFor(()=>clicks(visitor,'return_close').length===1);
+    assert.equal(clicks(visitor,'return_close')[0].context.page,'wallet_return');
+    await page.reload();
+    await expect(page.locator('.paid-line-recovery strong')).toHaveText('T74259');
+    await expect(page.locator('.return-offer')).toHaveCount(0);
     assert.equal(newPayments,0);
   } finally {await context.close()}
 });
@@ -792,7 +1262,97 @@ test('tarot: bounds status retries when the connection keeps failing',async()=>{
   }
 });
 
-for(const version of ['v5','v6','v7','v8','v8.1'])for(const [lang,question,focus] of [
+test('tarot: question language matches each suggestion and survives a slow reload',async()=>{
+  const {context,page,errors}=await freshPage();
+  let release;
+  const ready=new Promise(resolve=>{release=resolve});
+  try{
+    await page.goto(origin+'/tarot/?lang=zh');
+    await expect(page.locator('#startup')).toHaveCount(0);
+    const field=page.locator('#question-text');
+    const batches=await page.evaluate(()=>window.TAROT_CONTENT.studioPrompts);
+    for(const [batch,items] of batches.entries()){
+      if(batch)await button(page,'home_suggestions_refresh').click();
+      for(const [index,item] of items.entries()){
+        await button(page,`home_suggestion_${batch+1}_${index+1}`).click();
+        await button(page,'nav_language').click();
+        await expect(field).toHaveValue(item.th);
+        await button(page,'nav_language').click();
+        await expect(field).toHaveValue(item.zh);
+      }
+    }
+    await button(page,'nav_language').click();
+    await page.route(/\/tarot\/assets\/tarot-app-.*\.js$/,async route=>{await ready;await route.continue()});
+    await page.reload({waitUntil:'commit'});
+    await expect(field).toHaveValue(batches.at(-1).at(-1).th);
+    await field.fill('我的问题');
+    release();
+    await expect(page.locator('#startup')).toHaveCount(0);
+    await button(page,'nav_language').click();
+    await expect(field).toHaveValue('我的问题');
+    assert.deepEqual(errors,[]);
+  }finally{release();await context.close()}
+});
+
+for(const [lang,mode] of [['zh','preset'],['th','preset'],['zh','typed'],['zh','edited']])
+test(`tarot: question language follows the selection source (${lang}, ${mode})`,async()=>{
+  const {context,page,errors}=await freshPage();
+  const prompts={zh:'他是真的忙，还是在躲我？',th:'เขายุ่งจริง ๆ หรือกำลังหลบหน้าฉัน?'};
+  const original=mode==='edited'?prompts.zh+' 我该怎么做？':prompts[lang];
+  const switched=mode==='preset'?prompts[lang==='zh'?'th':'zh']:original;
+  const analyses=[],readings=[];
+  const toggle=()=>button(page,'nav_language').click();
+  try{
+    await page.route(paymentRoute,route=>route.fulfill({json:{enabled:false}}));
+    await page.route('**/api/tarot/question-analysis?entry=h5',route=>{
+      analyses.push(route.request().postDataJSON());
+      return route.fulfill({json:{spread_id:'other-perspective',plan:{source:'library',
+        library:{scene:'busy_or_avoidance',version:'v13'},analysis:{zh:'示例',th:'ตัวอย่าง'},
+        positions:[1,2,3].map(sequence=>({sequence,name:{zh:'位置',th:'ไพ่'},question:prompts}))}}});
+    });
+    await page.route('**/api/tarot/readings',route=>{
+      readings.push(route.request().postDataJSON().question);
+      return route.continue();
+    });
+    await page.goto(origin+'/tarot/?lang='+lang);
+    const field=page.locator('#question-text');
+    if(mode!=='typed')await button(page,'home_suggestion_1_3').click();
+    if(mode!=='preset')await field.fill(original);
+    await expect(field).toHaveValue(original);
+    await toggle();
+    await expect(field).toHaveValue(switched);
+    await page.reload();
+    await expect(page.locator('#startup')).toHaveCount(0);
+    await expect(field).toHaveValue(switched);
+    await toggle();
+    await button(page,'home_question_submit').click();
+    await expect(page.locator('.draw-question')).toHaveText(original);
+    await expect(page.locator('.selected-slots')).toBeVisible();
+    await toggle();
+    await expect(page.locator('.draw-question')).toHaveText(switched);
+    await button(page,'draw_back').click();
+    await expect(field).toHaveValue(switched);
+    await button(page,'home_question_submit').click();
+    await toggle();
+    for(const id of ['draw_card_1','draw_card_2','draw_card_3','draw_reveal'])await button(page,id).click();
+    const title=page.locator('.report-cover h1');
+    await expect(title).toHaveText(original);
+    await page.getByText('Synthetic summary').first().waitFor();
+    await toggle();
+    await expect(title).toHaveText(switched);
+    await page.reload();
+    await expect(title).toHaveText(switched);
+    await button(page,'nav_archive').click();
+    await expect(page.locator('.archive-list strong')).toHaveText(switched);
+    assert.equal(analyses.length,1);
+    assert.equal(analyses[0].question,original);
+    assert.equal(analyses[0].preset_id,mode==='preset'?'home_suggestion_1_3':undefined);
+    assert.ok(readings.length&&readings.every(question=>question===original));
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
+});
+
+for(const version of ['v5','v6','v7','v8','v8.1','v9'])for(const [lang,question,focus] of [
   ['zh','他是真的忙，还是在躲我？','再联系一次，怎么看出对方是真的忙，还是在躲你？'],
   ['th','เขายุ่งจริงหรือกำลังหลบหน้าฉัน','ถ้าคุณลองทักอีกครั้ง จะดูอย่างไรว่าเขายุ่งจริงหรือกำลังหลบคุณ'],
 ])test(`tarot: confirm the original question and focus before drawing in ${lang} (${version})`,async()=>{
@@ -928,7 +1488,7 @@ test('tarot: both reflection actions fit short phones before scrolling',async()=
 });
 
 test('tarot: Back from a general report goes home then to the referring page, Forward restores the report',async()=>{
-  const {context,page,errors}=await freshPage();
+  const {context,page,errors}=await freshPage(undefined,savedDrawState());
   const focus=[];
   try{
     await page.route('**/api/tarot/spread-focus?entry=h5',route=>{
@@ -941,7 +1501,8 @@ test('tarot: Back from a general report goes home then to the referring page, Fo
     const home=origin+'/tarot/?lang=zh&source=test';
     await page.goto(previous);
     await page.goto(home);
-    for(const id of ['home_draw_first','draw_card_1','draw_card_2','draw_card_3','draw_reveal'])await button(page,id).click();
+    await resumeSavedDraw(page);
+    for(const id of ['draw_card_1','draw_card_2','draw_card_3','draw_reveal'])await button(page,id).click();
     await button(page,'reflection_skip').waitFor();
     await button(page,'nav_back').click();
     await button(page,'draw_reveal').click();
@@ -951,12 +1512,12 @@ test('tarot: Back from a general report goes home then to the referring page, Fo
     assert.match(reportUrl,/#report\//);
     await page.goBack();
     await expect(page).toHaveURL(home);
-    await button(page,'home_draw_first').waitFor();
+    await expectQuestionHome(page);
     await page.goBack();
     await expect(page).toHaveURL(previous);
     await page.goForward();
     await expect(page).toHaveURL(home);
-    await button(page,'home_draw_first').waitFor();
+    await expectQuestionHome(page);
     await page.goForward();
     await expect(page).toHaveURL(reportUrl);
     await page.getByText('Synthetic summary').waitFor();
@@ -971,14 +1532,14 @@ test('tarot: an expired reflection link does not trap Back on home',async()=>{
     const previous=origin+'/destination/';
     await page.goto(previous);
     await page.goto(origin+'/tarot/?lang=th#reflection');
-    await button(page,'home_draw_first').waitFor();
+    await expectQuestionHome(page);
     await page.goBack();
     await expect(page).toHaveURL(previous);
   }finally{await context.close()}
 });
 
 test('tarot: a home question stays private when skipping it after drawing',async()=>{
-  const {context,page,errors}=await freshPage();
+  const {context,page,errors}=await freshPage(undefined,savedDrawState());
   const question='ฉันควรทำอย่างไรกับงานนี้';
   const requests=[],focus=[];
   try{
@@ -995,7 +1556,8 @@ test('tarot: a home question stays private when skipping it after drawing',async
     await button(page,'home_guide').click();
     await button(page,'guide_back').click();
     await expect(field).toHaveValue(question);
-    for(const id of ['home_draw_first','draw_card_1','draw_card_2','draw_card_3','draw_reveal'])await button(page,id).click();
+    await resumeSavedDraw(page);
+    for(const id of ['draw_card_1','draw_card_2','draw_card_3','draw_reveal'])await button(page,id).click();
     await expect(field).toHaveValue(question);
     await field.clear();
     await page.reload();
@@ -1017,7 +1579,7 @@ for(const [scenario,original] of [
   ['a question added after drawing uses the saved library plan without drawing again',''],
   ['a home question can be edited and reloaded after drawing without changing cards','接下来我该怎样准备考试？'],
 ])test('tarot: '+scenario,async()=>{
-  const {context,page,errors}=await freshPage();
+  const {context,page,errors}=await freshPage(undefined,savedDrawState());
   const question='我的学业';
   const analysisRequests=[], savedPicks=[], readingRequests=[];
   const plan={
@@ -1045,7 +1607,7 @@ for(const [scenario,original] of [
     await page.goto(`${origin}/tarot/?lang=zh`);
     const field=page.locator('#question-text');
     if(original)await field.fill(original);
-    await button(page,'home_draw_first').click();
+    await resumeSavedDraw(page);
     for(const index of [2,1,3])await button(page,`draw_card_${index}`).click();
     await button(page,'draw_reveal').click();
     await expect(field).toHaveValue(original);
@@ -1075,20 +1637,109 @@ for(const [scenario,original] of [
   }finally{await context.close()}
 });
 
-for(const scenario of ['backoff','reconnect','payment','cancel','conflict','question first','timeout'])
-test('tarot: recover original draw before payment - '+scenario,async()=>{
+async function startLibraryDraw(page){
+  const plan={source:'library',analysis:{zh:'示例',th:'ตัวอย่าง'},positions:[1,2,3].map(sequence=>({
+    sequence,name:{zh:'位置',th:'ไพ่'},question:{zh:'问题',th:'คำถาม'},
+  }))};
+  await page.route('**/api/tarot/question-analysis?entry=h5',route=>route.fulfill({json:{spread_id:'other-perspective',plan}}));
+  await page.goto(origin+'/tarot/?lang=zh');
+  await page.locator('#question-text').fill(report.question);
+  await button(page,'home_question_submit').click();
+  await page.locator('.selected-slots[data-count="3"]').waitFor();
+}
+
+for(const scenario of ['slow prefixes','lost confirmation','timeout','slow retry','conflict','leave'])
+test('tarot: saved library draw - '+scenario,async()=>{
   const {context,page,errors}=await freshPage();
+  const saves=[],readings=[];
+  let release,releaseEarly;
+  const clicked=new Promise(resolve=>{release=resolve});
+  const early=new Promise(resolve=>{releaseEarly=resolve});
+  try{
+    await page.route(paymentRoute,route=>route.fulfill({json:{enabled:false}}));
+    await page.route('**/api/tarot/readings',route=>{
+      readings.push(route.request().postDataJSON());
+      return route.continue();
+    });
+    await page.route('**/api/tarot/draw-drafts',async route=>{
+      const body=route.request().postDataJSON();
+      if(body.picked_cards.length<3){
+        if(scenario==='slow prefixes')await early;
+        return route.fulfill({status:204});
+      }
+      const first=saves.length===0;
+      saves.push(body);
+      if(scenario==='conflict'){
+        await clicked;
+        return route.fulfill({status:409,json:{code:'tarot_draw_plan_conflict'}});
+      }
+      const saved=await route.fetch();
+      assert.equal(saved.status(),204);
+      if(first){
+        await clicked;
+        if(scenario==='timeout')await early;
+        if(['lost confirmation','leave','slow retry'].includes(scenario))return route.abort('connectionreset');
+      }else if(scenario==='leave')await early;
+      else if(scenario==='slow retry')await delay(4300);
+      return route.fulfill({response:saved});
+    });
+    await startLibraryDraw(page);
+    for(const i of [21,13,18])await button(page,'draw_card_'+i).click();
+    await waitFor(()=>saves.length===1);
+    await button(page,'draw_reveal').click();
+    release();
+    if(scenario==='conflict'){
+      await expect(page.locator('.draw-footer [role=status]')).toContainText('报告暂未保存');
+      await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+      await delay(900);
+      assert.equal(saves.length,1);
+      assert.equal(new URL(page.url()).hash,'#draw');
+      assert.deepEqual(readings,[]);
+    }else if(scenario==='leave'){
+      await waitFor(()=>saves.length===2);
+      await page.evaluate(()=>{location.hash='#home'});
+      await expectQuestionHome(page);
+      releaseEarly();
+      await delay(200);
+      assert.deepEqual(readings,[]);
+      assert.equal(new URL(page.url()).hash,'#home');
+    }else{
+      await page.getByText('Synthetic summary').first().waitFor();
+      releaseEarly();
+      assert.equal(saves.length,scenario==='slow prefixes'?1:2);
+      assert.deepEqual(saves.at(-1),saves[0]);
+      assert.equal(readings.length,1);
+      assert.deepEqual(readings[0].cards,saves[0].picked_cards);
+      assert.equal(readings[0].draw_reference.report_id,saves[0].report_id);
+      assert.equal(new URL(page.url()).hash,'#report/'+saves[0].report_id);
+    }
+    assert.deepEqual(errors,[]);
+  }finally{release();releaseEarly();await context.close()}
+});
+
+for(const scenario of ['backoff','reconnect','payment','AI pending','cancel','conflict','question first','timeout'])
+test('tarot: recover original draw before payment - '+scenario,async()=>{
+  const {context,page,errors}=await freshPage(undefined,scenario==='question first'?undefined:savedDrawState());
   const saves=[],payments=[],prepared=[],analyses=[],start=received.length;
   let unavailable=scenario==='timeout';
   const question='我的学业';
   const plan={source:'library',analysis:{zh:'分析',th:'ตัวอย่าง'},positions:[1,2,3].map(sequence=>({
     sequence,name:{zh:'位置',th:'ไพ่'},question:{zh:'问题',th:'คำถาม'},
   }))};
-  let release;
+  const payAfterSave=scenario==='payment'||scenario==='AI pending';
+  let release,finishPreview;
   const gate=new Promise(resolve=>{release=resolve});
+  const previewGate=new Promise(resolve=>{finishPreview=resolve});
   const failures=()=>received.slice(start).filter(e=>e.event==='draw_save_error'&&e.context?.report_id===saves[0]?.report_id);
   const clicks=()=>received.slice(start).filter(e=>e.event==='button:payment_open');
   try{
+    if(scenario==='AI pending'){
+      plan.ai_preview=true;
+      await page.route('**/api/tarot/readings',async route=>{
+        await previewGate;
+        await route.abort();
+      });
+    }
     await page.route('**/api/tarot/question-analysis?entry=h5',route=>{
       analyses.push(route.request().postDataJSON());
       return route.fulfill({json:{spread_id:'universal',plan}});
@@ -1117,7 +1768,7 @@ test('tarot: recover original draw before payment - '+scenario,async()=>{
       await page.locator('#question-text').fill(question);
       await button(page,'home_question_submit').click();
       await page.locator('.selected-slots[data-count="3"]').waitFor();
-    }else await button(page,'home_draw_first').click();
+    }else await resumeSavedDraw(page);
     for(const i of [2,1,3])await button(page,'draw_card_'+i).click();
     if(scenario!=='question first'){
       await button(page,'draw_reveal').click();
@@ -1142,7 +1793,7 @@ test('tarot: recover original draw before payment - '+scenario,async()=>{
       await page.waitForFunction(()=>!navigator.onLine);
       await context.setOffline(false);
     }
-    const tapped=scenario==='payment'||scenario==='cancel'||scenario==='timeout';
+    const tapped=payAfterSave||scenario==='cancel'||scenario==='timeout';
     if(tapped)await pay.click();
     let expected=scenario==='backoff'?4:2;
     if(scenario==='timeout'){
@@ -1157,11 +1808,11 @@ test('tarot: recover original draw before payment - '+scenario,async()=>{
     assert.deepEqual([...payments,...prepared],[]);
     if(scenario==='cancel'){
       await page.evaluate(()=>{location.hash='#home'});
-      await button(page,'home_draw_first').waitFor();
+      await expectQuestionHome(page);
     }
     release();
     if(scenario==='question first')await button(page,'draw_reveal').click();
-    if(scenario==='payment'){
+    if(payAfterSave){
       await waitFor(()=>payments.length===1);
       assert.deepEqual(payments[0].cards,saves[0].picked_cards);
       assert.equal(payments[0].report_id,saves[0].report_id);
@@ -1179,9 +1830,9 @@ test('tarot: recover original draw before payment - '+scenario,async()=>{
       assert.equal(event.question,undefined);
     }
     assert.equal(new Set(clicks().map(e=>e.id)).size,tapped?1:0);
-    assert.equal(payments.length,scenario==='payment'?1:0);
+    assert.equal(payments.length,payAfterSave?1:0);
     assert.deepEqual(errors,[]);
-  }finally{release();await context.close()}
+  }finally{release();finishPreview();await context.close()}
 });
 
 test('tarot: an unavailable report stays on its address and explains recovery',async()=>{
@@ -1195,6 +1846,63 @@ test('tarot: an unavailable report stays on its address and explains recovery',a
   } finally {
     await context.close();
   }
+});
+
+for(const language of ['th','zh'])test('tarot: the home composer fits the first screen in '+language,async()=>{
+  const {context,page,errors}=await freshPage();
+  try{
+    await page.goto(origin+'/tarot/?lang='+language);
+    await expect(page.locator('#startup')).toHaveCount(0);
+    const field=page.locator('#question-text');
+    for(const [width,height] of [[320,470],[320,568],[360,640],[375,667],[390,664],[412,760],[390,844],[412,915],[560,320],[667,375],[1366,768]]){
+      await page.setViewportSize({width,height});
+      const layout=await page.evaluate(async()=>{
+        await document.fonts.ready;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const box=selector=>document.querySelector(selector).getBoundingClientRect();
+        const composer=box('.composer-box');
+        const card=box('.studio-card');
+        const rows=Array.from(document.querySelectorAll('.suggestion-row'),row=>row.getBoundingClientRect());
+        const hit=document.elementFromPoint(composer.left+composer.width/2,composer.top+composer.height/2);
+        const title=box('.studio-intro h1');
+        const lineHeight=parseFloat(getComputedStyle(document.querySelector('.studio-intro h1')).lineHeight);
+        const portrait=box('.studio-portrait');
+        const image=box('.studio-portrait img');
+        const imageStyle=getComputedStyle(document.querySelector('.studio-portrait img'));
+        const presence=document.querySelector('.studio-utility .draw-presence');
+        const badge=presence.getBoundingClientRect();
+        const headerBottom=box('#site-header').bottom;
+        return scrollY===0 && document.documentElement.scrollWidth<=innerWidth
+          && portrait.width>0 && portrait.height>0 && portrait.left>=0 && portrait.top>=headerBottom-1
+          && portrait.right<=title.left && title.right<=innerWidth+1
+          && image.width>=2*Math.min(portrait.width,portrait.height) && image.top>=headerBottom-1
+          && Math.abs(image.left+image.right-portrait.left-portrait.right)<=2
+          && imageStyle.pointerEvents==='none' && imageStyle.maskImage.includes('linear-gradient')
+          && Number(getComputedStyle(document.querySelector('.studio-portrait')).zIndex)<0
+          // Keep the face clear of the title and show the full square artwork behind the card.
+          && image.left+image.width/3>=0 && image.right-image.width/3<=title.left
+          && Math.abs(image.height-image.width)<=1 && image.bottom<=innerHeight+1
+          && (innerWidth>=innerHeight || image.bottom>card.top)
+          && Math.abs(portrait.top+portrait.bottom-title.top-title.bottom)<=2
+          && title.top>=headerBottom-1 && Math.abs(title.height-2*lineHeight)<=1
+          && Math.max(portrait.bottom,title.bottom)<=badge.top+1 && badge.bottom<=card.top+1
+          && presence.scrollWidth<=presence.clientWidth+1 && badge.left>=0 && badge.right<=innerWidth+1
+          && box('.studio-ai-note').bottom<=visualViewport.height+1
+          && composer.top>=0 && composer.bottom<=visualViewport.height && hit?.id==='question-text'
+          && box('.suggestion-swap').bottom<=card.bottom+1 && rows.length===3
+          && rows.every(row=>row.height>=44 && row.bottom<=composer.top);
+      });
+      assert.ok(layout,`${language} ${width}x${height}: composer must be visible without scrolling`);
+      await expect(field).toHaveCSS('font-size','16px');
+      if(height===470){
+        const last=page.locator('.suggestion-row').last();
+        await last.scrollIntoViewIfNeeded();
+        await expect(last).toBeInViewport({ratio:0.99});
+        await page.evaluate(()=>window.scrollTo({top:0,behavior:'instant'}));
+      }
+    }
+    assert.deepEqual(errors,[]);
+  }finally{await context.close()}
 });
 
 test('tarot: tapping a recommendation or the input keeps the composer above the keyboard',async()=>{
@@ -1249,6 +1957,54 @@ test('tarot: tapping a recommendation or the input keeps the composer above the 
   } finally {await context.close();}
 });
 
+test('tarot: Android keyboard keeps all recommendations above the focused composer',async()=>{
+  const {context,page,errors}=await freshPage();
+  try{
+    await page.setViewportSize({width:360,height:720});
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'userAgent',{value:'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 Chrome/132.0.0.0 Mobile Safari/537.36'});
+      const keyboard=Object.assign(new EventTarget(),{boundingRect:new DOMRect()});
+      Object.defineProperty(navigator,'virtualKeyboard',{value:keyboard});
+    });
+    await page.goto(origin+'/tarot/?lang=th');
+    await expect(page.locator('#startup')).toHaveCount(0);
+    const field=page.locator('#question-text');
+    const composer=page.locator('.composer-box');
+    const aligned=limit=>composer.evaluate((box,limit)=>{
+      const {top,bottom}=box.getBoundingClientRect();
+      return document.activeElement===box.querySelector('textarea')
+        && document.querySelector('.studio-suggestions').getBoundingClientRect().bottom<=top
+        && top>=0 && bottom<=limit-8 && !box.querySelector('.composer-submit').hidden;
+    },limit);
+    await button(page,'home_suggestion_1_1').click();
+    const value=await field.inputValue();
+    // Android may shrink the layout viewport across several breakpoints.
+    for(const height of [540,520,519,375,300,420,720]){
+      await page.setViewportSize({width:360,height});
+      await expect.poll(()=>aligned(height)).toBe(true);
+    }
+    await expect(field).toHaveValue(value);
+    await field.blur();
+    await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
+    // Some Android WebViews only expose the keyboard rectangle.
+    await field.click();
+    const overlay=top=>page.evaluate(top=>{
+      const keyboard=navigator.virtualKeyboard;
+      keyboard.boundingRect=top===null?new DOMRect():new DOMRect(0,top,innerWidth,innerHeight-top);
+      keyboard.dispatchEvent(new Event('geometrychange'));
+    },top);
+    await overlay(310);
+    await expect.poll(()=>aligned(310)).toBe(true);
+    await overlay(275);
+    await expect.poll(()=>aligned(275)).toBe(true);
+    await overlay(null);
+    await expect.poll(()=>page.evaluate(()=>scrollY)).toBe(0);
+    await expect(field).toHaveValue(value);
+    await expect(field).toBeFocused();
+    assert.deepEqual(errors,[]);
+  }finally{await context.close();}
+});
+
 test('tarot: Huawei keeps the composer visible when the keyboard overlays the page',async()=>{
   const {context,page}=await freshPage();
   try {
@@ -1289,12 +2045,12 @@ test('tarot: Huawei keeps the composer visible when the keyboard overlays the pa
 
 for (const variant of ['tarot','fallback']) {
   test(`${variant}: real navigation, language, keyboard, suggestions and card buttons`,async()=>{
-    const {context,page,errors}=await freshPage();
+    const {context,page,errors}=await freshPage(undefined,savedDrawState(variant));
     try {
       await page.goto(`${origin}/${variant}/?lang=zh`);
-      await button(page,'home_draw_first').waitFor();
+      await expectQuestionHome(page);
       await assertControls(page);
-      const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
+      const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1')??localStorage.getItem('fate-tarot-t59-visitor-v1'));
       await button(page,'nav_language').click();
       await button(page,'nav_language').focus();
       await page.keyboard.press('Enter');
@@ -1306,7 +2062,7 @@ for (const variant of ['tarot','fallback']) {
       await button(page,'guide_back').click();
       await button(page,'nav_archive').locator('svg').click();
       await button(page,'archive_close').click();
-      await button(page,'home_draw_first').click();
+      await resumeSavedDraw(page);
       await button(page,'draw_card_1').waitFor();
       await assertControls(page);
       await button(page,'draw_card_1').click();
@@ -1319,7 +2075,8 @@ for (const variant of ['tarot','fallback']) {
       await waitFor(()=>['guide','archive','draw'].every(name=>received.some(row=>row.visitor===visitor&&
         row.event===name&&row.visible_ms>0&&!row.active)));
       for(const id of ['home_suggestion_1_1','home_suggestion_2_1','home_suggestions_refresh','home_guide','guide_back','nav_archive',
-        'archive_close','home_draw_first','draw_card_1','draw_card_2','draw_card_3','draw_reveal'])assert.equal(clicks(visitor,id).length,1,id);
+        'archive_close','draw_card_1','draw_card_2','draw_card_3','draw_reveal'])assert.equal(clicks(visitor,id).length,1,id);
+      assert.equal(clicks(visitor,'home_draw_first').length,0);
       assert.equal(clicks(visitor,'nav_language').length,2);
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
@@ -1366,6 +2123,123 @@ for (const variant of ['tarot','fallback']) {
       }
       assert.deepEqual(errors,[]);
     } finally {await context.close();}
+  });
+}
+
+// Set TAROT_WEB_COPY=true and TAROT_TEST_BUILD to the T59 build for --test-name-pattern="T59 Pixel".
+const t59Cases=[['home to report',1],['repeat',2],['single wallet',1],['wallet link',1],['blocked',1],['other site',0],
+  ['other price',0],['dnt',0],['gpc',0],['test mode',0],['local live',0]];
+if(process.env.TAROT_WEB_COPY==='true')for(const [scenario,expected] of t59Cases){
+  test('tarot: T59 Pixel - '+scenario,async()=>{
+    const direct=scenario==='wallet link';
+    const single=direct||scenario==='single wallet';
+    const seed=direct?{...report,drawReference:{request_key:'d'.repeat(32),revision:1,report_id:report.id}}:report;
+    const {context,page,errors}=await freshPage(seed);
+    const site=scenario==='other site'?'https://fatehoro.top':'https://fatecard.top';
+    const amount=scenario==='other price'?3200:5900;
+    const pixels=[],scripts=[],checkouts=[];
+    const home=scenario==='home to report';
+    page.on('console',message=>{
+      if(message.text().startsWith('test-checkout:'))checkouts.push(JSON.parse(message.text().slice('test-checkout:'.length)));
+    });
+    const checkInit=async(count=0)=>{
+      const setup=await page.evaluate(()=>({
+        calls:window.pixelCalls??window.fbq?.queue??[],
+        disablePushState:window.fbq?.disablePushState,
+        sameQueue:window.fbq===window._fbq,
+      }));
+      const init=expected?[
+        ['set','autoConfig',false,'1746938680334099'],['init','1746938680334099'],
+        ...(home?[['track','PageView']]:[]),
+      ]:[];
+      assert.deepEqual(setup.calls.slice(0,init.length),init);
+      assert.equal(setup.calls.length,init.length+count);
+      for(const call of setup.calls.slice(init.length))assert.deepEqual(call.slice(0,3),['track','InitiateCheckout',{}]);
+      if(expected){
+        assert.equal(setup.disablePushState,true);
+        assert.equal(setup.sameQueue,true);
+      }
+    };
+    try{
+      if(scenario==='dnt'||scenario==='gpc')await context.addInitScript(dnt=>{
+        Object.defineProperty(navigator,dnt?'doNotTrack':'globalPrivacyControl',{value:dnt?'1':true});
+      },scenario==='dnt');
+      await page.route(site+'/**',async route=>{
+        const {pathname,search}=new URL(route.request().url());
+        if(pathname==='/api/tarot/payment/prepare'||pathname==='/api/tarot/payment/status')return route.fulfill({json:{
+          state:'prepared',amount,order_reference:'123456789012',quote_expires_in:60}});
+        if(pathname==='/api/tarot/payment'){
+          if(route.request().method()==='GET')return route.fulfill({json:{
+            ...(single?singlePayment:paymentOptions),amount,prepare_enabled:direct,wallet_prefetch_enabled:direct,
+            test_mode:scenario==='test mode',local_live_mode:scenario==='local live'}});
+          return route.fulfill({json:{...pendingPayment,amount,order_reference:'123456789012',
+            redirect_url:'https://wallet.test/checkout',wallet_expires_in:840}});
+        }
+        const response=await route.fetch({url:origin+(pathname==='/'?'/tarot/':pathname)+search});
+        return route.fulfill({response});
+      });
+      await context.route(/https:\/\/(?:www|connect)\.facebook\.(?:com|net)\//,route=>{
+        if(route.request().url()==='https://connect.facebook.net/en_US/fbevents.js'){
+          scripts.push(route.request());
+          if(scenario==='blocked')return route.abort();
+          return route.fulfill({contentType:'text/javascript',body:`
+            window.pixelCalls=window.fbq.queue.splice(0);
+            window.fbq.callMethod=(...args)=>{
+              window.pixelCalls.push(args);
+              if(args[1]==='InitiateCheckout')console.log('test-checkout:'+JSON.stringify(args));
+            };
+          `});
+        }
+        pixels.push(route.request());
+        return scenario==='blocked'?route.abort():route.fulfill({status:204});
+      });
+      if(home){
+        await page.goto(site+'/?lang=th');
+        await page.waitForFunction(()=>window.pixelCalls);
+        await checkInit();
+        assert.equal(pixels.length,0);
+        await page.evaluate(id=>{location.hash='report/'+id},report.id);
+      }else await page.goto(site+(single?'/tarot/':'/')+'?lang=th#report/'+report.id);
+      const pay=button(page,'payment_open');
+      await expect(pay).toHaveText(`ชำระ ${amount/100} บาท ปลดล็อกคำอ่านฉบับเต็ม`);
+      if(direct)await expect(pay).toHaveAttribute('href','https://wallet.test/checkout');
+      else if(!single)await expect(pay).toHaveAttribute('aria-haspopup','dialog');
+      else await expect(pay).toBeEnabled();
+      if(scenario==='blocked')await page.waitForFunction(()=>window.fbq?.queue.length>=2);
+      else if(expected)await page.waitForFunction(()=>window.pixelCalls);
+      await checkInit();
+      assert.equal(checkouts.length,0,'Rendering and wallet prefetch must not initiate checkout');
+      if(scenario==='repeat'){
+        await pay.evaluate(node=>node.click());
+        await button(page,'payment_close').click();
+        await checkInit();
+        await pay.click();
+        await waitFor(()=>checkouts.length===1);
+        await button(page,'payment_close').click();
+        await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+        await checkInit(1);
+      }
+      await pay.click();
+      if(!single){
+        await checkInit(expected);
+        await button(page,'payment_submit').click();
+      }
+      await walletPage(page);
+      assert.equal(scripts.length,expected?1:0);
+      assert.equal(pixels.length,0,'No extra direct /tr request alongside the SDK');
+      assert.equal(checkouts.length,scenario==='blocked'?0:expected);
+      const eventIds=new Set();
+      for(const call of checkouts){
+        assert.deepEqual(call.slice(0,3),['track','InitiateCheckout',{}]);
+        assert.match(call[3].eventID,/^[a-f0-9]{32}$/);
+        eventIds.add(call[3].eventID);
+      }
+      assert.equal(eventIds.size,checkouts.length);
+      assert.deepEqual(errors,[]);
+    }finally{
+      await page.unrouteAll({behavior:'wait'});
+      await context.close();
+    }
   });
 }
 
@@ -1441,10 +2315,72 @@ for(const privacy of ['default','dnt','gpc'])test(`tarot: Meta checkout clicks a
   } finally {await context.close();}
 });
 
-for(const scenario of ['ready','in flight','disabled','editable','cards first','skip question'])test(`tarot: first card preparation (${scenario})`,async()=>{
+for(const scenario of ['slow wallet','delayed reservation','expired quote','lost reservation'])
+test('tarot: single wallet reservation - '+scenario,async()=>{
   const {context,page,errors}=await freshPage();
-  const editable=scenario==='editable', count=scenario==='in flight'?4:3;
+  const preparations=[],payments=[];
+  const quote={state:'prepared',amount:3200,order_reference:'123456789012',quote_expires_in:60};
+  const url='https://wallet.test/original';
+  let releaseFirst,releaseLink;
+  const firstGate=new Promise(resolve=>{releaseFirst=resolve});
+  const linkGate=new Promise(resolve=>{releaseLink=resolve});
+  try{
+    await page.route('**/api/tarot/payment/prepare',async route=>{
+      const payload=route.request().postDataJSON();
+      preparations.push(payload);
+      if(payload.first_card){
+        if(scenario==='delayed reservation')await firstGate;
+        if(scenario==='lost reservation')return route.abort('connectionreset');
+        if(scenario==='expired quote')return route.fulfill({json:{...quote,quote_expires_in:0}});
+      }
+      return route.fulfill({json:quote});
+    });
+    await page.route('**/api/tarot/payment/status*',route=>route.fulfill({json:preparations.some(p=>!p.first_card)?quote:{state:'none'}}));
+    await page.route(paymentRoute,async route=>{
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:true,wallet_prefetch_enabled:true}});
+      payments.push(route.request().postDataJSON());
+      await linkGate;
+      return route.fulfill({json:{...pendingPayment,order_reference:quote.order_reference,redirect_url:url,wallet_expires_in:840}});
+    });
+    await startLibraryDraw(page);
+    await button(page,'draw_card_1').click();
+    await waitFor(()=>preparations.length===1);
+    for(const i of [2,3])await button(page,'draw_card_'+i).click();
+    assert.deepEqual(payments,[]);
+    await button(page,'draw_reveal').click();
+    await page.getByText('Synthetic summary').first().waitFor();
+    const pay=button(page,'payment_open');
+    const first=preparations[0];
+    const saved=await page.evaluate(()=>JSON.parse(localStorage.getItem('fate-mira-react-v2')).reports[0]);
+    if(scenario==='delayed reservation'){
+      await pay.click();
+      await waitFor(()=>payments.length===1);
+      assert.equal(payments[0].prefetch,undefined);
+      releaseFirst();
+    }else{
+      await waitFor(()=>payments.length===1);
+      assert.equal(payments[0].prefetch,true);
+      await pay.click();
+    }
+    await expectDirectPaymentPreparing(page);
+    assert.equal(payments[0].request_key,first.request_key);
+    assert.deepEqual(payments[0].draw_reference,first.draw_reference);
+    assert.deepEqual(payments[0].cards,saved.cards);
+    assert.equal(payments[0].question,report.question);
+    assert.equal(payments[0].language,'zh');
+    releaseLink();
+    await walletPage(page,url);
+    assert.equal(payments.length,1);
+    assert.equal(preparations.length,['lost reservation','expired quote'].includes(scenario)?2:1);
+    assert.ok(preparations.every(p=>p.request_key===first.request_key));
+    assert.deepEqual(errors,[]);
+  }finally{releaseFirst();releaseLink();await context.close()}
+});
+
+for(const scenario of ['ready','in flight','disabled','editable','cards first','skip question'])test(`tarot: first card preparation (${scenario})`,async()=>{
   const cardsFirst=scenario==='cards first'||scenario==='skip question';
+  const editable=scenario==='editable', count=scenario==='in flight'?4:3;
+  const {context,page,errors}=await freshPage(undefined,cardsFirst?savedDrawState():undefined);
   const spread=cardsFirst?'universal':count===4?'reunion':'timeline';
   const plan={source:editable?'model_context':'library',analysis:{zh:'示例',th:'ตัวอย่าง'},
     positions:Array.from({length:count},(_,i)=>({sequence:i+1,name:{zh:'位置',th:'ไพ่'},question:{zh:'问题',th:'คำถาม'}}))};
@@ -1479,7 +2415,7 @@ for(const scenario of ['ready','in flight','disabled','editable','cards first','
       await route.fulfill({json:prepared});
     });
     await page.goto(origin+'/tarot/?lang=zh');
-    if(cardsFirst)await button(page,'home_draw_first').click();
+    if(cardsFirst)await resumeSavedDraw(page);
     else{
       await page.locator('#question-text').fill('我们还有机会复合吗？');
       await button(page,'home_question_submit').click();
@@ -1545,6 +2481,9 @@ for(const scenario of ['ready','in flight','disabled','editable','cards first','
       assert.equal(preparations.length,0);
       return;
     }
+    // Cards-first checkout is enabled while the saved plan is still arriving.
+    if(scenario==='cards first')await expect.poll(()=>page.evaluate(()=>
+      JSON.parse(localStorage.getItem('fate-mira-react-v2')).reports[0]?.id)).toBe(reservations[0].report_id);
     const draw=await page.evaluate(()=>JSON.parse(localStorage.getItem('fate-mira-react-v2')).reports[0]);
     assert.deepEqual(options,scenario==='skip question'?[draw.id,draw.id]:[draw.id]);
     assert.equal(reservations.length,options.length);
@@ -1566,6 +2505,233 @@ for(const scenario of ['ready','in flight','disabled','editable','cards first','
     assert.deepEqual(payments,preparations);
     assert.deepEqual(errors,[]);
   }finally{releaseSave();releasePrepare();await context.close()}
+});
+
+test('tarot: home skips report files and streamed questions work during the deferred download',async()=>{
+  const {context,page,errors}=await freshPage();
+  const files=[],question='他是真的忙，还是在躲我？',focus='再联系一次，怎么看出对方是真的忙，还是在躲你？';
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  try{
+    await page.route(/\/assets\/tarot-report-.*\.(?:css|js)$/,async route=>{
+      files.push(new URL(route.request().url()).pathname);
+      await gate;
+      await route.continue();
+    });
+    const plan={source:'library',library:{scene:'busy_or_avoidance',version:'v8.1'},core_question:question,
+      analysis:{zh:focus},positions:[1,2,3].map(sequence=>({sequence,
+        name:{zh:'牌位',th:'ตำแหน่ง'},question:{zh:'问题',th:'คำถาม'}}))};
+    await page.route('**/api/tarot/question-analysis?entry=h5',route=>route.fulfill({
+      contentType:'text/event-stream',body:[
+        {type:'spread',spread_id:'universal'},
+        {type:'result',analysis:{spread_id:'universal',plan}},
+      ].map(value=>'data: '+JSON.stringify(value)+'\n\n').join(''),
+    }));
+    await page.goto(origin+'/tarot/?lang=zh&utm_source=fb');
+    await page.locator('#question-text').fill(question);
+    assert.deepEqual(files,[]);
+    assert.equal(await page.evaluate(()=>Boolean(window.TarotReading)),false);
+    await button(page,'home_question_submit').click();
+    await expect(page.locator('.draw-focus')).toHaveText(focus);
+    await button(page,'draw_card_1').click();
+    await expect(page.locator('.draw-focus')).toHaveCount(0);
+    assert.equal(await page.evaluate(()=>Boolean(window.TarotReading)),false);
+    await expect.poll(()=>files.map(file=>path.extname(file)).sort()).toEqual(['.css','.js']);
+    release();
+    await page.waitForFunction(()=>Boolean(window.TarotReading));
+    await button(page,'draw_card_2').click();
+    await button(page,'draw_card_3').click();
+    await button(page,'draw_reveal').click();
+    await page.getByText('Synthetic summary').waitFor();
+    assert.deepEqual(errors,[]);
+  }finally{release();await context.close()}
+});
+
+for(const extension of ['js','css'])test(`tarot: a failed report ${extension} download preserves the saved report and offers reload`,async()=>{
+  const {context,page}=await freshPage(report);
+  try{
+    const file=new RegExp('/assets/tarot-report-.*\\.'+extension+'$');
+    await page.route(file,route=>route.fulfill({status:503,headers:{'cache-control':'no-store'},body:'unavailable'}));
+    await page.goto(origin+'/tarot/?lang=zh');
+    await expectQuestionHome(page);
+    await page.evaluate(id=>{location.hash='report/'+id},report.id);
+    await expect(button(page,'startup_reload')).toBeVisible();
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('fate-mira-react-v2')).reports[0].id),report.id);
+    await page.unroute(file);
+    await button(page,'startup_reload').click();
+    await page.getByText('Synthetic summary').waitFor();
+    assert.equal(new URL(page.url()).hash,'#report/'+report.id);
+  }finally{await context.close()}
+});
+
+for (const lang of ['th','zh']) test('tarot: home portrait stays in place through startup in '+lang, async () => {
+  const {context, page, errors} = await freshPage();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  try {
+    const downloads = [];
+    page.on('request', request => {
+      if (request.resourceType() === 'image' && request.url().includes('mira-home')) downloads.push(request.url());
+    });
+    await page.route(/\/tarot\/assets\/tarot-app-.*\.js$/, async route => {
+      await gate;
+      await route.continue();
+    });
+    await page.goto(origin + '/tarot/?lang='+lang, {waitUntil: 'commit'});
+    const image = page.locator('.studio-portrait img');
+    await expect(image).toHaveAttribute('src', /^data:image\/webp/);
+    await expect(image).toHaveJSProperty('naturalWidth', 352);
+    await expect(page.locator('#question-text')).toBeVisible();
+    const positions = () => page.locator('.studio-portrait img, .studio-intro, .studio-suggestions, .composer-box')
+      .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    const before = await positions();
+    assert.deepEqual(downloads, []);
+    release();
+    await expect(page.locator('#startup')).toHaveCount(0);
+    await expect(image).toHaveJSProperty('naturalWidth', 1254);
+    await expect(image).toHaveAttribute('src', /\/tarot\/assets\/mira-home-hd-[^/]+\.webp$/);
+    assert.deepEqual(await positions(), before);
+    assert.deepEqual(downloads, [await image.getAttribute('src')]);
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+test('tarot: home portrait remains visible while HD is slow or unavailable', async () => {
+  const {context, page, errors} = await freshPage();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const asset = /\/tarot\/assets\/mira-home-hd-[^/]+\.webp$/;
+  try {
+    await page.route(asset, async route => {
+      await gate;
+      await route.abort();
+    });
+    const requested = page.waitForRequest(asset);
+    await page.goto(origin+'/tarot/?lang=th', {waitUntil:'domcontentloaded'});
+    const request = await requested;
+    const image = page.locator('.studio-portrait img');
+    await expect(page.locator('#startup')).toHaveCount(0);
+    await expect(image).toHaveJSProperty('naturalWidth', 352);
+    const field = page.locator('#question-text');
+    await field.fill('คำถาม');
+    const failed = page.waitForEvent('requestfailed', item => item===request);
+    release();
+    await failed;
+    await expect(image).toHaveAttribute('src', /^data:image\/webp/);
+    await expect(image).toHaveJSProperty('naturalWidth', 352);
+    await expect(field).toHaveValue('คำถาม');
+    assert.deepEqual(errors, []);
+  } finally {
+    release();
+    await context.close();
+  }
+});
+
+for(const lang of ['th','zh'])test('tarot: full home works before scripts and styles in '+lang,async()=>{
+  const {context,page,errors}=await freshPage();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  const requests=[];
+  try{
+    await page.route(/\/tarot\/(?:assets\/tarot-app-.*|tarot-domain\.js.*)$/,async route=>{
+      await gate;
+      await route.continue();
+    });
+    await page.route('**/api/tarot/question-analysis?entry=h5',route=>{
+      requests.push(route.request().postDataJSON());
+      return route.fulfill({json:{spread_id:'universal',plan:{core_question:requests[0].question,
+        positions:[1,2,3].map(sequence=>({sequence,name:{zh:'牌位',th:'ตำแหน่ง'},question:{zh:'问题',th:'คำถาม'}}))}}});
+    });
+    await page.setViewportSize({width:375,height:667});
+    await page.goto(origin+'/tarot/?utm_source=fb&lang='+lang,{waitUntil:'commit'});
+    await expectQuestionHome(page);
+    await expect(page.locator('.composer-box')).toBeInViewport({ratio:1});
+    await expect(page.locator('h1')).toContainText(lang==='th'?'เรื่องรักในใจ':'我是咨询师');
+    await expect(page.locator('.suggestion-row')).toHaveCount(3);
+    await expect(page.locator('#startup .pending')).toBeHidden();
+    await expect(button(page,'startup_reload')).toBeHidden();
+    await page.waitForFunction(()=>document.querySelector('.studio-portrait img')?.naturalWidth>0);
+    const field=page.locator('#question-text');
+    const original=await field.elementHandle();
+    const question=lang==='th'?await page.locator('.suggestion-row span').first().textContent():'他最近为什么没回我？';
+    if(lang==='th')await button(page,'home_suggestion_1_1').click();
+    else await field.fill(question);
+    await expect(field).toHaveValue(question);
+    await expect(field).toBeFocused();
+    await expect(button(page,'home_question_submit')).toBeVisible();
+    await page.setViewportSize({width:375,height:320});
+    await expect(page.locator('.composer-box')).toBeInViewport({ratio:1});
+    await expect(field).toBeFocused();
+    if(lang==='th')await button(page,'home_question_submit').click();
+    assert.deepEqual(requests,[]);
+    release();
+    await expect(page.locator('#startup')).toHaveCount(0);
+    if(lang==='zh'){
+      assert.ok(await original.evaluate(el=>el===document.activeElement));
+      await expect(page.locator('.composer-box')).toBeInViewport({ratio:1});
+      await expect(field).toHaveValue(question);
+      await expect(page.locator('.studio-welcome')).toHaveCount(1);
+      await button(page,'home_question_submit').click();
+    }
+    await expect(page).toHaveURL(/#draw$/);
+    await expect.poll(()=>requests.length).toBe(1);
+    assert.equal(requests[0].question,question);
+    if(lang==='th'){
+      assert.equal(requests[0].preset_id,'home_suggestion_1_1');
+      const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1')??localStorage.getItem('fate-tarot-t59-visitor-v1'));
+      await waitFor(()=>clicks(visitor,'home_question_submit').length>0);
+      assert.equal(clicks(visitor,'home_suggestion_1_1').length,1);
+      assert.equal(clicks(visitor,'home_question_submit').length,1);
+    }
+    assert.equal(requests.length,1);
+    await expect(page.locator('#tarot-style')).not.toHaveAttribute('media','print');
+    assert.deepEqual(errors,[]);
+  }finally{release();await context.close()}
+});
+
+for(const [resource,pattern] of [
+  ['entry',/\/tarot\/assets\/tarot-app-.*\.js$/],
+  ['stylesheet',/\/tarot\/assets\/tarot-app-.*\.css$/],
+  ['domain',/\/tarot\/tarot-domain\.js\?v=/],
+])test(`tarot: home recovers after a failed ${resource} download`,async()=>{
+  const {context,page}=await freshPage();
+  try{
+    await page.route(pattern,route=>route.abort(),{times:1});
+    await page.goto(origin+'/tarot/?lang=zh');
+    await expect(page.locator('.studio-welcome h1')).toContainText('我是咨询师');
+    await expect(page.locator('#startup [role=status]')).toContainText('页面加载失败');
+    await page.locator('#question-text').fill('重试后保留这个问题');
+    const retry=button(page,'startup_reload');
+    await expect(retry).toBeVisible();
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await expectQuestionHome(page);
+    await expect(page.locator('#startup')).toHaveCount(0);
+    await expect(page.locator('#question-text')).toHaveValue('重试后保留这个问题');
+    assert.equal(new URL(page.url()).search,'?lang=zh');
+  }finally{await context.close()}
+});
+
+test('tarot: slow deep links offer reload without displaying the home introduction',async()=>{
+  const {context,page}=await freshPage();
+  let release;
+  const gate=new Promise(resolve=>{release=resolve});
+  try{
+    await page.clock.install();
+    await page.route(/\/tarot\/assets\/tarot-app-.*\.js$/,async route=>{
+      await gate;
+      await route.abort();
+    });
+    await page.goto(origin+'/tarot/?payment_return=1&id=MIRA-TEST#report/MIRA-TEST',{waitUntil:'commit'});
+    await expect(page.locator('#startup [role=status]')).toBeVisible();
+    await expect(page.locator('.studio-welcome,#question-text')).toHaveCount(0);
+    await page.clock.fastForward(6100);
+    await expect(button(page,'startup_reload')).toBeVisible();
+    await expect(page.locator('#startup .pending')).toBeVisible();
+  }finally{release();await context.close()}
 });
 
 test('tarot: the payment runtime executes the versioned preload',async()=>{
@@ -1590,12 +2756,19 @@ test('tarot: the payment runtime executes the versioned preload',async()=>{
 
 test('tarot: rejects a stale payment runtime served under the new version',async()=>{
   const {context,page}=await freshPage();
+  let retries=0;
   try{
-    await page.route(/\/tarot\/tarot-domain\.js\?v=/,route=>route.fulfill({
-      contentType:'text/javascript',body:'window.staleRuntimeExecuted=true;',
-    }));
+    await page.route(/\/tarot\/tarot-domain\.js\?v=/,route=>{
+      if(new URL(route.request().url()).searchParams.has('retry'))retries++;
+      return route.fulfill({contentType:'text/javascript',body:'window.staleRuntimeExecuted=true;'});
+    });
     await page.goto(origin+'/tarot/');
     await expect(button(page,'startup_reload')).toBeVisible();
+    assert.equal(await page.evaluate(()=>Boolean(window.staleRuntimeExecuted)),false);
+    assert.equal(retries,0);
+    await page.reload();
+    await expect(button(page,'startup_reload')).toBeVisible();
+    assert.equal(retries,1);
     assert.equal(await page.evaluate(()=>Boolean(window.staleRuntimeExecuted)),false);
   }finally{await context.close()}
 });
@@ -1690,12 +2863,12 @@ for(const stage of ['draw','report'])test(`tarot: restores a missing payment key
     for(const id of ['draw_card_2','draw_card_3','draw_reveal','reflection_skip'])await button(page,id).click();
     await expect(button(page,'payment_open')).toBeEnabled();
   };
-  const original=await freshPage();
+  const original=await freshPage(undefined,savedDrawState());
   let state,url;
   try{
     await configure(original.page);
     await original.page.goto(origin+'/tarot/?lang=zh');
-    await button(original.page,'home_draw_first').click();
+    await resumeSavedDraw(original.page);
     await button(original.page,'draw_card_1').click();
     await waitFor(()=>attempts.length===1);
     if(stage==='report'){
@@ -1804,6 +2977,7 @@ test('tarot: a delayed preparation response starts the local quote lifetime on a
 });
 
 for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','paid','offline failure','multiple methods',
+  'unbound reservation','changed reservation','failed prefetch paid','failed prefetch unconfirmed','recovery interrupted','unfinished reservation',
   'native click','clock change','other tab','unsafe link','held press','keyboard focus','page hidden','renew before click']){
   test(`tarot: TrueMoney preview prefetch (${scenario})`,async t=>{
     const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
@@ -1814,10 +2988,13 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
         name:'fate-mira-react-v2',value:JSON.stringify({language:'zh',reports:[savedReport]}),
       }]}]})
       :await freshPage(savedReport);
-    const prepared={state:'prepared',amount:3200,order_reference:'123456789012',quote_expires_in:60};
-    const wallet={...pendingPayment,order_reference:prepared.order_reference};
+    const amount=process.env.TAROT_WEB_COPY==='true'?5900:3200;
+    const prepared={state:'prepared',amount,order_reference:'123456789012',quote_expires_in:60};
+    const wallet={...pendingPayment,amount,order_reference:prepared.order_reference};
     const first='https://wallet.test/prefetched',second='https://wallet.test/replacement';
-    const posts=[],checks=[],navigations=[];
+    const rejected=['unbound reservation','changed reservation','failed prefetch paid','failed prefetch unconfirmed',
+      'recovery interrupted','unfinished reservation'].includes(scenario);
+    const posts=[],checks=[],navigations=[],handoffs=[];
     let showPreview,finishLink,preparations=0;
     const previewGate=new Promise(resolve=>{showPreview=resolve});
     const linkGate=new Promise(resolve=>{finishLink=resolve});
@@ -1832,8 +3009,15 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
         return route.fulfill({json:prepared});
       });
       await page.route('**/api/tarot/payment/status*',route=>{
-        if(!route.request().url().includes('check=true'))return route.fulfill({json:prepared});
+        if(!route.request().url().includes('check=true'))return route.fulfill({json:['failed prefetch unconfirmed','recovery interrupted'].includes(scenario)?{state:'none'}:prepared});
         checks.push(route.request().postDataJSON());
+        if(scenario==='unbound reservation'||scenario==='recovery interrupted')return route.fulfill({json:{state:'none'}});
+        if(scenario==='changed reservation')return route.fulfill({json:{...prepared,order_reference:'999999999999'}});
+        if(scenario==='failed prefetch paid')return route.fulfill({json:{...prepared,state:'paid_generating'}});
+        if(scenario==='unfinished reservation')return route.fulfill({json:{state:'retryable'}});
+        if(scenario==='failed prefetch unconfirmed')return checks.length===1
+          ?route.fulfill({status:503,json:{code:'life_payment_check_unavailable'}})
+          :route.fulfill({json:{state:'none'}});
         if(scenario==='native click')return route.fulfill({json:{...wallet,...walletProof(first)}});
         if(scenario==='paid')return route.fulfill({json:{...prepared,state:'paid_generating'}});
         if(scenario==='offline failure')return route.fulfill({json:prepared});
@@ -1841,11 +3025,13 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
       });
       await page.route(paymentRoute,async route=>{
         if(route.request().method()==='GET')return route.fulfill({json:{
-          ...(scenario==='multiple methods'?paymentOptions:singlePayment),prepare_enabled:true,wallet_prefetch_enabled:true,
+          ...(scenario==='multiple methods'?paymentOptions:singlePayment),amount,prepare_enabled:true,wallet_prefetch_enabled:true,
           wallet_resume_enabled:scenario==='renew before click'}});
         const body=route.request().postDataJSON();
         posts.push(body);
+        if(scenario==='recovery interrupted'&&posts.length===2)return route.fulfill({status:503,json:{code:'checkout_unavailable'}});
         if(!body.prefetch)return route.fulfill({json:{...wallet,redirect_url:second}});
+        if(rejected)return route.fulfill({status:409,json:{code:'tarot_preview_pending'}});
         if(scenario==='offline failure')return route.abort();
         await linkGate;
         return route.fulfill({json:{...wallet,redirect_url:scenario==='unsafe link'?'http://wallet.test/unsafe':first,
@@ -1856,13 +3042,22 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
         return route.fulfill({json:{...wallet,redirect_url:second,wallet_expires_in:839}});
       });
       if(scenario==='native click')await context.route(first,route=>route.fulfill({status:204}));
-      context.on('request',request=>{if(request.url().startsWith('https://wallet.test/'))navigations.push(request.url())});
+      context.on('request',request=>{
+        if(request.url().startsWith('https://wallet.test/'))navigations.push(request.url());
+        if(request.url()===origin+'/api/tarot/payment/handoff')handoffs.push(request.postDataJSON());
+      });
+      const expectHandoff=async()=>{
+        await waitFor(()=>handoffs.length>0);
+        assert.deepEqual(handoffs,[{report_id:report.id,request_key:posts[0].request_key,
+          order_reference:prepared.order_reference,method:wallet.wallet_method}]);
+      };
       await page.goto(origin+'/tarot/?lang=zh#report/'+report.id);
       const pay=button(page,'payment_open');
       await expect(pay).toBeEnabled();
       await waitFor(()=>preparations>0);
-      await expect.poll(()=>page.evaluate(async id=>(await window.TarotLine.checkoutReceipt(id))?.orderAmount,report.id)).toBe(3200);
-      assert.deepEqual(posts,[],'No wallet during report loading');
+      await expect.poll(()=>page.evaluate(async id=>(await window.TarotLine.checkoutReceipt(id))?.orderAmount,report.id)).toBe(amount);
+      if(scenario!=='multiple methods')await waitFor(()=>posts.length===1);
+      assert.deepEqual(navigations,[],'Loading the report must never open a wallet');
       const label=await pay.innerText();
       const originalBox=await pay.boundingBox();
       await expect(pay).not.toHaveAttribute('href',/.+/);
@@ -1901,7 +3096,7 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
       }
       if(!['in flight','cancelled'].includes(scenario)){
         finishLink();
-        if(['offline failure','unsafe link'].includes(scenario))await delay(150);
+        if(rejected||['offline failure','unsafe link'].includes(scenario))await delay(150);
         else await expect(pay).toHaveAttribute('href',first);
       }
       if(scenario==='renew before click'){
@@ -1909,8 +3104,10 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
         await page.clock.fastForward(846000);
         await expect(pay).toHaveAttribute('href',second);
         assert.deepEqual(navigations,[]);
+        assert.deepEqual(handoffs,[]);
         await pay.click();
         await walletPage(page,second);
+        await expectHandoff();
         assert.deepEqual(navigations,[second]);
         assert.equal(posts.length,1);
         assert.deepEqual(checks,[{request_key:posts[0].request_key,report_id:report.id}]);
@@ -1932,8 +3129,10 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
           node.click();
         });
         assert.deepEqual(navigations,[]);
+        assert.deepEqual(handoffs,[]);
         await pay.click({noWaitAfter:true});
         await waitFor(()=>navigations.length>0);
+        await expectHandoff();
         assert.deepEqual(await page.evaluate(()=>window.observedTap),[[false,true],[true,false]]);
         assert.deepEqual(await page.evaluate(id=>{
           const saved=JSON.parse(localStorage.getItem('fate-mira-react-v2')).reports.find(r=>r.id===id);
@@ -1967,24 +3166,47 @@ for(const scenario of ['ready','in flight','cancelled','expired','unconfirmed','
       assert.deepEqual(checks,[]);
       assert.equal(await page.evaluate(()=>JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).then(s=>s.includes('wallet.test/')),false);
       assert.deepEqual(navigations,[]);
+      assert.deepEqual(handoffs,[]);
       await pay.click();
       if(scenario==='in flight'||scenario==='cancelled'){
         await expectDirectPaymentPreparing(page);
         if(scenario==='cancelled')await restoreFromPageCache(page);
         finishLink();
       }
-      if(['cancelled','unconfirmed','paid','clock change','other tab','unsafe link','page hidden'].includes(scenario)){
+      if(['cancelled','unconfirmed','paid','clock change','other tab','unsafe link','page hidden',
+        'changed reservation','failed prefetch paid','failed prefetch unconfirmed','recovery interrupted','unfinished reservation'].includes(scenario)){
         if(scenario!=='cancelled')await waitFor(()=>checks.length===1);
         await delay(180);
         assert.deepEqual(navigations,[]);
-        assert.equal(posts.length,1);
+        assert.deepEqual(handoffs,[]);
+        const submissions=scenario==='recovery interrupted'?2:1;
+        assert.equal(posts.length,submissions);
+        if(scenario==='failed prefetch unconfirmed'||scenario==='recovery interrupted'){
+          await expect(pay).toBeEnabled();
+          await pay.click();
+          await walletPage(page,second);
+          assert.equal(checks.length,2);
+          assert.equal(posts.length,submissions+1);
+          for(const retry of posts.slice(1)){
+            assert.equal(retry.request_key,posts[0].request_key);
+            assert.equal(retry.recover_prepared_reference,prepared.order_reference);
+          }
+        }
       }else{
-        const fallback=['expired','offline failure'].includes(scenario);
+        const fallback=['expired','offline failure','unbound reservation'].includes(scenario);
         await walletPage(page,fallback?second:first);
+        await expectHandoff();
         assert.deepEqual(navigations,[fallback?second:first]);
         assert.equal(checks.length,fallback?1:0);
         assert.equal(posts.length,fallback?2:1);
         if(fallback)assert.equal(posts[0].request_key,posts[1].request_key);
+        if(scenario==='offline failure'||scenario==='unbound reservation'){
+          assert.equal(posts[1].recover_prepared_reference,prepared.order_reference);
+          assert.equal(posts[1].method,trueMoney);
+          assert.deepEqual(posts[1].draw_reference,posts[0].draw_reference);
+          assert.equal(posts[1].report_id,report.id);
+          assert.equal(preparations,1);
+        }
       }
       assert.deepEqual(errors,[]);
     }finally{showPreview();finishLink();await context.close()}
@@ -2122,7 +3344,7 @@ for(const cancellation of ['pagehide','hidden','leave','dialog'])test(`tarot: ea
     const response=page.waitForResponse(result=>result.url().endsWith('/prepare'));
     finishPreparation();
     await response;
-    if(cancellation==='leave')await button(page,'home_draw_first').waitFor();
+    if(cancellation==='leave')await expectQuestionHome(page);
     else await expect(button(page,'payment_open')).toBeEnabled();
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.equal(payments,0);
@@ -2168,13 +3390,19 @@ for(const cancellation of ['hidden','dialog','pagehide'])test(`tarot: a late wal
 
 test('tarot: waits on the report, opens the wallet in place and checks once on Back',async()=>{
   const {context,page,errors}=await freshPage(report);
-  let release,posts=0,checks=0;
+  let release,posts=0,checks=0,requestKey;
+  const handoffs=[];
   const gate=new Promise(resolve=>{release=resolve});
   const order={...pendingPayment,order_reference:'123456789012'};
   try{
+    await context.route('**/api/tarot/payment/handoff',route=>{
+      handoffs.push(route.request().postDataJSON());
+      return route.abort();
+    });
     await page.route(paymentRoute,async route=>{
       if(route.request().method()==='GET')return route.fulfill({json:singlePayment});
       posts++;
+      requestKey=route.request().postDataJSON().request_key;
       await gate;
       return route.fulfill({json:{...order,redirect_url:'https://wallet.test/checkout'}});
     });
@@ -2190,8 +3418,12 @@ test('tarot: waits on the report, opens the wallet in place and checks once on B
     await expectDirectPaymentPreparing(page);
     assert.equal(context.pages().length,1);
     assert.equal(new URL(page.url()).hash,'#report/'+report.id);
+    assert.deepEqual(handoffs,[]);
     release();
     await walletPage(page,'https://wallet.test/checkout');
+    await waitFor(()=>handoffs.length>0);
+    assert.deepEqual(handoffs,[{report_id:report.id,request_key:requestKey,
+      order_reference:order.order_reference,method:order.wallet_method}]);
     assert.equal(popups,0);
     assert.equal(checks,0);
     await page.goBack();
@@ -2445,6 +3677,8 @@ test('tarot: a cancelled wallet check cannot overwrite a newer confirmed payment
 
 for(const scenario of ['30-second report delay','existing order','preparation in progress'])test(`tarot: single wallet opens from one click (${scenario})`,async t=>{
   const resumed=scenario==='existing order';
+  const copy=process.env.TAROT_WEB_COPY==='true';
+  const amount=copy?5900:3200;
   const prepareEarly=scenario==='preparation in progress';
   const key='a'.repeat(32);
   const drawReference={request_key:'d'.repeat(32),revision:1,report_id:report.id};
@@ -2459,6 +3693,8 @@ for(const scenario of ['30-second report delay','existing order','preparation in
   let popups=0, previewRequests=0, previewResponded=false;
   let finishPreview, previewTimer;
   try{
+    if(resumed)await page.route('**/api/tarot/payment/status*',route=>
+      route.fulfill({json:{...pendingPayment,amount,order_reference:'123456789012'}}));
     if(!resumed)await page.route('**/api/tarot/readings',async route=>{
       previewRequests++;
       await new Promise(resolve=>{
@@ -2470,18 +3706,18 @@ for(const scenario of ['30-second report delay','existing order','preparation in
     if(prepareEarly)await page.route('**/api/tarot/payment/prepare',async route=>{
       preparations.push(route.request().postDataJSON());
       await preparation;
-      return route.fulfill({json:{state:'prepared',amount:3200,order_reference:'123456789012'}});
+      return route.fulfill({json:{state:'prepared',amount,order_reference:'123456789012'}});
     });
     if(prepareEarly)await context.route('https://www.facebook.com/tr**',route=>{
       pixels.push(new URL(route.request().url()));
       return route.fulfill({status:204});
     });
     await page.route(paymentRoute,async route=>{
-      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,prepare_enabled:prepareEarly}});
+      if(route.request().method()==='GET')return route.fulfill({json:{...singlePayment,amount,prepare_enabled:prepareEarly}});
       timings.request=performance.now();
       submissions.push(route.request().postDataJSON());
       if(prepareEarly)await preparation;
-      return route.fulfill({json:{...pendingPayment,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
+      return route.fulfill({json:{...pendingPayment,amount,order_reference:'123456789012',redirect_url:'https://wallet.test/checkout'}});
     });
     await context.route('https://wallet.test/checkout',route=>{
       timings.navigation=performance.now();
@@ -2509,7 +3745,7 @@ for(const scenario of ['30-second report delay','existing order','preparation in
       assert.match(layout.background,/gradient/);
       t.diagnostic(`${screenWidth}px ${layout.width}px ${layout.left}px ${layout.right}px`);
     }
-    const visitor=await page.evaluate(()=>localStorage.getItem('fate-tarot-visitor-v1'));
+    const visitor=await page.evaluate(name=>localStorage.getItem(name),copy?'fate-tarot-t59-visitor-v1':'fate-tarot-visitor-v1');
     if(prepareEarly){
       await waitFor(()=>preparations.length===1);
       await expect(pay).toBeEnabled();

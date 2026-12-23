@@ -301,7 +301,7 @@ def test_retry_repairs_the_same_story_with_deepseek(postgres_url, monkeypatch, f
     calls = []
 
     @asynccontextmanager
-    async def stream(_client, method, url, *, headers, json: dict):
+    async def stream(_client, method, url, *, headers, json: dict, extensions=None):
         assert method == "POST" and url == "https://deepseek.example/chat/completions"
         data = json_module.loads(json["messages"][1]["content"])
         story = story_for()
@@ -363,7 +363,7 @@ def test_h5_deepseek_editions_and_access(postgres_url, monkeypatch, saved_legacy
     requests = []
 
     @asynccontextmanager
-    async def stream(_client, method, url, *, headers, json: dict):
+    async def stream(_client, method, url, *, headers, json: dict, extensions=None):
         assert method == "POST" and url == "https://deepseek.example/chat/completions"
         assert json["model"] == "deepseek-flash" and json["thinking"] == {"type": "disabled"}
         assert json["response_format"] == {"type": "json_object"}

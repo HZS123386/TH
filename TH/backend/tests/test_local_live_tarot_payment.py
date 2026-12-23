@@ -133,15 +133,19 @@ def test_live_local_checkout_uses_real_client_and_existing_verification(postgres
     assert payments._wallet_redirect('https://wallet.example.test/live-checkout')=='https://wallet.example.test/live-checkout'
     calls=Counter()
     state={'paid':False}
-    phone_response=phone_response_fixture.__wrapped__()
+    phone_response=json.loads(phone_response_fixture.__wrapped__())
+    phone_response['data']['orderDetails'][0]['itemNo']='193261216001601'
     number='OFFLINE_PHONE_ORDER_001'
     def gateway(request):
         calls[request.url.path]+=1
         if request.url.path==SUNLANDS_CREATE_ORDER:
+            form=parse_qs(request.content.decode())
+            assert form['itemNo']==['193261216001601'] and form['itemTitle']==['FATE-T32']
+            assert form['itemPrice']==form['totalAmount']==['32.00']
             if wallet:
-                page = urlsplit(parse_qs(request.content.decode())['returnUrl'][0])
+                page = urlsplit(form['returnUrl'][0])
                 assert page._replace(query='',fragment='').geturl()==LAN_ORIGIN+'/tarot/'
-            return httpx.Response(200,content=phone_response)
+            return httpx.Response(200,json=phone_response)
         if request.method=='HEAD':
             return httpx.Response(302,headers={'Location':'https://epay.sunlands.com/epay-h5/index.html?orderNumber='+number+'&sign=fixture'})
         if request.url.path==SUNLANDS_LOAD_CHECKOUT:
@@ -162,7 +166,7 @@ def test_live_local_checkout_uses_real_client_and_existing_verification(postgres
         return httpx.Response(200,json={'retCode':'0','data':[{'orderSerialNo':number,'stuId':12345,
             'channelCode':settings.sunlands_app_key,'currency':'THB','orderType':'NORMAL','orderStatus':status,
             'totalAmount':'32.00','paidAmount':'32.00' if state['paid'] else '0.00','unpaidAmount':'0.00' if state['paid'] else '32.00',
-            'orderDetails':[{'itemNo':settings.sunlands_item_no,'subOrderSerialNo':number+'_1','subOrderStatus':status,
+            'orderDetails':[{'itemNo':'193261216001601','subOrderSerialNo':number+'_1','subOrderStatus':status,
                 'totalAmount':'32.00','payInfo':{'currency':'THB','totalAmount':'32.00','paidAmount':'32.00' if state['paid'] else '0.00'}}]}]})
     sunlands_order_only(app,monkeypatch,gateway)
     form={'report_id':'MIRA-LIVE-FIXTURE','request_key':'c'*32,'language':'zh','topic':'general',

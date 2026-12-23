@@ -103,6 +103,9 @@
   }
 
   function reportResolutionText(resolution, language, reportError){
+    if(resolution==='delayed')return language==='th'
+      ?'ยืนยันการชำระเงินแล้ว ระบบกำลังจัดทำคำอ่านฉบับเต็ม คุณปิดหน้านี้ได้ พรุ่งนี้เปิดด้วยเบราว์เซอร์เดิมแล้วแตะรูปหนังสือด้านบนเพื่อตรวจสอบสถานะ ไม่ต้องชำระเงินซ้ำ'
+      :'付款已确认，完整报告还在处理中。你可以关闭页面，明天用同一浏览器点上方的小书查看进度，无需重复付款。';
     if(resolution==='manual_review'&&['tarot_report_retry_exhausted','tarot_report_generation_failed'].includes(reportError))
       return language==='th'
         ?'ยืนยันยอดชำระแล้ว แต่ระบบยังสร้างคำอ่านฉบับเต็มไม่สำเร็จ โปรดแจ้งเลขที่คำสั่งซื้อกับทีมงานทาง LINE เพื่อให้ตรวจสอบหรือยื่นขอคืนเงิน'

@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
+from starlette.concurrency import run_in_threadpool
 from pydantic import Field
 
 from backend.app.accounts import DUMMY_PASSWORD_HASH, password_matches
@@ -29,7 +30,8 @@ from backend.app.tarot_receipts import TarotReceiptAction, TarotReceiptLookup
 from backend.app.tarot_readings import TAROT_REFUND_REVIEW, TAROT_REPLACEMENT_CONSENT, TAROT_REPLACEMENT_SAVED
 from h5_admin.natal_line_stats import NatalLineFilters, query_natal_line
 from h5_admin.tarot_stats import (
-    JOURNEY_EVENTS, TarotDateFilters, TarotJourneyFilters, journey_excel, paid_model_attempts, query_journeys, query_mira,
+    JOURNEY_EVENTS, LIVE_GATEWAYS_SQL, OPENINGS, PRODUCT_OPENINGS, TarotDateFilters, TarotJourneyFilters, TarotProduct, journey_excel,
+    paid_model_attempts, paid_report_alerts, query_journeys, query_mira,
 )
 
 COOKIE = "fate_admin"
@@ -80,21 +82,27 @@ BASE = f"""WITH active_visits AS (
  p.sunlands_order_number order_number,
  CASE WHEN p.merchant='local_demo' THEN 'simulation'
  WHEN NOT starts_with(lower(p.merchant),'sunlands:') THEN 'sandbox'
- WHEN p.sunlands_gateway='https://api-prod.sunlands.com' THEN 'live'
- WHEN p.sunlands_order::jsonb ->> 'gateway'='https://api-prod.sunlands.com' THEN 'live'
+ WHEN p.sunlands_gateway IN ({LIVE_GATEWAYS_SQL}) THEN 'live'
+ WHEN p.sunlands_order::jsonb ->> 'gateway' IN ({LIVE_GATEWAYS_SQL}) THEN 'live'
  ELSE 'sandbox' END environment,
  CASE WHEN p.merchant='local_demo' THEN 'simulated'
  WHEN NOT starts_with(lower(p.merchant),'sunlands:') THEN CASE WHEN p.provider_order IS NOT NULL THEN 'sandbox_paid' ELSE 'pending' END
  WHEN p.sunlands_order::jsonb ->> 'paymentStatus'='PAID'
  AND p.provider_order=p.sunlands_gateway||'/'||p.sunlands_order_number THEN 'paid'
  WHEN p.sunlands_order::jsonb ->> 'paymentStatus'='PAID' THEN 'needs_review'
+ WHEN p.sunlands_order::jsonb ->> 'paymentStatus'='EXPIRED' AND p.provider_order IS NULL THEN 'expired'
+ WHEN p.sunlands_order::jsonb ->> 'checkRetry'='true'
+ AND (p.sunlands_order::jsonb->>'createdAt')::double precision >= EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) - 259200
+ THEN 'check_retrying'
+ WHEN p.sunlands_order::jsonb ->> 'checkRetry'='true' THEN 'check_failed'
  WHEN p.sunlands_order::jsonb ->> 'paymentStatus'='CHECK_FAILED' THEN 'check_failed'
- WHEN p.sunlands_order::jsonb ->> 'state'='ACCESS_DENIED' THEN 'create_failed'
+ WHEN p.sunlands_order::jsonb ->> 'state' IN ('ACCESS_DENIED','NOT_SENT') THEN 'create_failed'
  WHEN COALESCE(p.sunlands_order::jsonb ->> 'state','')<>'CREATED' THEN 'needs_review'
  WHEN p.sunlands_order::jsonb @> '{{"tarotPreparationOnly":true,"tarotWallet":null}}'::jsonb
  AND NOT (p.sunlands_order::jsonb ? 'checkoutStartedAt') THEN 'unpaid'
  ELSE 'pending' END status,
- COALESCE(p.sunlands_order::jsonb ->> 'failureStage',p.sunlands_order::jsonb ->> 'paymentStatus','') code,
+ CASE WHEN p.sunlands_order::jsonb ->> 'checkRetry'='true' THEN 'transport'
+ ELSE COALESCE(p.sunlands_order::jsonb ->> 'failureStage',p.sunlands_order::jsonb ->> 'paymentStatus','') END code,
  (p.sunlands_order::jsonb ->> 'paidAt')::double precision paid_at
  FROM life_card_payments p JOIN reports r ON r.id=p.report_id
 ), calls AS (
@@ -204,6 +212,17 @@ SOURCES = [
 ]
 
 
+VERIFIED_PAYMENT = """
+    p.provider_order IS NOT NULL AND p.sunlands_order_number <> '' AND p.sunlands_gateway <> ''
+    AND p.provider_order = p.sunlands_gateway || '/' || p.sunlands_order_number
+    AND p.sunlands_order::jsonb->>'paymentStatus' = 'PAID'
+"""
+RECEIPT_MATCH = f"""
+    FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
+    WHERE (t.claim_code=%s AND (NOT t.checkout_requested OR ({VERIFIED_PAYMENT}))) OR p.reference=%s
+"""
+
+
 class Login(Input):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=256)
@@ -225,18 +244,96 @@ def digest(value):
 
 
 class H5Admin:
-    def __init__(self, store, settings, reports, *, tarot_readings=None):
+    def __init__(self, store, settings, reports, *, tarot_readings=None, tarot_payments=None):
         self.tarot_readings = tarot_readings
+        self.tarot_store = tarot_readings.store if tarot_readings is not None else store
+        self.tarot_payments = tarot_payments or getattr(reports, "card_payments", None)
         self.store, self.settings, self.reports = store, settings, reports
         line_database_url = settings.admin_tarot_line_database_url
         self.tarot_line_store = Storage(line_database_url) if line_database_url else None
 
+        self.primary_site = settings.tarot_site or ("t59" if settings.tarot_web_copy else "t32")
+        self.receipt_stores = {self.primary_site: self.tarot_store}
+        for site, url in settings.admin_tarot_support_urls.items():
+            self.receipt_stores[site] = Storage(url)
+
+    def receipt_store(self, site):
+        # Cross-site writes always require an explicit site, even if the code looks unique.
+        if site is None and len(self.receipt_stores) == 1:
+            return self.tarot_store
+        store = self.receipt_stores.get(site)
+        if store is None:
+            raise HTTPException(422, "admin_tarot_site_required")
+        if store is not self.tarot_store:
+            try:
+                store.verify_schema(tarot_only=True)
+            except RuntimeError:
+                raise HTTPException(503, "admin_tarot_support_unavailable") from None
+        return store
+
+    def find_receipt_site(self, code, actor):
+        matches = []
+        for site in self.receipt_stores:
+            with self.receipt_store(site).connect() as db:
+                if db.execute("SELECT 1 " + RECEIPT_MATCH, (code, code)).fetchone():
+                    matches.append(site)
+        if len(matches) == 1:
+            return matches[0]
+        with self.tarot_store.connect() as db:
+            self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "跨站查询塔罗订单或领取登记",
+                                     found=False, ambiguous=bool(matches))
+        if matches:
+            raise HTTPException(409, "admin_tarot_receipt_ambiguous")
+        raise HTTPException(404, "admin_tarot_receipt_not_found")
+
+    def mira_source(self):
+        url = self.settings.admin_tarot_mira_database_url
+        if not url:
+            return self.tarot_store
+        if url in (self.settings.database_url, self.settings.tarot_database_url):
+            raise HTTPException(503, "admin_tarot_site_unavailable")
+        try:
+            store = Storage(url)
+        except (RuntimeError, ValueError, psycopg.Error):
+            raise HTTPException(503, "admin_tarot_site_unavailable") from None
+        if self.settings.app_env == "production" and store.database_name not in ("fatetarot", "fate_tarot_mira"):
+            raise HTTPException(503, "admin_tarot_site_unavailable")
+        return store
+
+    def paid_tarot_source(self, product: TarotProduct | None):
+        # The local wallet fixture shares a store. A missing live source must never fall back to the other site.
+        if self.settings.tarot_local_payment_isolated or not product:
+            return self.tarot_store, None
+        if product == ("t59" if self.settings.tarot_web_copy else "t32"):
+            return self.tarot_store, product
+        if product != "t59":
+            raise HTTPException(503, "admin_tarot_site_unavailable")
+        url = self.settings.admin_tarot_t59_database_url
+        if not url or url in (self.settings.database_url, self.settings.tarot_database_url):
+            raise HTTPException(503, "admin_tarot_site_unavailable")
+        try:
+            store = Storage(url)
+        except (RuntimeError, ValueError, psycopg.Error):
+            raise HTTPException(503, "admin_tarot_site_unavailable") from None
+        if self.settings.app_env == "production" and (
+                store.database_name not in ("fatecard", "fate_tarot_t59") or store.database_name == self.tarot_store.database_name):
+            raise HTTPException(503, "admin_tarot_site_unavailable")
+        return store, "t59"
+
     def tarot_journeys(self, filters, *, visit=None, export=False):
         line_store = self.tarot_line_store if filters.mode == "line_friend" else None
+        if filters.mode == "h5_payment":
+            if self.settings.tarot_local_payment_isolated and not filters.product:
+                filters = filters.model_copy(update={"product": "t59" if self.settings.tarot_web_copy else "t32"})
+            store, database_product = self.paid_tarot_source(filters.product)
+        else:
+            store, database_product = line_store or self.tarot_store, None
         try:
-            return query_journeys(line_store or self.store, filters, visit=visit, export=export,
+            return query_journeys(store, filters, visit=visit, export=export, database_product=database_product,
                                   include_line_history=line_store is not None)
         except psycopg.Error:
+            if database_product == "t59":
+                raise HTTPException(503, "admin_tarot_site_unavailable") from None
             if line_store is None:
                 raise
             logger.warning("LINE Tarot analytics database query failed")
@@ -396,29 +493,52 @@ class H5Admin:
                 error["description"] = MESSAGES[error["code"]][0]
         return {"pages": pages, "errors": errors}
 
-    def tarot_activity(self, days, page=1):
+    def tarot_activity(self, days, page=1, product: TarotProduct | None = None):
+        if self.settings.tarot_local_payment_isolated and not product:
+            product = "t59" if self.settings.tarot_web_copy else "t32"
+        store, database_product = self.paid_tarot_source(product)
+        try:
+            return self._tarot_activity(store, days, page, product, database_product)
+        except psycopg.Error:
+            if database_product == "t59":
+                raise HTTPException(503, "admin_tarot_site_unavailable") from None
+            raise
+
+    def _tarot_activity(self, store, days, page, product, database_product):
         since = self.cutoff(days)
         page_size = 50
-        with self.store.connect() as db:
+        scope = "WITH scoped AS (SELECT * FROM tarot_activity WHERE recorded_at >= to_timestamp(%(since)s))"
+        if product:
+            scope = (OPENINGS if database_product else PRODUCT_OPENINGS) + """
+                , scoped AS (
+                    SELECT e.* FROM tarot_activity e
+                    LEFT JOIN openings v ON v.id=e.session_id AND v.visitor_hash=e.visitor_hash
+                    WHERE e.recorded_at >= to_timestamp(%(since)s)
+                      AND (e.context->>'product'=%(product)s OR (e.context->>'product' IS NULL AND v.id IS NOT NULL))
+                )
+            """
+        with store.connect() as db:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            rows = db.execute("""
-                SELECT event, COUNT(DISTINCT visitor_hash) AS people, COUNT(*) AS times,
-                    SUM(visible_ms) AS total_ms, ROUND(AVG(visible_ms))::bigint AS average_ms
-                FROM tarot_activity WHERE recorded_at >= to_timestamp(%s) AND event<>'visit'
-                GROUP BY event
-            """, (since,)).fetchall()
-            total = db.execute("""
-                SELECT COUNT(*) AS total FROM tarot_activity
-                WHERE event='visit' AND recorded_at >= to_timestamp(%s)
-            """, (since,)).fetchone()["total"]
-            last_page = max(1, (total + page_size - 1) // page_size)
-            page = min(page, last_page)
-            visits = db.execute("""
-                SELECT id, device_type, EXTRACT(EPOCH FROM recorded_at)::double precision AS created
-                FROM tarot_activity WHERE event='visit' AND recorded_at >= to_timestamp(%s)
-                ORDER BY recorded_at DESC, id DESC LIMIT %s OFFSET %s
-            """, (since, page_size, (page - 1) * page_size)).fetchall()
-        events = {row["event"]: row for row in rows}
+            result = db.execute(scope + """
+                , totals AS (
+                    SELECT event, COUNT(DISTINCT visitor_hash) AS people, COUNT(*) AS times,
+                           SUM(visible_ms) AS total_ms, ROUND(AVG(visible_ms))::bigint AS average_ms
+                    FROM scoped GROUP BY event
+                ), paging AS (
+                    SELECT GREATEST(1,(COALESCE(MAX(times),0)+%(size)s-1)/%(size)s) AS last_page,
+                           COALESCE(MAX(times),0) AS total FROM totals WHERE event='visit'
+                )
+                SELECT total,last_page,LEAST(last_page,%(page)s) AS page,
+                    (SELECT jsonb_object_agg(event,totals) FROM totals) AS events,
+                    (SELECT jsonb_agg(item ORDER BY created DESC,id DESC) FROM (
+                        SELECT id,device_type,EXTRACT(EPOCH FROM recorded_at)::double precision AS created
+                        FROM scoped WHERE event='visit' ORDER BY recorded_at DESC,id DESC
+                        LIMIT %(size)s OFFSET (LEAST(last_page,%(page)s)-1)*%(size)s
+                    ) item) AS visits
+                FROM paging
+            """, {"since": since, "product": product, "size": page_size, "page": page,
+                  "database_product": database_product, "mode": "h5_payment"}).fetchone()
+        events = result["events"] or {}
         return {
             "pages": [events.get(page, {"event": page, "people": 0, "times": 0,
                                        "total_ms": None, "average_ms": None}) for page in TAROT_PAGES],
@@ -427,7 +547,8 @@ class H5Admin:
             "buttons": [{**button, **events.get(f"button:{button['id']}", {
                 "event": f"button:{button['id']}", "people": 0, "times": 0,
             })} for button in TAROT_BUTTONS],
-            "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
+            "visits": {"items": result["visits"] or [], "total": result["total"],
+                       "page": result["page"], "last_page": result["last_page"]},
         }
 
     def visit_funnel(self, days, *, ad_summary=False, visit_range=None, paid_only=False):
@@ -629,25 +750,25 @@ class H5Admin:
         return result
 
     @staticmethod
-    def audit_tarot_receipt(db, actor, code, action, note, found=True):
+    def audit_tarot_receipt(db, actor, code, action, note, found=True, *, ambiguous=False):
+        failure = "admin_tarot_receipt_ambiguous" if ambiguous else "admin_tarot_receipt_not_found"
         db.execute(
             """INSERT INTO admin_audit(id,report_id,created,actor,action,status,code,note)
                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
             (str(uuid4()), code if found else "", time.time(), actor, action,
-             "succeeded" if found else "failed", "" if found else "admin_tarot_receipt_not_found", note),
+             "succeeded" if found else "failed", "" if found else failure, note),
         )
 
-    def lookup_tarot_receipt(self, code, actor):
-        with self.store.connect() as db:
+    def lookup_tarot_receipt(self, code, actor, *, store=None):
+        store = store or self.tarot_store
+        with store.connect() as db:
             row = db.execute(
                 """
                 SELECT t.request_hash, t.staged_draft_hash, t.claim_code, t.report_id, t.question, t.topic, t.spread_id, t.language, t.cards,
                        t.created_at, t.accepted_at, t.sent_at, t.paid_reading, p.reference AS order_reference,
                        p.sunlands_order_number, p.sunlands_pay_number, p.sunlands_order,
-                       p.provider_order, p.amount AS order_amount
-                FROM tarot_receipts t LEFT JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
-                WHERE (t.claim_code=%s AND (NOT t.checkout_requested OR p.provider_order IS NOT NULL)) OR p.reference=%s
-                """,
+                       p.provider_order, p.sunlands_gateway, p.amount AS order_amount
+                """ + RECEIPT_MATCH,
                 (code, code),
             ).fetchone()
             self.audit_tarot_receipt(db, actor, code, "tarot_receipt_lookup", "查询塔罗订单或领取登记", found=row is not None)
@@ -655,13 +776,15 @@ class H5Admin:
             request_hash = row.pop("request_hash")
             staged_hash = row.pop("staged_draft_hash")
             reference = row.pop("order_reference")
+            verified = self.tarot_payments.verified_sunlands_order(row)
+            row.pop("sunlands_gateway")
             group_order = row.pop("sunlands_order_number")
             pay_number = row.pop("sunlands_pay_number")
             order_record = row.pop("sunlands_order")
             provider_order = row.pop("provider_order")
             amount = row.pop("order_amount")
             if reference:
-                state = "paid" if provider_order else self.reports.card_payments.tarot_order_state({
+                state = "paid" if verified else "review" if provider_order else self.tarot_payments.tarot_order_state({
                     "sunlands_order": order_record, "sunlands_order_number": group_order, "sunlands_pay_number": pay_number,
                 })
                 if state in {"creating", "prepared"}:
@@ -669,14 +792,14 @@ class H5Admin:
                 if state == "paid" and row["paid_reading"] is None:
                     state = "paid_waiting_report"
                 payment = {"reference": reference, "sunlands_order_number": group_order, "amount": amount, "state": state}
-                if provider_order and self.tarot_readings:
-                    with self.store.connect() as db:
+                if verified and self.tarot_readings:
+                    with store.connect() as db:
                         resolution = self.tarot_readings.report_review_action(db, row["claim_code"])
-                    reason = None
-                    formal = None
-                    if state == "paid_waiting_report" and not staged_hash:
-                        formal = self.tarot_readings.formal_for_receipt(request_hash)
-                        reason = self.tarot_readings.formal_review_reason(formal)
+                        reason = None
+                        formal = None
+                        if state == "paid_waiting_report" and not staged_hash:
+                            formal = self.tarot_readings.formal_for_receipt(request_hash, db=db)
+                            reason = self.tarot_readings.formal_review_reason(formal)
                     if resolution == TAROT_REPLACEMENT_CONSENT and reason in ("tarot_frozen_conflict", "tarot_frozen_review"):
                         resolution = None
                     if resolution:
@@ -687,7 +810,7 @@ class H5Admin:
                     elif reason:
                         payment["report_resolution"] = "manual_review"
                         payment["report_error"] = reason
-                        with self.store.connect() as db:
+                        with store.connect() as db:
                             payment["frozen_review_requested"] = self.frozen_review_requested(db, row["claim_code"])
                         payment["can_resume_frozen"] = (self.tarot_readings.can_resume_frozen(formal)
                                                         and not payment["frozen_review_requested"])
@@ -712,14 +835,16 @@ class H5Admin:
     async def recheck_tarot_receipt(self, reference, actor):
         if not re.fullmatch(r"[0-9]{12}", reference):
             raise HTTPException(422, "invalid_order_reference")
-        with self.store.connect() as db:
+        with self.tarot_store.connect() as db:
             order = db.execute("SELECT * FROM life_card_payments WHERE reference=%s AND tarot_receipt_hash IS NOT NULL",
                                (reference,)).fetchone()
             self.audit_tarot_receipt(db, actor, reference, "tarot_payment_check", "客服请求核查塔罗订单", found=order is not None)
         if not order:
             return None
+        if not self.tarot_payments.order_only:
+            raise HTTPException(409, "admin_tarot_payment_check_unavailable")
         try:
-            await self.reports.card_payments.recheck_tarot_order(order, source="admin")
+            await self.tarot_payments.recheck_tarot_order(order, source="admin")
         except HTTPException as error:
             result = self.lookup_tarot_receipt(reference, actor)
             if result:
@@ -728,13 +853,14 @@ class H5Admin:
         return self.lookup_tarot_receipt(reference, actor)
 
     def update_tarot_receipt(self, body, actor):
+        store = self.receipt_store(body.site)
         if body.action in ("replacement_consent", "refund_review", "resume_frozen", "frozen_review"):
-            return self.record_tarot_review(body, actor)
-        with self.store.connect() as db:
+            return self.record_tarot_review(body, actor, store)
+        with store.connect() as db:
             row = db.execute(
-                """SELECT t.accepted_at, t.sent_at FROM tarot_receipts t WHERE t.claim_code=%s
+                f"""SELECT t.accepted_at, t.sent_at FROM tarot_receipts t WHERE t.claim_code=%s
                    AND (NOT t.checkout_requested OR (t.paid_reading IS NOT NULL AND EXISTS (
-                       SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash AND p.provider_order IS NOT NULL
+                       SELECT 1 FROM life_card_payments p WHERE p.tarot_receipt_hash=t.request_hash AND ({VERIFIED_PAYMENT})
                    ))) FOR UPDATE""", (body.code,),
             ).fetchone()
             if row is None:
@@ -751,18 +877,18 @@ class H5Admin:
                 self.audit_tarot_receipt(db, actor, body.code, f"tarot_receipt_{body.action}", note)
         return row
 
-    def record_tarot_review(self, body, actor):
+    def record_tarot_review(self, body, actor, store):
         note = body.note.strip()
         if body.action != "resume_frozen" and not note:
             raise HTTPException(422, "admin_tarot_review_note_required")
         action = TAROT_REPLACEMENT_CONSENT if body.action == "replacement_consent" else TAROT_REFUND_REVIEW
-        with self.store.connect() as db:
+        with store.connect() as db:
             order = db.execute("""
                 SELECT p.*,t.report_id AS tarot_report_id,t.staged_draft_hash,t.paid_reading
                 FROM tarot_receipts t JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
                 WHERE t.claim_code=%s AND t.checkout_requested FOR UPDATE OF t
             """, (body.code,)).fetchone()
-            if not order or not self.reports.card_payments.verified_sunlands_order(order):
+            if not order or not self.tarot_payments.verified_sunlands_order(order):
                 raise HTTPException(404, "admin_tarot_receipt_not_found")
             current = self.tarot_readings.report_review_action(db, body.code)
             if body.action in ("resume_frozen", "frozen_review"):
@@ -1021,6 +1147,7 @@ class H5Admin:
                    "itemNo", "productNo", "currency", "httpStatus", "elapsedMs", "failureStage", "errorType", "errorCode",
                    "validationErrors", "responseSummary", "responseHash", "gatewayRequestId", "attemptCount", "attemptStartedAt",
                    "status", "checkedAt", "source", "attempts", "paymentChecks", "associationConflict",
+                   "checkRetry", "retryable", "queryErrors", "beforeSendRetry",
                    "code", "bankOrderNumbers", "reportedPaidAmount"}
         result = {key: value for key, value in raw.items() if key in allowed}
         for key in ("attempts", "paymentChecks"):
@@ -1082,6 +1209,10 @@ class H5Admin:
                     raise HTTPException(409, "admin_no_verifiable_order")
                 paid = await self.reports.confirm_card_order(order, row["owner"])
                 code = "payment_verified" if paid else "payment_pending"
+                if not paid:
+                    current = self.reports.card_payments.order_for(report_id)
+                    if current and json.loads(current["sunlands_order"]).get("paymentStatus") == "EXPIRED":
+                        code = "life_order_expired"
             else:
                 if not row["preview"]:
                     await self.reports.start_preview_generation(row, LifeInput.model_validate_json(row["input"]), row["owner"], "admin:" + actor)
@@ -1121,7 +1252,7 @@ def admin_router(service, natal=None, *, natal_host=""):
             projects["natal_project"] = request.url.hostname == natal_host
         if service.settings.admin_zx_host:
             projects["zx_project"] = request.url.hostname == service.settings.admin_zx_host
-        return {**current, **projects}
+        return {**current, **projects, "receipt_sites": list(service.receipt_stores)}
 
     @router.post("/login")
     def login(body: Login, request: Request, response: Response):
@@ -1196,20 +1327,32 @@ def admin_data_router(service, auth, *, natal_host=None):
         return service.page_diagnostics(days)
 
     def tarot_activity(days: int = Query(30, ge=0, le=365), page: int = Query(1, ge=1),
-                       current=Depends(only_admin)):
-        return service.tarot_activity(days, page)
+                       product: TarotProduct | None = None, current=Depends(only_admin)):
+        return service.tarot_activity(days, page, product)
 
     def tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
         return service.tarot_journeys(filters)
 
     def tarot_mira(filters: Annotated[TarotDateFilters, Query()], current=Depends(only_admin)):
-        return query_mira(service.store, filters)
+        store = service.mira_source()
+        try:
+            return {**query_mira(store, filters), "data_source": "local" if store is service.tarot_store else "standalone"}
+        except psycopg.Error:
+            raise HTTPException(503, "admin_tarot_site_unavailable") from None
+
+    def tarot_report_alerts(site: Literal["t32", "t59", "mira"], current=Depends(only_admin)):
+        source, product = (service.mira_source(), None) if site == "mira" else service.paid_tarot_source(site)
+        try:
+            return {"orders": paid_report_alerts(source, site, product)}
+        except psycopg.Error:
+            raise HTTPException(503, "admin_tarot_site_unavailable") from None
 
     def export_tarot_journeys(filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
         rows = service.tarot_journeys(filters, export=True)
+        suffix = "-" + filters.product if filters.product else ""
         return Response(journey_excel(rows, filters.mode),
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": f'attachment; filename="tarot-{filters.mode}.xlsx"',
+                        headers={"Content-Disposition": f'attachment; filename="tarot-{filters.mode}{suffix}.xlsx"',
                                  "Cache-Control": "no-store"})
 
     def tarot_journey(visit: UUID, filters: Annotated[TarotJourneyFilters, Query()], current=Depends(only_admin)):
@@ -1280,14 +1423,14 @@ def admin_data_router(service, auth, *, natal_host=None):
             raise HTTPException(404, "admin_expired_code_not_found")
         return result
 
-    async def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(auth.write_session)):
-        result = (await service.recheck_tarot_receipt(body.code, current["username"]) if body.check_payment
-                  else service.lookup_tarot_receipt(body.code, current["username"]))
+    def receipt_details(store, site, result, role):
         if result is None:
             raise HTTPException(404, "admin_tarot_receipt_not_found")
+        result["site"] = site
+        result["can_check_payment"] = store is service.tarot_store and service.tarot_payments.order_only
         payment = result.get("payment")
-        if current["role"] == "admin" and payment and payment["state"] in ("paid", "paid_waiting_report"):
-            with service.store.connect() as db:
+        if role == "admin" and payment and payment["state"] in ("paid", "paid_waiting_report"):
+            with store.connect() as db:
                 linked = db.execute("""
                     SELECT t.report_id FROM tarot_receipts t
                     JOIN life_card_payments p ON p.tarot_receipt_hash=t.request_hash
@@ -1298,6 +1441,21 @@ def admin_data_router(service, auth, *, natal_host=None):
                     payment["attempts"] = paid_model_attempts(db, [linked["report_id"]])
         return result
 
+    async def lookup_tarot_receipt(body: TarotReceiptLookup, current=Depends(auth.write_session)):
+        actor = current["username"]
+        site = body.site
+        if site is None and not body.check_payment and len(service.receipt_stores) > 1:
+            site = await run_in_threadpool(service.find_receipt_site, body.code, actor)
+        store = await run_in_threadpool(service.receipt_store, site)
+        if body.check_payment:
+            # A support connection never grants access to a different site's merchant account.
+            if store is not service.tarot_store:
+                raise HTTPException(409, "admin_tarot_payment_check_unavailable")
+            result = await service.recheck_tarot_receipt(body.code, actor)
+        else:
+            result = await run_in_threadpool(service.lookup_tarot_receipt, body.code, actor, store=store)
+        return await run_in_threadpool(receipt_details, store, site or service.primary_site, result, current["role"])
+
     def update_tarot_receipt(body: TarotReceiptAction, current=Depends(auth.write_session)):
         return service.update_tarot_receipt(body, current["username"])
 
@@ -1307,6 +1465,7 @@ def admin_data_router(service, auth, *, natal_host=None):
         router.add_api_route("/report-buttons", report_buttons, methods=["GET"])
         router.add_api_route("/tarot-activity", tarot_activity, methods=["GET"])
         router.add_api_route("/tarot-mira", tarot_mira, methods=["GET"])
+        router.add_api_route("/tarot-report-alerts", tarot_report_alerts, methods=["GET"])
         router.add_api_route("/tarot-journeys", tarot_journeys, methods=["GET"])
         router.add_api_route("/tarot-journeys/export", export_tarot_journeys, methods=["GET"])
         router.add_api_route("/tarot-journeys/{visit}", tarot_journey, methods=["GET"])

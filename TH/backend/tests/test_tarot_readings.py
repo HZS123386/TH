@@ -22,9 +22,9 @@ from backend.app.main import create_app
 from backend.app.storage import Storage
 from backend.app.tarot_readings import (
     PRODUCT_SPREADS, WORD_CARD_MEANINGS, FormalReportOwnershipLost, TarotOverviewRequest, TarotQuestionPlan,
-    TarotReadings, TarotRequest, TarotWriter,
+    TarotQuestionAnalysisWriter, TarotReadings, TarotRequest, TarotWriter,
     formal_report_job_key, freeze_card, public_card_excerpt, publish_card_interpretations,
-    publish_full_card_excerpts, quick_tarot_spread,
+    future_timeframes, publish_full_card_excerpts, quick_tarot_spread,
     tarot_public_text,
 )
 from backend.tests.test_life_reports import sunlands_phone_response
@@ -511,8 +511,8 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
     settings = replace(tarot_settings, sunlands_order_only=True, sunlands_app_secret="synthetic-secret",
                        sunlands_order_mobile="13000000000", sunlands_province_id="4", tarot_checkout_enabled=True,
                        tarot_prepare_enabled=pending_plan or bool(interruptions),
-                       tarot_sunlands_return_url=f"{origin}/tarot/", sunlands_item_no=item,
-                       sunlands_product_no="123456", sunlands_item_title="Test product")
+                       tarot_sunlands_return_url=f"{origin}/tarot/", tarot_sunlands_item_no=item,
+                       tarot_sunlands_product_no="123456", sunlands_item_title="Test product")
     calls = []
 
     def gateway(request):
@@ -645,7 +645,27 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
                 assert public is not None
             finally:
                 tail.set()
-            formal = wait_for_formal(store, report_id)
+            if interruptions == 2:
+                # Advance only the isolated job, without asking a browser to restart generation.
+                for count in (3, 4, 5):
+                    deadline = monotonic() + 35
+                    while monotonic() < deadline:
+                        with store.connect() as db:
+                            job = db.execute("""
+                                SELECT cache_key FROM bazi_reports WHERE cache_key LIKE 'tarot-formal:%%'
+                                  AND split_part(cache_key, ':', 3)=%s AND retry_after>0
+                                  AND payload::jsonb->>'attempts'=%s AND payload::jsonb->>'delayed'='true'
+                            """, (report_id, str(count))).fetchone()
+                        if job:
+                            break
+                        sleep(0.1)
+                    assert job and len(prompts) == count
+                    delayed = client.post(path + "/status?retry_report=true", json=lookup).json()
+                    assert delayed["state"] == "paid_generating" and delayed["report_resolution"] == "delayed"
+                    assert "reading" not in delayed
+                    with store.connect() as db:
+                        db.execute("UPDATE bazi_reports SET retry_after=0 WHERE cache_key=%s", (job["cache_key"],))
+            formal = wait_for_formal(store, report_id, timeout=10)
             if interruptions == 1:
                 # No browser request is involved in saving and unlocking the recovered report.
                 deadline = monotonic() + 8
@@ -667,7 +687,7 @@ def test_tarot_can_pay_before_the_formal_report_has_any_text(
                 assert paid["state"] == "paid_report_failed" and paid["report_resolution"] == "manual_review"
                 assert paid["report_error"] == "tarot_report_retry_exhausted" and "reading" not in paid
                 assert client.post(path + "/status?retry_report=true", json=lookup).json() == paid
-            assert len(prompts) == 2
+            assert len(prompts) == (6 if interruptions == 2 else 2)
             assert calls.count(SUNLANDS_CREATE_ORDER) == calls.count(SUNLANDS_PAY_SINGLE) == 1
             return
         reading_request = pool.submit(client.post, "/api/tarot/readings", json=request, headers={"Accept": "text/event-stream"})
@@ -824,6 +844,96 @@ def test_tarot_shared_client_reuses_tcp_without_sharing_gateway_cookies(monkeypa
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_tarot_openai_streams_return_tcp_to_pool_after_completion(postgres_url, monkeypatch):
+    from backend.app.bazi_reports import BaziReports
+    from backend.tests.test_tarot_pipeline import slot_bundle, slot_story
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    clients = []
+    raw = json.dumps(slot_story())
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            clients.append((self.client_address, self.headers.get("cookie")))
+            if self.path == "/v1/responses":
+                message = {"type": "message", "content": [{"type": "output_text", "text": raw}]}
+                events = [{"type": "response.output_text.delta", "delta": raw},
+                          {"type": "response.completed", "response": {"status": "completed", "output": [message]}}]
+                data = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+            else:
+                event = {"choices": [{"delta": {"content": raw}, "finish_reason": "stop"}]}
+                data = f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Set-Cookie", "session=private; Path=/")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            payload = data.encode()
+            self.wfile.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    config = ProviderConfig("local-test-key", f"http://127.0.0.1:{server.server_port}/v1", "gpt-6.1-sol")
+    settings = Settings(database_url=postgres_url, tarot_report_provider="openai", providers={"openai": config})
+    readings = TarotReadings(Storage(postgres_url), settings, asyncio.Semaphore(1))
+
+    async def exercise():
+        async with readings.model_clients():
+            for tier in ("ultrafast", "fast", "ultrafast"):
+                story = await BaziReports.write(readings.writer, slot_bundle(), reasoning_effort="medium", service_tier=tier)
+                assert story["headline"] == slot_story()["headline"]
+
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        asyncio.run(exercise())
+        assert len(clients) == 3 and len(set(clients)) == 1, clients
+        assert all(cookie is None for _, cookie in clients)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_openai_stream_tail_is_bounded_and_preserves_cancellation():
+    from backend.app.bazi_reports import finish_openai_stream
+
+    async def exercise():
+        started = asyncio.Event()
+
+        async def stalled():
+            yield ""
+            started.set()
+            await asyncio.Event().wait()
+
+        async def disconnected():
+            yield ""
+            raise httpx.ReadError("upstream closed after completion")
+
+        async def endless():
+            for _ in range(4):
+                yield ""
+            pytest.fail("unexpected data should not be drained indefinitely")
+
+        await finish_openai_stream(endless())
+        await finish_openai_stream(disconnected())
+        await asyncio.wait_for(finish_openai_stream(stalled()), timeout=1)
+        started.clear()
+        task = asyncio.create_task(finish_openai_stream(stalled()))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(exercise())
 
 
 def test_tarot_shutdown_stops_ordinary_generations_before_closing_model_clients(tarot_settings, monkeypatch):
@@ -1047,8 +1157,8 @@ def test_formal_tarot_freezes_stream_before_scalar_repair_and_joins_concurrent_r
     assert all(card["interpretation"].startswith(text) for card, text in zip(row["reading"]["cards"], expected, strict=True))
 
 
-def wait_for_formal(store, report_id):
-    deadline = monotonic() + 6
+def wait_for_formal(store, report_id, *, timeout=6):
+    deadline = monotonic() + timeout
     while monotonic() < deadline:
         with store.connect() as db:
             row = db.execute("SELECT reading,payload,failure_code,frozen_cards FROM tarot_report_previews WHERE report_id=%s",
@@ -1480,6 +1590,47 @@ def test_quick_tarot_spread_requires_an_unambiguous_full_question(question, spre
     assert quick_tarot_spread(question) == spread
 
 
+@pytest.mark.parametrize("question, language, expected", [
+    ("เดือนนี้จะมีคนจองครบหกที่ไหม", "th", ("เดือนนี้",)),
+    ("สัปดาห์นี้หรืออาทิตย์หน้า", "th", ("สัปดาห์นี้", "อาทิตย์หน้า")),
+    ("ปีนี้จะมีงานใหม่ไหม", "th", ("ปีนี้",)),
+    ("เดือนนี้ที่ผ่านมาเป็นอย่างไร", "th", ()),
+    ("เดือนหน้าฉันจะได้เปลี่ยนกะไหม", "th", ("เดือนหน้า",)),
+    ("周末见面后，他们会同意吗？", "zh", ("周末",)),
+    ("上周末谈过了，下周末还会见吗？", "zh", ("下周末",)),
+    ("上个周末见过面，这周会再见吗？", "zh", ("这周",)),
+    ("每周末都加班，本周末会放假吗？", "zh", ("本周末",)),
+    ("这个月内有机会吗？", "zh", ("这个月",)),
+])
+def test_explicit_calendar_windows(question, language, expected):
+    assert future_timeframes(question, language) == expected
+
+
+def test_paid_wait_does_not_cancel_or_start_checkout_jobs():
+    async def exercise():
+        readings = object.__new__(TarotReadings)
+        event = asyncio.Event()
+        job = asyncio.create_task(event.wait())
+        readings.checkout_tasks = {"order": job}
+        try:
+            assert not await readings.wait_for_checkout("other", "report", staged=False)
+            assert not await readings.wait_for_checkout("order", "report", staged=True)
+            waiter = asyncio.create_task(readings.wait_for_checkout("order", "report", staged=False))
+            await asyncio.sleep(0)
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
+            assert not job.done()
+            assert not await readings.wait_for_checkout("order", "report", staged=False)
+            assert not job.done()
+            event.set()
+            assert await readings.wait_for_checkout("order", "report", staged=False)
+        finally:
+            event.set()
+            await job
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("tarot_settings", ["doubao"], indirect=True)
 def test_automatic_tarot_draw_reuses_the_pending_and_saved_plan(tarot_client, tarot_settings, postgres_url):
     client, prompts, behavior = tarot_client
@@ -1675,19 +1826,28 @@ def test_tarot_requires_explicit_timeframe_before_drawing(tarot_client, omission
     behavior["first_plan"] = invalid
     behavior["plan"] = invalid if omission == "repeated" else valid
 
-    response = client.post("/api/tarot/question-analysis", json={
+    body = {
         "question": f"{timeframe}，感情会有什么变化？",
         "language": "zh",
         "spread_options": {"timeline": [{"zh": "过去", "th": "อดีต"}, {"zh": "现在", "th": "ปัจจุบัน"}, {"zh": "未来", "th": "อนาคต"}]},
-    })
+    }
+    response = client.post("/api/tarot/question-analysis", json=body)
 
     assert len(prompts) == 2
-    if omission == "repeated":
-        assert response.status_code == 503
-        return
     assert response.status_code == 200
     result = response.json()
     assert result["spread_id"] == "timeline"
+    if omission == "repeated":
+        # The planner rejects the invalid answer twice, then the endpoint keeps the original question.
+        with pytest.raises(InvalidBaziReport, match="tarot_question_plan_missing_timeframe"):
+            TarotQuestionAnalysisWriter.validate(json.dumps(invalid), body)
+        fallback = result["plan"]
+        assert fallback["source"] == "fallback"
+        assert fallback["core_question"] == body["question"]
+        assert "question_context" not in fallback
+        assert [pos["name"]["zh"] for pos in fallback["positions"]] == ["过去", "现在", "未来"]
+        assert fallback["positions"][-1]["question"] != untimed
+        return
     assert result["plan"]["question_context"]["scope"]["timeframe"] == timeframe
     assert result["plan"]["positions"][-1]["question"] == positions[-1]
 

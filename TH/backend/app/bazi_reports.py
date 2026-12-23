@@ -357,6 +357,65 @@ def report_error_detail(error, bundle):
                        "fields": error.field_errors}, ensure_ascii=True)
 
 
+async def finish_openai_stream(lines):
+    # HTTP/1.1 can only reuse the socket after the final chunk, which follows the SSE terminator.
+    try:
+        async with asyncio.timeout(0.05):
+            for _ in range(4):
+                line = await anext(lines, None)
+                if line is None or line not in ("", "data: [DONE]"):
+                    break
+    except (TimeoutError, httpx.HTTPError):
+        # The result is complete. Closing a slow or broken tail only forfeits keep-alive.
+        pass
+
+
+def responses_usage(response):
+    counts = response.get("usage") or {}
+    return {"prompt_tokens": counts.get("input_tokens"), "completion_tokens": counts.get("output_tokens"),
+            "prompt_tokens_details": counts.get("input_tokens_details")}
+
+
+def model_error_code(packet, default="upstream_protocol"):
+    # A streamed request can return HTTP 200 and then report the billing error in an event.
+    if not isinstance(packet, dict):
+        return default
+    response = packet.get("response") or packet
+    if not isinstance(response, dict):
+        return default
+    info = response.get("error") or response
+    if not isinstance(info, dict):
+        return default
+    if info.get("code") in ("rate_limit_exceeded", "rate_limit_reached"):
+        return "model_rate_limit"
+    if info.get("code") == "invalid_prompt":
+        return "model_prompt_rejected"
+    if info.get("code") in ("credit_balance_exhausted", "insufficient_quota") or info.get("type") in (
+        "insufficient_quota", "exceeded_current_quota_error"
+    ):
+        return "model_quota_exhausted"
+    return default
+
+
+def completed_response_text(response):
+    if response.get("error") or response.get("status") == "failed":
+        raise InvalidBaziReport(model_error_code(response))
+    if response.get("status") != "completed":
+        raise InvalidBaziReport("incomplete")
+    parts = []
+    for item in response["output"]:
+        if item["type"] != "message":
+            continue
+        for part in item["content"]:
+            if part["type"] == "refusal":
+                raise InvalidBaziReport("model_refusal")
+            if part["type"] == "output_text":
+                parts.append(part["text"])
+    if not parts:
+        raise InvalidBaziReport("content")
+    return "".join(parts)
+
+
 class BaziReports:
     # Hooks also let Thai readings reuse the bounded transport, leases and quotas.
     system = SYSTEM
@@ -526,7 +585,8 @@ class BaziReports:
                 except Exception as exc:
                     logger.warning("Tarot attempt diagnostic unavailable: %s", type(exc).__name__)
 
-    async def write(self, bundle, *, correction=None, model=None, reasoning_effort=None):
+    async def write(self, bundle, *, correction=None, model=None, reasoning_effort=None, request_timeout=None,
+                    service_tier=None):
         observe = report_timing_context.get()
         preparing = time.monotonic()
         config = self.config
@@ -614,6 +674,8 @@ class BaziReports:
             payload["max_completion_tokens"] = payload.pop("max_tokens")
         if provider == "doubao":
             payload["thinking"] = {"type": "disabled"}
+        if provider == "openai" and service_tier:
+            payload["service_tier"] = service_tier
         if provider == "openai" and reasoning_effort:
             payload["reasoning_effort"] = reasoning_effort
         elif provider == "deepseek" and config.reasoning_effort == "none":
@@ -623,6 +685,12 @@ class BaziReports:
         if provider == "kimi" and config.model.startswith("kimi-k3"):
             payload["max_completion_tokens"] = payload.pop("max_tokens")
             payload["reasoning_effort"] = "low"
+        responses_api = payload.get("service_tier") == "ultrafast"
+        if responses_api:
+            payload = {"model": model, "input": payload["messages"], "store": False, "stream": True,
+                       "service_tier": service_tier, "reasoning": {"effort": payload["reasoning_effort"]},
+                       "text": {"format": payload["response_format"]},
+                       "max_output_tokens": payload["max_completion_tokens"]}
         usage, request_id, validated = None, None, False
         issues = ()
         started, error_code = time.monotonic(), ""
@@ -690,9 +758,10 @@ class BaziReports:
                 if observe:
                     observe("model_request_started", provider=provider, timestamp=time.time())
                 async with client.stream(
-                    "POST", config.base_url.rstrip("/") + "/chat/completions",
+                    "POST", config.base_url.rstrip("/") + ("/responses" if responses_api else "/chat/completions"),
                     headers=headers, json=payload,
                     extensions={"trace": trace_transport} if observe else None,
+                    **({"timeout": request_timeout} if request_timeout is not None else {}),
                 ) as response, receiving():
                     if transport_ids:
                         supplied_id = response.headers.get("x-request-id") or response.headers.get("x-tt-logid", "")
@@ -713,12 +782,8 @@ class BaziReports:
                                 kind = info.get("type") if isinstance(info, dict) else None
                                 if isinstance(kind, str):
                                     code = {"engine_overloaded_error": "model_overloaded",
-                                            "rate_limit_reached_error": "model_rate_limit",
-                                            "exceeded_current_quota_error": "model_quota_exhausted",
-                                            "insufficient_quota": "model_quota_exhausted"}.get(kind, code)
-                                upstream_code = info.get("code") if isinstance(info, dict) else None
-                                if isinstance(upstream_code, str) and upstream_code in ("credit_balance_exhausted", "insufficient_quota"):
-                                    code = "model_quota_exhausted"
+                                            "rate_limit_reached_error": "model_rate_limit"}.get(kind, code)
+                                code = model_error_code(value, code)
                             except ValueError:
                                 pass
                         error = InvalidBaziReport(code)
@@ -730,7 +795,25 @@ class BaziReports:
                         raise error
                     if "text/event-stream" in response.headers.get("content-type", ""):
                         fragments, size, output_size, observed_size = [], 0, 0, 0
-                        async for line in response.aiter_lines():
+
+                        async def accept_fragment(fragment):
+                            nonlocal output_size, first_text_ms, observed_size
+                            if fragment:
+                                if not isinstance(fragment, str):
+                                    raise InvalidBaziReport("content")
+                                output_size += len(fragment)
+                                if output_size > 50000:
+                                    raise InvalidBaziReport("upstream_size")
+                                fragments.append(fragment)
+                                if observe and first_text_ms is None:
+                                    first_text_ms = round((time.monotonic() - started) * 1000, 2)
+                                    observe("model_first_text", timestamp=time.time())
+                                if progress and (not repair_fields or pump is not None) and output_size - observed_size >= progress_interval:
+                                    await emit_progress("".join(fragments))
+                                    observed_size = output_size
+
+                        lines = response.aiter_lines()
+                        async for line in lines:
                             size += len(line.encode())
                             if size > 4 * 1024 * 1024 or len(line) > 512 * 1024:
                                 raise InvalidBaziReport("upstream_size")
@@ -740,11 +823,29 @@ class BaziReports:
                             if data == "[DONE]":
                                 break
                             packet = json.loads(data)
+                            if responses_api:
+                                event = packet["type"]
+                                if event == "response.output_text.delta":
+                                    await accept_fragment(packet["delta"])
+                                elif event in ("response.refusal.delta", "response.refusal.done"):
+                                    raise InvalidBaziReport("model_refusal")
+                                elif event in ("error", "response.failed"):
+                                    raise InvalidBaziReport(model_error_code(packet))
+                                elif event in ("response.completed", "response.incomplete"):
+                                    result = packet["response"]
+                                    usage, request_id = responses_usage(result), result.get("id")
+                                    if event == "response.incomplete":
+                                        raise InvalidBaziReport("incomplete")
+                                    if completed_response_text(result) != "".join(fragments):
+                                        raise InvalidBaziReport("upstream_protocol")
+                                    finished = True
+                                    break
+                                continue
                             if isinstance(packet.get("usage"), dict):
                                 usage = packet["usage"]
                             request_id = packet.get("id") or request_id
                             if "error" in packet:
-                                raise InvalidBaziReport("upstream_protocol")
+                                raise InvalidBaziReport(model_error_code(packet))
                             for choice in packet.get("choices", []):
                                 if isinstance(choice.get("usage"), dict):
                                     usage = choice["usage"]
@@ -755,20 +856,10 @@ class BaziReports:
                                 delta = choice.get("delta", {})
                                 if delta.get("refusal"):
                                     raise InvalidBaziReport("model_refusal")
-                                fragment = delta.get("content")
-                                if fragment:
-                                    if not isinstance(fragment, str):
-                                        raise InvalidBaziReport("content")
-                                    output_size += len(fragment)
-                                    if output_size > 50000:
-                                        raise InvalidBaziReport("upstream_size")
-                                    fragments.append(fragment)
-                                    if observe and first_text_ms is None:
-                                        first_text_ms = round((time.monotonic() - started) * 1000, 2)
-                                        observe("model_first_text", timestamp=time.time())
-                                    if progress and (not repair_fields or pump is not None) and output_size - observed_size >= progress_interval:
-                                        await emit_progress("".join(fragments))
-                                        observed_size = output_size
+                                await accept_fragment(delta.get("content"))
+                        if (finished and provider == "openai" and bundle.get("reading") == "tarot"
+                                and getattr(self, "_shared_model_clients", None) is not None and not response.is_closed):
+                            await finish_openai_stream(lines)
                         raw = "".join(fragments)
                     else:
                         content = bytearray()
@@ -777,13 +868,18 @@ class BaziReports:
                             if len(content) > 512 * 1024:
                                 raise InvalidBaziReport("upstream_size")
                         packet = json.loads(content)
-                        usage, request_id = packet.get("usage"), packet.get("id")
-                        choice = packet["choices"][0]
-                        finished = choice["finish_reason"] == "stop"
-                        message = choice["message"]
-                        if message.get("refusal"):
-                            raise InvalidBaziReport("model_refusal")
-                        raw = message["content"]
+                        if responses_api:
+                            usage, request_id = responses_usage(packet), packet.get("id")
+                            raw = completed_response_text(packet)
+                            finished = True
+                        else:
+                            usage, request_id = packet.get("usage"), packet.get("id")
+                            choice = packet["choices"][0]
+                            finished = choice["finish_reason"] == "stop"
+                            message = choice["message"]
+                            if message.get("refusal"):
+                                raise InvalidBaziReport("model_refusal")
+                            raw = message["content"]
             generated = time.monotonic()
             if not finished:
                 raise InvalidBaziReport("incomplete")

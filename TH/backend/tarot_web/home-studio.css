@@ -1,11 +1,4 @@
 /* V14 · Mira's question studio. Scoped to the home view only. */
-body[data-view="home"] {
-  background: #090811;
-  background-image:
-    radial-gradient(ellipse at 50% -12%, #3c264b4d, transparent 58%),
-    radial-gradient(ellipse at 5% 78%, #20253c38, transparent 48%);
-  color: #f4eef7;
-}
 body[data-view="home"]::before {
   content: "";
   position: fixed;
@@ -20,18 +13,9 @@ body[data-view="home"]::before {
     radial-gradient(circle at 64% 44%, #bbaddf70 0 .8px, transparent 1.5px);
   background-size: 560px 770px;
 }
-body[data-view="home"] #site-header {
-  width: min(100%, 760px);
-  max-width: 760px;
-  height: 68px;
-  padding: 0 28px;
-  border: 0;
-  background: transparent;
-}
-body[data-view="home"] #site-header .brand { font-size: 24px; color: #e7cda4; }
+body[data-view="home"] #site-header { width: min(100%, 760px); }
 body[data-view="home"] #site-header .brand small { display: none; }
-body[data-view="home"] #site-header .icon-button { width: 40px; min-height: 40px; border-color: #bba8cc32; }
-body[data-view="home"] #site-header .lang-switch { min-height: 40px; font-size: 14px; padding: 6px 12px; border-color: #bba8cc32; }
+body[data-view="home"] #site-header .lang-switch { font-size: 14px; padding: 6px 12px; }
 body[data-view="home"] #site-header .header-actions { gap: 10px; }
 body[data-view="home"] #app { max-width: none; min-height: 0; padding: 0; background: transparent; box-shadow: none; }
 body[data-view="home"] .studio-shell {
@@ -43,14 +27,11 @@ body[data-view="home"] .studio-shell {
   margin: 0 auto;
   padding: 4px 28px max(22px, env(safe-area-inset-bottom));
 }
-body[data-view="home"] .studio-hero { display: flex; align-items: center; gap: 30px; min-width: 0; padding: 12px 6px 24px; }
-body[data-view="home"] .studio-portrait { position: relative; flex: 0 0 142px; height: 170px; isolation: isolate; }
-body[data-view="home"] .studio-portrait::before { content: ""; position: absolute; inset: 12px -10px -7px; border-radius: 50%; background: #7f61a43b; filter: blur(24px); z-index: -1; }
-body[data-view="home"] .studio-portrait::after { content: "✧"; position: absolute; right: -7px; top: 15px; font: 24px/1 Georgia, serif; color: #d9c7ee; text-shadow: 0 0 22px #cbb3ed; }
-body[data-view="home"] .studio-portrait img { width: 100%; height: 100%; object-fit: cover; object-position: center 18%; border-radius: 80px 80px 18px 18px; filter: saturate(.75); mask-image: linear-gradient(#000 66%, transparent); }
+body[data-view="home"] .studio-hero { display: flex; min-width: 0; }
+body[data-view="home"] .studio-portrait { isolation: isolate; }
+body[data-view="home"] .studio-portrait::before { content: ""; position: absolute; border-radius: 50%; z-index: -1; }
+body[data-view="home"] .studio-portrait img { height: 100%; }
 body[data-view="home"] .studio-intro { min-width: 0; }
-body[data-view="home"] .studio-intro h1 { font: 400 clamp(24px, 3.2vw, 34px)/1.55 var(--serif); letter-spacing: .015em; color: #f7eef9; }
-body[data-view="home"] .studio-intro h1 em { color: #dcb8ee; font-style: normal; }
 body[data-view="home"] .studio-intro p { margin-top: 8px; color: #bbaac6; font-size: 14px; line-height: 1.7; }
 body[data-view="home"] .studio-guide { position: relative; margin-bottom: 26px; }
 body[data-view="home"] .studio-label { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 8px; min-height: 43px; padding: 8px 23px; margin-bottom: -1px; border: 1px solid #a78ac943; border-bottom-color: #18121f; border-radius: 18px 18px 0 0; background: #18121f; font-size: 16px; color: #dfc0ee; }
@@ -58,7 +39,7 @@ body[data-view="home"] .studio-card {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  min-height: clamp(146px, 44vw, 184px);
+  min-height: clamp(0px, 100svh - 680px, 168px);
   margin-top: 6px;
   padding: 16px 16px 6px;
   border: 1px solid var(--studio-border);
@@ -69,7 +50,8 @@ body[data-view="home"] .studio-card {
   box-shadow: inset 0 1px 0 #e4d2ef0d;
 }
 body[data-view="home"] .studio-card p { font-size: 15px; line-height: 1.65; color: #eee3f5; }
-body[data-view="home"] .studio-guide-footer { display: flex; margin-top: auto; border-top: 1px solid #b69bcc36; }
+body[data-view="home"] .studio-guide-footer { display: flex; justify-content: space-between; align-items: center; margin-top: auto; border-top: 1px solid #b69bcc36; }
+body[data-view="home"] .studio-guide-footer .suggestion-swap { margin: 0; padding-inline: 8px; border-color: transparent; }
 body[data-view="home"] .small-info { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0; color: #d3bbdf; font-size: 14px; line-height: 1.6; }
 body[data-view="home"] .small-info > .icon { width: 15px; height: 15px; }
 body[data-view="home"] .small-info:hover { color: #f0d8ff; }
@@ -214,22 +196,12 @@ html[lang="th"] .tarot-guide-copy { --guide-serif: var(--sans); }
 .tarot-guide-boundary > p { border-inline-start-color: #bd8dc68f; }
 .tarot-guide-actions { display: grid; margin-top: 28px; border-top: 1px solid var(--guide-border); padding-top: 8px; }
 .tarot-guide-actions > .text-button { min-height: 44px; color: #c4b0d0; font-size: 14px; line-height: 1.45; }
-html[lang="th"] body[data-view="home"] .studio-intro h1 { font-family: var(--sans); font-size: 27px; line-height: 1.6; }
 @media (min-width: 900px) {
   body[data-view="home"] .studio-shell { padding-top: 15px; padding-bottom: 32px; }
-  body[data-view="home"] .studio-hero { padding-left: 25px; }
   body[data-view="home"] .studio-card { padding: 18px 20px 6px; }
 }
 @media (max-width: 599px) {
-  body[data-view="home"] #site-header { height: 60px; padding: 0 20px; }
-  body[data-view="home"] #site-header .brand { font-size: 22px; }
-  body[data-view="home"] #site-header .icon-button { width: 36px; min-height: 36px; }
-  body[data-view="home"] #site-header .lang-switch { min-height: 36px; font-size: 14px; padding: 5px 9px; }
   body[data-view="home"] .studio-shell { min-height: calc(100svh - 60px); padding: 0 20px max(18px, env(safe-area-inset-bottom)); }
-  body[data-view="home"] .studio-hero { gap: 17px; padding: 4px 0 15px; }
-  body[data-view="home"] .studio-portrait { flex-basis: 100px; height: 126px; }
-  body[data-view="home"] .studio-portrait::after { font-size: 19px; right: -4px; top: 10px; }
-  body[data-view="home"] .studio-intro h1 { font-size: 25px; line-height: 1.5; }
   body[data-view="home"] .studio-intro p { font-size: 14px; line-height: 1.65; margin-top: 5px; }
   body[data-view="home"] .studio-guide { margin-bottom: 17px; }
   body[data-view="home"] .studio-label { min-height: 36px; padding: 5px 18px; border-radius: 15px 15px 0 0; }
@@ -241,20 +213,14 @@ html[lang="th"] body[data-view="home"] .studio-intro h1 { font-family: var(--san
   body[data-view="home"] #question-text { min-height: 53px; }
   body[data-view="home"] .studio-compose .field-meta { margin-top: 5px; }
   body[data-view="home"] .studio-footnote { margin-top: 10px; }
-  html[lang="th"] body[data-view="home"] .studio-intro h1 { font-size: 23px; }
 }
 @media (max-width: 359px) {
-  body[data-view="home"] #site-header { padding: 0 16px; }
   body[data-view="home"] .studio-shell { padding-left: 16px; padding-right: 16px; }
-  body[data-view="home"] .studio-hero { gap: 13px; }
-  body[data-view="home"] .studio-portrait { flex-basis: 82px; height: 112px; }
-  body[data-view="home"] .studio-intro h1 { font-size: 22px; }
   body[data-view="home"] .suggestion-row { padding: 11px 15px; }
   body[data-view="home"] .composer-box { flex-wrap: wrap; padding: 12px 13px; }
   body[data-view="home"] #question-text { flex-basis: 100%; min-height: 52px; }
-  html[lang="th"] body[data-view="home"] .studio-intro h1 { font-size: 21px; }
 }
-@media (max-width: 760px) and (max-height: 620px) {
+@media (max-height: 720px) {
   body[data-view="home"] .studio-card { gap: 6px; min-height: 0; margin-top: 4px; padding: 10px 12px 4px; }
   body[data-view="home"] .studio-card p { font-size: 14px; line-height: 1.5; }
 }
@@ -264,8 +230,8 @@ html[lang="th"] body[data-view="home"] .studio-intro h1 { font-family: var(--san
   body[data-view="home"] .suggestion-row:hover { transform: none; }
 }
 
-/* V15 · A separate card-first entrance, followed by the user's love question. */
-body[data-view="home"] .studio-quick-actions { display: flex; align-items: center; gap: 14px; margin: auto 0 14px; padding-top: 4px; }
+/* Hide the card-first shortcut before the home view is marked ready. */
+.studio-entry > .studio-quick-actions { display: none; }
 body[data-view="home"] .draw-first-entry { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 12px; min-height: 54px; padding: 11px 21px; border: 1px solid #b89dce3f; border-radius: 30px; background: #c3abd111; color: #eadcf0; transition: border-color .2s, background .2s; }
 body[data-view="home"] .draw-first-entry:hover { background: #c3abd122; border-color: #c6a8dd80; }
 body[data-view="home"] .draw-first-entry strong { font-size: 16px; line-height: 1.5; font-weight: 500; }

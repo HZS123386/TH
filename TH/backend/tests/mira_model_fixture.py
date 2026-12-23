@@ -9,7 +9,7 @@ import httpx
 
 from backend.app.bazi_reports import BaziReports
 from backend.app.config import ProviderConfig
-from backend.app.tarot_readings import TarotWriter, mira_image_reference
+from backend.app.tarot_readings import MiraChatWriter, TarotWriter, mira_image_reference
 from backend.tests.postgres_fixture import test_database_name
 
 
@@ -53,7 +53,8 @@ def simulated_mira_model(settings):
 
     def reply(request):
         payload = json.loads(request.content)
-        values = json.loads(payload["messages"][1]["content"])
+        responses = request.url.path.endswith("/responses")
+        values = json.loads(payload["input" if responses else "messages"][1]["content"])
         if values.get("tarot_phase") == "preview":
             lines = (["先观察对方是否愿意尊重你的决定。", "现在需要先厘清彼此的界限。", "接下来看看对方会怎么做。",
                       "请留意下次谈话时对方的反应。"] if values["language"] == "zh" else
@@ -63,12 +64,62 @@ def simulated_mira_model(settings):
                      "cards": [{"interpretation": f"[[card_{i+1}]] " + lines[i]} for i in range(len(values["cards"]))]}
         else:
             draft = three_paragraph_draft(values["language"], values["cards"])
+        version = values.get("library_version")
+        if version in ("v10", "v11", "v12", "v13"):
+            zh = values["language"] == "zh"
+            if values["tarot_phase"] == "preview":
+                note = ("这是离线测试。把注意力放在你能确认的一件小事上，看看下一次发生了什么变化。"
+                        if zh else " ทดสอบ")
+                for card, material in zip(draft["cards"], values["library_notes"]["faces"], strict=True):
+                    card["interpretation"] = material + note
+            else:
+                if version in ("v11", "v12", "v13"):
+                    from backend.tests.test_tarot_v11 import sample_tail
+                    draft.update(sample_tail(values))
+                evidence = ("这一步最难的地方，也许是给答案一点时间。你可以先想想，什么样的变化会让你更愿意再试一次。"
+                            "等到那件事发生时，看看实际结果和自己原来的猜测有什么不同，再决定之后要把多少心力放在这里。"
+                            if zh else " ลองดูสิ่งที่เกิดขึ้นจริงก่อนตัดสินใจว่าจะเดินต่ออย่างไร และให้เวลาตัวเองคิดอีกครั้ง"
+                            " คุณไม่จำเป็นต้องตอบในตอนนี้")
+                actions = (["如果事情有了变化，就记下当时做了什么。如果还没有新的线索，就先把注意力放回原来的安排。",
+                            "如果对方有时间，就约一个彼此方便说话的时刻。如果眼下不方便，就先把最想说的话写下来。",
+                            "如果这次尝试让你感到轻松，下次可以再试一次。如果一直要你费力维持，就允许自己先休息一下。",
+                            "如果还有具体的问题，就找机会问一件。如果心里已经有了答案，就照自己的节奏先走一步。"]
+                           if zh else ["ถ้าเห็นความเปลี่ยนแปลงให้จดไว้ ถ้ายังไม่เห็นให้เวลากับตัวเอง",
+                                       "ถ้ามีเวลาให้ลองนัดคุยกัน ถ้ายังไม่พร้อมให้เขียนสิ่งที่อยากบอกไว้ก่อน",
+                                       "ถ้าลองแล้วสบายใจให้ลองอีกครั้ง ถ้าต้องฝืนตลอดให้พักบ้าง",
+                                       "ถ้ายังมีข้อสงสัยให้ถามทีละข้อ ถ้าชัดแล้วให้ทำตามจังหวะของคุณ"])
+                for card, action in zip(draft["cards"], actions):
+                    _, judgment, _ = card["interpretation"].split("\n\n")
+                    card["interpretation"] = judgment + evidence + "\n\n" + action
+                if version in ("v12", "v13"):
+                    from backend.tests.test_tarot_v12 import add_forecast
+                    add_forecast(draft, values["language"])
+            if version == "v13":
+                from backend.tests.test_tarot_v13 import size_fixture
+                size_fixture(values, draft)
+            if values.get("open_section"):
+                from backend.tests.test_tarot_v10 import open_fixture
+                draft = open_fixture(values, draft)
+        if responses:
+            part = {"type": "output_text", "text": json.dumps(draft)}
+            return httpx.Response(200, json={"status": "completed", "output": [{"type": "message", "content": [part]}]})
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(draft)}}]})
+
+    def chat_reply(request):
+        payload = json.loads(request.content)
+        entry = (payload.get("messages") or payload["input"])[1]
+        question = json.loads(entry["content"])
+        answer = "可以先约一次短聊。" if question["language"] == "zh" else "ลองเริ่มคุยสั้น ๆ ดูนะ"
+        result = json.dumps({"answer": answer, "line_context": "neutral"})
+        if "input" in payload:
+            part = {"type": "output_text", "text": result}
+            return httpx.Response(200, json={"status": "completed", "output": [{"type": "message", "content": [part]}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": result}}]})
 
     @asynccontextmanager
     async def client(self, config=None):
-        # Keep other clients sharing the fixture's provider (e.g. follow-up chat) offline, too.
-        response = reply if isinstance(self, TarotWriter) else lambda request: httpx.Response(503)
+        response = chat_reply if isinstance(self, MiraChatWriter) else (
+            reply if isinstance(self, TarotWriter) else lambda request: httpx.Response(503))
         async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as transport:
             yield transport
 

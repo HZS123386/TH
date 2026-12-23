@@ -3,7 +3,8 @@ import buttonEvents from './button-events.json'
 
 type Action = 'page_open' | 'first_pick' | 'draw_complete' | 'question_submitted' | 'preview_visible'
   | 'preview_error' | 'preview_retry' | 'free_question' | 'free_reply' | 'payment_open' | 'payment_submit' | 'payment_error'
-  | 'wallet_navigation' | 'wallet_return' | 'full_visible' | 'paid_question' | 'chat_error' | 'line_open' | 'line_link'
+  | 'wallet_navigation' | 'wallet_return' | 'full_visible' | 'paid_question' | 'line_open' | 'line_link'
+  | 'free_chat_error' | 'paid_chat_error' | 'payment_refresh_check_success' | 'report_restored'
   | 'payment_check' | 'payment_check_error' | 'payment_auto_check_error' | 'button_missing' | 'delivery_rejected'
 type Button = keyof typeof buttonEvents
 type PreviewFailure = 'rate_limit' | 'provider_missing' | 'model_limit' | 'upstream' | 'validation'
@@ -221,7 +222,7 @@ export function startActivity(returnId?: string) {
 }
 
 const displayed = new Set<string>()
-export function useDisplay(event: 'preview_visible' | 'full_visible', reportId?: string) {
+export function useDisplay(event: 'preview_visible' | 'full_visible', reportId?: string, recovered = false) {
   useEffect(() => {
     if (!reportId) return
     const key = event + reportId
@@ -229,9 +230,10 @@ export function useDisplay(event: 'preview_visible' | 'full_visible', reportId?:
       if (!visit || document.hidden || displayed.has(key)) return
       displayed.add(key)
       track(event, reportId)
+      if (event === 'full_visible' && recovered) track('report_restored', reportId)
     }
     show()
     document.addEventListener('visibilitychange', show)
     return () => document.removeEventListener('visibilitychange', show)
-  }, [event, reportId])
+  }, [event, reportId, recovered])
 }

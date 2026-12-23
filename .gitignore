@@ -1,4 +1,7 @@
 **/node_modules/
+# Independent local Git repositories, each maintains its own working tree.
+/projects/tarot/
+/projects/astrology/
 **/.venv/
 **/__pycache__/
 **/.pytest_cache/

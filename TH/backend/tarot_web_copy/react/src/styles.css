@@ -1,0 +1,25 @@
+@import '../../style.css';
+@import '../../line-handoff.css';
+@import '../../home-studio.css';
+@import '../../compact-screen.css';
+@import '../../moon-studio.css';
+@import '../../atmosphere.css';
+@import '../../motion.css';
+
+@tailwind utilities;
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+/* On short screens the home content may extend beyond its viewport-sized flex container. */
+html[data-react-tarot='ready'] body:not([data-view="home"]) #root {
+  contain: layout style;
+}
+
+body.report-v12 .tarot-archive:not([open]) { display: none; }
+body.report-v12 .tarot-archive { width: min(calc(100% - 1.5rem), 30rem); color: #f6e7f2; }
+.tarot-archive::backdrop { background: #0d0913b8; }
+body:has(.tarot-archive[open]) { overflow: hidden; }

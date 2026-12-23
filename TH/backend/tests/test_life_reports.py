@@ -281,11 +281,14 @@ def sunlands_order_only(app, monkeypatch, handler):
 
 
 @pytest.mark.parametrize("environment,gateway,allowed", [
-    ("production", "https://api-prod.sunlands.com", True),
+    ("production", "https://apigw.hillstg.com", True),
+    ("production", "https://api-prod.sunlands.com", False),
     ("production", "https://api-test.sunlands.com", False),
-    ("development", "https://api-prod.sunlands.com", True),
+    ("development", "https://apigw.hillstg.com", True),
+    ("development", "https://api-prod.sunlands.com", False),
     ("development", "https://api-test.sunlands.com", True),
-    ("production", "http://api-prod.sunlands.com", False),
+    ("production", "http://apigw.hillstg.com", False),
+    ("production", "https://apigw.hillstg.com.example.test", False),
     ("development", "https://payments.example.test", False),
 ])
 def test_sunlands_gateway_is_bound_to_environment(client, environment, gateway, allowed):
@@ -449,6 +452,8 @@ def test_sunlands_channel_environment_distinguishes_unset_from_empty(monkeypatch
     from backend.app import config
     monkeypatch.setattr(config, "load_dotenv", lambda: None)
     monkeypatch.delenv("SUNLANDS_CHANNEL_CODE", raising=False)
+    monkeypatch.delenv("SUNLANDS_BASE_URL", raising=False)
+    assert Settings.from_env().sunlands_base_url == "https://apigw.hillstg.com"
     assert Settings.from_env().sunlands_channel_code is None
     for value in ("", "offline_test_channel"):
         monkeypatch.setenv("SUNLANDS_CHANNEL_CODE", value)
@@ -465,7 +470,7 @@ def test_sunlands_channel_changes_do_not_change_authentication_or_unlock(client,
                    "stuId": 12345, "totalAmount": 32, "orderDetails": [{"itemNo": "193261112000101", "itemPrice": 32}]}
     def upstream(request):
         calls.append(request)
-        assert str(request.url) == "https://api-prod.sunlands.com/tradeApi/trade/externalCreateOrder"
+        assert str(request.url) == "https://apigw.hillstg.com/tradeApi/trade/externalCreateOrder"
         assert request.headers["proxy-authorization"].startswith('hmac username="sunlands_fb_fate",')
         assert "x-consumer-username" not in request.headers
         form = parse_qs(request.content.decode(), keep_blank_values=True)
@@ -523,7 +528,7 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
     calls = []
     def upstream(request):
         calls.append(request)
-        assert str(request.url) == "https://api-prod.sunlands.com/tradeApi/trade/externalCreateOrder"
+        assert str(request.url) == "https://apigw.hillstg.com/tradeApi/trade/externalCreateOrder"
         form = parse_qs(request.content.decode(), keep_blank_values=True)
         assert form["orderType"] == ["NORMAL"] and form["termType"] == ["mobile"]
         assert "channelCode" not in form
@@ -573,7 +578,7 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
     assert "13000000000" not in saved["sunlands_order"]
     assert json.loads(saved["sunlands_order"])["mobileLast4"] == "0000"
     other = http.post("/api/life-reports", headers=HEADERS, json={"profile": PROFILE, "year": 2028}).json()
-    async def second_gateway(path, body, content_type, *, gateway=None):
+    async def second_gateway(path, body, content_type, *, gateway=None, audit=None, timeout=None):
         form = parse_qs(body.decode())
         assert form["mobile"] == ["812345678"] and form["nationCode"] == ["66"]
         request = httpx.Request("POST", payments.settings.sunlands_base_url + path, content=body)
@@ -589,6 +594,53 @@ def test_sunlands_phone_order_contract_without_payment_or_unlock(client, monkeyp
     assert "812345678" not in second_saved["sunlands_order"]
     assert receipt["errorMsg"] == "declined [redacted]"
     assert restarted.order_for(report["id"])["sunlands_order"] == saved["sunlands_order"]
+
+
+@pytest.mark.parametrize("outcome", ["connect", "unreachable", "read", "product", "invalid"])
+def test_astrology_creation_recovers_only_before_send(client, monkeypatch, sunlands_phone_response, caplog, outcome):
+    from dataclasses import replace
+    http, app, _, _ = client
+    calls = []
+    def upstream(request):
+        assert request.extensions["timeout"]["connect"] == 4 and request.extensions["timeout"]["read"] == 20
+        calls.append(request.content)
+        if outcome == "connect" and len(calls) == 1:
+            raise httpx.ConnectTimeout("offline", request=request)
+        if outcome == "unreachable" and len(calls) <= 2:
+            raise httpx.ConnectError("offline", request=request)
+        if outcome == "read":
+            raise httpx.ReadTimeout("ambiguous", request=request)
+        if outcome == "product":
+            return httpx.Response(200, json={"flag": "0", "message": "商品信息变更，请刷新页面重新确认-01"})
+        return httpx.Response(200, content=sunlands_phone_response)
+    payments = sunlands_order_only(app, monkeypatch, upstream)
+    if outcome == "invalid":
+        monkeypatch.setattr(payments, "settings", replace(payments.settings, sunlands_item_title=" "))
+    report = preview(http)
+    path = f"/api/life-reports/{report['id']}/payment"
+    def create():
+        return http.post(path, headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"})
+    first = create()
+    original = payments.order_for(report["id"])
+    if outcome == "invalid":
+        assert first.status_code == 503 and not calls and original is None
+        assert "product configuration invalid" in caplog.text
+        return
+    details = json.loads(original["sunlands_order"])
+    if outcome == "unreachable":
+        assert first.status_code == 503 and first.json()["code"] == "life_order_not_sent"
+        assert len(calls) == 2 and details["state"] == "NOT_SENT"
+        assert create().json()["reference"] == original["reference"] and len(calls) == 3
+    elif outcome == "connect":
+        assert first.status_code == 200 and len(calls) == 2 and calls[0] == calls[1]
+        assert details["beforeSendRetry"] == "ConnectTimeout"
+    else:
+        expected = "life_order_product_changed" if outcome == "product" else "life_order_needs_review"
+        assert first.json()["code"] == create().json()["code"] == expected
+        assert len(calls) == 1 and details["state"] == "UNKNOWN"
+        if outcome == "product":
+            assert "product mismatch" in caplog.text and details["failureStage"] == "product"
+    assert not payments.order_for(report["id"])["provider_order"]
 
 
 @pytest.mark.parametrize("outcome", ("timeout", "rejected", "wrong_amount", "missing_student"))
@@ -768,7 +820,7 @@ def test_sunlands_settlement_checks_pending_then_unlocks_atomically_and_survives
     assert http.post(path + "/payment/check", headers=HEADERS).json() == {"paid": True}
     saved = payments.order_for(report["id"])
     receipt = json.loads(saved["sunlands_order"])
-    assert saved["provider_order"] == "https://api-prod.sunlands.com/OFFLINE_PHONE_ORDER_001"
+    assert saved["provider_order"] == "https://apigw.hillstg.com/OFFLINE_PHONE_ORDER_001"
     assert receipt["paymentStatus"] == "PAID" and receipt["stuId"] == "12345"
     assert [check["status"] for check in receipt["paymentChecks"]] == ["PENDING", "PAID"]
     assert len(receipt["attempts"]) == 1
@@ -1076,7 +1128,8 @@ def test_sunlands_failure_receipts_are_durable_and_redacted(client, monkeypatch,
 
 
 @pytest.mark.parametrize("duplicate_field", ("orderNumber", "payNumber"))
-def test_sunlands_platform_numbers_cannot_bind_two_reports(client, monkeypatch, duplicate_field):
+@pytest.mark.parametrize("first_gateway", ("https://apigw.hillstg.com", "https://api-prod.sunlands.com"))
+def test_sunlands_platform_numbers_cannot_bind_two_reports(client, monkeypatch, duplicate_field, first_gateway):
     from psycopg.errors import UniqueViolation
     from backend.app.life_card_payments import LifeCardPayments
 
@@ -1094,6 +1147,10 @@ def test_sunlands_platform_numbers_cannot_bind_two_reports(client, monkeypatch, 
                 json={"profile": PROFILE, "year": 2028}).json()]
     first = http.post(f"/api/life-reports/{reports[0]['id']}/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"})
     assert first.status_code == 200
+    with payments.store.connect() as db:
+        db.execute("""UPDATE life_card_payments SET sunlands_gateway=%s,
+                      sunlands_order=jsonb_set(sunlands_order::jsonb,'{gateway}',to_jsonb(%s::text))::text
+                      WHERE reference=%s""", (first_gateway, first_gateway, first.json()["reference"]))
     path = f"/api/life-reports/{reports[1]['id']}"
     response = http.post(path + "/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"})
     assert response.status_code == 409 and response.json()["code"] == "life_order_needs_review"
@@ -1104,11 +1161,11 @@ def test_sunlands_platform_numbers_cannot_bind_two_reports(client, monkeypatch, 
     assert receipt["associationConflict"]["references"] == [first.json()["reference"]]
     assert receipt["attempts"][0]["failureStage"] == "association"
     assert saved["sunlands_order_number"] is None and saved["sunlands_pay_number"] is None
-    # The database, not only the API check, rejects a second binding.
+    # The database index protects one host, while the reservation above spans both hosts.
     column = "sunlands_order_number" if duplicate_field == "orderNumber" else "sunlands_pay_number"
     with payments.store.connect() as db, pytest.raises(UniqueViolation):
         db.execute(f"UPDATE life_card_payments SET sunlands_gateway=%s,{column}=%s WHERE reference=%s",
-                   (payments.settings.sunlands_base_url, "SHARED_PLATFORM_NUMBER", saved["reference"]))
+                   (first_gateway, "SHARED_PLATFORM_NUMBER", saved["reference"]))
     restarted = LifeCardPayments(payments.store, payments.settings)
     monkeypatch.setattr(app.state.life_reports, "card_payments", restarted)
     assert http.post(path + "/payment", headers=HEADERS, json={"mobile": "13000000000", "nationCode": "86"}).status_code == 409
@@ -1302,6 +1359,120 @@ def test_line_migration_preserves_reports_from_supported_revisions(postgres_url)
         assert saved["unlocked"] == 0 and 10000 <= saved["claim_code"] <= 99999
         if old_code is not None:
             assert saved["claim_code"] == old_code
+
+
+@pytest.mark.parametrize("postgres_url", ["20261209_tarot_draw_before_plan"], indirect=True)
+def test_paid_release_checks_version_and_preserves_library_data_on_rollback(postgres_url):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.exc import DBAPIError
+    from backend.app.storage import Storage
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    with pytest.raises(RuntimeError, match="migrations"):
+        store.verify_schema()
+    with store.connect() as db:
+        db.execute("INSERT INTO tarot_report_previews(report_id,input_hash,payload) VALUES ('existing','original','{}')")
+    command.upgrade(cfg, "head")
+    store.verify_schema()
+    command.downgrade(cfg, "20261209_tarot_draw_before_plan")
+    command.upgrade(cfg, "head")
+    with store.connect() as db:
+        db.execute("UPDATE tarot_report_previews SET library_meta='{}' WHERE report_id='existing'")
+    with pytest.raises(DBAPIError, match="saved library selections"):
+        command.downgrade(cfg, "20261209_tarot_draw_before_plan")
+    store.verify_schema()
+    with store.connect() as db:
+        assert db.execute("SELECT input_hash,library_meta FROM tarot_report_previews").fetchone() == {
+            "input_hash": "original", "library_meta": {}}
+
+
+@pytest.mark.parametrize("postgres_url", ["20261210_tarot_aux_delivery"], indirect=True)
+def test_paid_release_keeps_locked_draw_usage_and_delivery_on_round_trip(postgres_url):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from backend.app.storage import Storage
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    event = uuid4()
+    with store.connect() as db:
+        db.execute("""INSERT INTO tarot_draw_drafts
+            (draft_hash,revision,original_question,background,spread_id,locked_draw)
+            VALUES ('draft',1,'question','','timeline','{"cards":[1,2,3]}')""")
+        db.execute("""INSERT INTO tarot_model_usage_pending(event_id,payload) VALUES (%s,'{"fixture":1}')""", (event,))
+        db.execute("""INSERT INTO report_model_usage
+            (created,report_id,phase,stage,reading,provider,model,prompt_tokens,completion_tokens,
+             cached_tokens,usage_received,validated,usage_event_id)
+            VALUES (1,'old','test','test','test','test','test',2,3,0,1,1,%s)""", (event,))
+        db.execute("""INSERT INTO tarot_meta_reveals(pixel_id,event_id,event_time,source_path,event_name,user_data)
+            VALUES ('pixel',%s,1,'/','InitiateCheckout','{"fixture":true}')""", (event,))
+        db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards)
+            VALUES ('old','T62814','OLD-REPORT','hello','general','timeline','zh','[]')""")
+
+    for rev in ("head", "20261210_tarot_aux_delivery", "20261209_tarot_draw_before_plan", "head"):
+        if rev == "head":
+            command.upgrade(cfg, rev)
+            store.verify_schema()
+        else:
+            command.downgrade(cfg, rev)
+        with store.connect() as db:
+            assert db.execute("SELECT locked_draw FROM tarot_draw_drafts").fetchone()["locked_draw"] == {"cards": [1,2,3]}
+            assert db.execute("SELECT usage_event_id FROM report_model_usage").fetchone()["usage_event_id"] == event
+            assert db.execute("SELECT payload FROM tarot_model_usage_pending WHERE event_id=%s", (event,)).fetchone() == {
+                "payload": {"fixture": 1}}
+            assert db.execute("SELECT user_data FROM tarot_meta_reveals WHERE event_id=%s", (event,)).fetchone() == {
+                "user_data": {"fixture": True}}
+            assert db.execute("SELECT claim_code FROM tarot_receipts WHERE request_hash='old'").fetchone() == {
+                "claim_code": "T62814"}
+
+
+@pytest.mark.parametrize("postgres_url", ["20261210_tarot_aux_delivery"], indirect=True)
+def test_paid_release_refuses_partial_legacy_schema(postgres_url):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.exc import DBAPIError
+    from backend.app.storage import Storage
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    with store.connect() as db:
+        db.execute("ALTER TABLE tarot_draw_drafts RENAME COLUMN locked_draw TO unexpected")
+    with pytest.raises(DBAPIError, match="locked_draw"):
+        command.upgrade(cfg, "head")
+    with store.connect() as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone()["version_num"] == "20261210_tarot_aux_delivery"
+        db.execute("INSERT INTO alembic_version VALUES ('20261214_tarot_library_plan')")
+    with pytest.raises(RuntimeError, match="migrations"):
+        store.verify_schema()
+
+
+def test_paid_release_rollback_does_not_drop_mira_conversations(postgres_url):
+    from pathlib import Path
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy.exc import DBAPIError
+    from backend.app.storage import Storage
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.attributes["database_url"] = postgres_url
+    store = Storage(postgres_url)
+    with store.connect() as db:
+        db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,language,cards)
+                      VALUES ('fixture','T62814','MIRA-TEST','hello','general','timeline','zh','[]')""")
+        db.execute("""INSERT INTO mira_chats(request_hash,turns) VALUES ('fixture','[{"test":1}]')""")
+    with pytest.raises(DBAPIError, match="Mira chat records"):
+        command.downgrade(cfg, "20261209_tarot_draw_before_plan")
+    store.verify_schema()
+    with store.connect() as db:
+        assert db.execute("SELECT turns FROM mira_chats").fetchone()["turns"] == [{"test": 1}]
 
 
 @pytest.mark.parametrize("report_kind", ("life", "fortune"))

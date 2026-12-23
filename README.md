@@ -4,6 +4,14 @@ App、占星 H5、塔罗和共用后台都在当前仓库。脚本按自身位�
 
 在仓库根目录执行 `pnpm dev` 或 `node TH/scripts/dev.mjs`，会构建占星 H5、塔罗和 App 网页预览并启动共用后端。`pnpm dev:ready` 会跳过已有的网页构建，前端源码改动后请重新构建。配置读取 `TH/.env`，App 使用的 Flutter SDK 路径由 `FATE_FLUTTER_BIN` 指定。按 Ctrl+C 可停止本次启动的服务。
 
+### 占星与塔罗四站
+
+在总仓库运行 `pnpm build:sites`，一次构建占星 H5、32 泰铢、59 泰铢、LINE 免费领取和米拉。四个塔罗页面分别在 `TH/backend/` 下的 `tarot_web`、`tarot_web_copy`、`tarot_web_line`、`mira_web`。独立预览可使用 `node TH/scripts/dev.mjs --tarot --e2e`、`pnpm dev:t59`、`pnpm dev:line`、`pnpm dev:mira`，需要本地测试 PostgreSQL 配置。预览只用模拟模型和测试订单。
+
+占星和塔罗共用应用入口。原配置继续使用 `DATABASE_URL`。需要连接独立塔罗库时保留主库配置，额外指定 `TAROT_DATABASE_URL` 和 `TAROT_SITE`（`t32`、`t59`、`line`、`mira`）。59 站同时设置 `TAROT_WEB_COPY=true`，LINE 和米拉启用静态牌库，LINE 关闭购买。独立付费站使用 `TAROT_SUNLANDS_NOTIFY_URI` 指向 `/api/tarot/payment/sunlands/notify`，占星保留原通知入口。构建不会迁移数据库。
+
+统一客服在 32 站运行。通过 `ADMIN_TAROT_{T59,LINE,MIRA}_SUPPORT_DATABASE_URL` 配置另外三个站的客服连接，统计继续使用对应的 `ADMIN_TAROT_{T59,LINE,MIRA}_DATABASE_URL` 只读连接。遇到重码需选择站点，接单和标记发送只写入选定站点。跨站客服不能代替其他站点发起支付核查。
+
 | 目录 | 内容 |
 | --- | --- |
 | `western-astrology-h5 4/src/h5/` | 占星 H5 的 React 页面，包括出生表单、生成进度、支付与报告领取 |

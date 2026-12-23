@@ -313,31 +313,6 @@
       cardReadings:rendered, deep,
     };
   }
-  async function readTarotEvents(response, onEvent) {
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    try {
-      while (true) {
-        const {value, done} = await reader.read();
-        if (done) throw new Error('Tarot stream ended before the result');
-        buffer += decoder.decode(value, {stream:true});
-        let boundary;
-        while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-          const frame = buffer.slice(0,boundary);
-          buffer = buffer.slice(boundary+2);
-          if (!frame.startsWith('data: ')) continue;
-          const event = JSON.parse(frame.slice(6));
-          if (event.type === 'result') return event;
-          if (event.type === 'error') throw new Error(typeof event.code === 'string' ? event.code : 'upstream_unavailable');
-          onEvent(event);
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-  }
-
   async function requestOverview(report, language, fullReportTest = false, onCard, previous = {}, opening) {
     const analytics = !fullReportTest && report.analyticsId ? window.TarotAnalytics : null;
     analytics?.journey('report_requested',{},report);
@@ -359,7 +334,8 @@
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'Accept-Language': language, ...analytics?.reportHeaders(report),
           ...(!report.drawReference && hasReportId ? {'X-Tarot-Preview-Id':report.id} : {}),
-          ...(onCard && window.ReadableStream ? {Accept:'text/event-stream'} : {})},
+          ...(onCard && window.ReadableStream ? {Accept:'text/event-stream'} : {}),
+          ...(opening?.onHeadlinePart ? {'X-Tarot-Headline':'stream'} : {})},
         signal: controller.signal,
         body: JSON.stringify({
           question: report.question, spread_id: report.spreadId || 'relationship', topic: report.topic,
@@ -381,8 +357,12 @@
           throw Object.assign(new Error(code), {status:result.status});
         }
         if (!result.headers.get('content-type')?.includes('text/event-stream')) return result.json();
-        return (await readTarotEvents(result,event=>{
+        return (await window.TarotCore.readTarotEvents(result,event=>{
           const {index,text}=event;
+          if(event.type==='headline_part'){
+            if(frozenHeadline===undefined&&typeof text==='string'&&text.trim())opening?.onHeadlinePart?.(text);
+            return;
+          }
           if(event.type==='headline'){
             if(typeof text!=='string'||!text.trim())return;
             if(frozenHeadline!==undefined){
@@ -441,8 +421,11 @@
         return reading;
       }
       const previews = overview?.card_previews;
+      const titles = overview?.card_titles;
       if (overview?.language !== language || typeof overview.summary !== 'string' || !overview.summary.trim() ||
           !Array.isArray(previews) || previews.length !== report.cards.length ||
+          (titles !== undefined && (!Array.isArray(titles) || titles.length !== previews.length ||
+            titles.some(title => typeof title !== 'string' || !title.trim()))) ||
           previews.some(value => typeof value !== 'string' || !value.trim())) {
         throw new Error('Invalid overview');
       }
@@ -450,7 +433,7 @@
           [...frozen].some(([index,{text,partial}])=>partial?!previews[index].startsWith(text):previews[index]!==text))
         throw new Error('tarot_frozen_conflict');
       analytics?.journey('preview_received', {}, report);
-      return {language,summary:overview.summary,previews};
+      return {language,summary:overview.summary,previews,...(titles ? {titles} : {})};
     } catch (error) {
       if (!opening?.signal?.aborted) analytics?.journey('report_client_error', {code: error?.name === 'AbortError' ? 'preview_timeout' : 'preview_request_failed'},report);
       throw error;
@@ -504,5 +487,6 @@
     return lines.join('\n');
   }
 
-  window.TarotReading = Object.freeze({build, formatText, requestOverview, readTarotEvents});
+  window.TarotReading = Object.freeze({build, formatText, requestOverview,
+    get readTarotEvents() { return window.TarotCore.readTarotEvents; }});
 })();

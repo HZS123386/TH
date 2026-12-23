@@ -43,7 +43,7 @@ AI 预览按访客标识的哈希独立限流，默认每分钟 3 次。共享�
 
 在总仓库根目录运行 `node TH/scripts/dev.mjs --mira --local-payment-test`，打开 [米拉本地模拟钱包入口](http://127.0.0.1:5187/tarot/mira/)。此测试入口使用隔离库、模拟支付平台和固定模型样稿，样稿仅供测试展示流程。若追加 `--ai-report` 则改用真实模型，模拟到账后可能产生模型费用。
 
-正式站沿用塔罗支付配置和域名限制。启用 `TAROT_CHECKOUT_ENABLED`、静态库和现有商户配置，`TAROT_SUNLANDS_RETURN_URL` 仍指向该站的 `/tarot/`。米拉通过 `GET /api/tarot/payment?entry=mira` 读取金额及钱包，按后端配置展示 TrueMoney、LINE Pay。用户确认后才用原牌阵和独立支付凭证调用 `POST /api/tarot/payment?entry=mira`。后端将本次返回路径固定为同站 `/tarot/mira/`，原塔罗路径保持不变。
+正式站沿用塔罗支付配置和域名限制。启用 `TAROT_CHECKOUT_ENABLED`、静态库和现有商户配置，`TAROT_SUNLANDS_RETURN_URL` 仍指向该站的 `/tarot/`。米拉通过 `GET /api/tarot/payment?entry=mira` 读取金额及钱包，默认只用 TrueMoney。设置 `MIRA_LINE_PAY_ENABLED=true` 后，用户可选择 TrueMoney 或 LINE Pay，确认前不预建订单或请求钱包链接。普通塔罗的 `TAROT_LINE_PAY_ENABLED` 独立生效。关闭米拉的开关后，历史 LINE Pay 订单仍可查单。用户确认后才用原牌阵和独立支付凭证调用 `POST /api/tarot/payment?entry=mira`。后端将本次返回路径固定为同站 `/tarot/mira/`，原塔罗路径保持不变。
 
 付款前在当前标签页的会话存储中保存原问题、公开预览、对话和订单查询凭证。返回、刷新或重新切回页面时通过 `/api/tarot/payment/status?check=true` 查单。继续付款会先查原订单。其他浏览器凭钱包返回的签名令牌取回已核验报告。验款后按建单选定的语言生成一份报告。生成中每 2.5 秒读取已通过单牌校验的 `card_progress`，保留已展示的牌。仅 `paid` 且全文校验通过才展示其余模块。需人工核对时保留订单号及 LINE 联系入口。
 
@@ -68,7 +68,7 @@ AI 预览按访客标识的哈希独立限流，默认每分钟 3 次。共享�
 - 付款回归使用不带 `--ai-report` 的 5187 服务，在本目录的 PowerShell 运行 `$env:MIRA_WALLET_PORT='5187'` 后执行 `npx playwright test tests/payment.spec.ts --workers=1`。
 - 完整回归需同时启动默认 5186 和模拟钱包 5187 两个隔离服务。设置 `$env:MIRA_WALLET_PORT='5187'` 后执行 `npm test -- --workers=2 --retries=0`，同时覆盖两组用例。
 
-发布包默认排除米拉。需要包含时，先在本目录执行 `npm run build`，再在总仓库根目录为当次 `pnpm deploy:prepare` 设置 `FATE_INCLUDE_MIRA=1`。仅 `mira_web/dist/index.html` 会随包分发。后端须启用 `TAROT_STATIC_LIBRARY_ENABLED=true` 且关闭分阶段测试模式，HTTPS 下由同一站点提供页面和接口。打包不会发布到服务器。
+主站默认构建并包含米拉。首次构建前在本目录执行 `npm ci`，再在总仓库根目录运行 `pnpm deploy:prepare`。仅 `mira_web/dist/index.html` 会随包分发，其他站点可显式指定 `--without-mira`。后端须启用 `TAROT_STATIC_LIBRARY_ENABLED=true` 且关闭分阶段测试模式，HTTPS 下由同一站点提供页面和接口。打包不会发布到服务器。
 
 ## 文件位置
 

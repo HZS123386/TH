@@ -47,7 +47,7 @@ body {
 #mira-night-demo .mn-phone {
   width: min(100%, 454px);
   height: clamp(var(--mn-view-min, 560px), calc(100vh - 2 * var(--mn-gutter)), 900px);
-  height: clamp(var(--mn-view-min, 560px), calc(100dvh - 2 * var(--mn-gutter)), 900px);
+  height: clamp(var(--mn-view-min, 560px), calc(var(--mn-visible-height, 100dvh) - 2 * var(--mn-gutter)), 900px);
   grid-template-rows: auto minmax(0, 1fr);
   color-scheme: dark;
   color: var(--mn-text);
@@ -55,6 +55,23 @@ body {
   border-radius: 23px;
   box-shadow: 0 20px 52px #03060c38;
   font: 14px/1.58 var(--mn-sans);
+}
+#mira-night-demo:not([data-phase='draw']) .mn-phone {
+  container-type: size;
+}
+/* Give the composer the full height above a landscape keyboard. */
+@container (max-height: 225px) {
+  #mira-night-demo .mn-head {
+    display: none;
+  }
+  #mira-night-demo :is(.mn-chat-shell, .mn-onboarding) {
+    grid-row: 2;
+  }
+  #mira-night-demo .mn-input-dock {
+    padding-block: 4px;
+    max-height: 100%;
+    overflow-y: auto;
+  }
 }
 #mira-night-demo .mn-phone:lang(th),
 #mira-night-demo .mn-phone [lang='th'] {
@@ -166,13 +183,17 @@ body {
 }
 #mira-night-demo .mn-onboarding {
   --mn-onboarding-inset: clamp(18px, 5.3vw, 24px);
-  padding: 7px var(--mn-onboarding-inset) max(12px, env(safe-area-inset-bottom));
+  padding: 7px var(--mn-onboarding-inset) 0;
   overflow: auto;
   overscroll-behavior-y: contain;
   scrollbar-width: none;
 }
 #mira-night-demo[data-phase='draw'] .mn-onboarding {
   padding-top: 0;
+}
+#mira-night-demo[data-phase='draw'] .mn-onboarding,
+#mira-night-demo .mn-question-compose {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
 #mira-night-demo :is(.mn-draw-stage, .mn-question-stage) {
   gap: 10px;
@@ -540,6 +561,9 @@ body {
   background: radial-gradient(ellipse, #39264d80, transparent 69%);
   pointer-events: none;
 }
+#mira-night-demo .mn-form {
+  scroll-margin-block: 10px;
+}
 #mira-night-demo .mn-initial-form textarea {
   height: clamp(54px, 9dvh, 76px);
   min-height: 0;
@@ -684,6 +708,9 @@ body {
   font-weight: 720;
   text-decoration: none;
 }
+#mira-night-demo .mn-payment-methods {
+  margin-bottom: 12px;
+}
 #mira-night-demo .mn-payment-methods legend {
   padding: 0;
   margin-bottom: 6px;
@@ -707,6 +734,10 @@ body {
 #mira-night-demo .mn-payment-methods input {
   margin: 0;
   accent-color: var(--mn-aqua);
+}
+#mira-night-demo .mn-payment-methods label:focus-within {
+  outline: 2px solid #f0ce87;
+  outline-offset: 2px;
 }
 #mira-night-demo .mn-assurance {
   padding: 13px;
@@ -962,24 +993,10 @@ body {
   line-height: 1.27;
   text-align: center;
 }
-#mira-night-demo .mn-phone:lang(th) .mn-dock-actions {
-  grid-template-columns: minmax(128px, 1fr) minmax(0, 1.2fr);
-}
-#mira-night-demo .mn-dock-actions .mn-dock-line {
-  min-height: 48px;
-  padding: 5px 4px;
-  font-size: 14px;
-  font-weight: 750;
-  line-height: 1.35;
-}
-#mira-night-demo .mn-dock-line small {
-  color: var(--mn-muted);
-  font-size: 12px;
-  font-weight: 500;
-}
 #mira-night-demo .mn-dock-actions .mn-unlock {
+  min-height: 48px;
   padding-inline: 8px;
-  font-size: 12px;
+  font-size: 15px;
   font-weight: 720;
 }
 #mira-night-demo :is(.mn-primary, .mn-unlock, .mn-card-toggle, .mn-line-direct) {
@@ -1179,10 +1196,6 @@ body {
   font-size: 13px;
   font-weight: 680;
 }
-#mira-night-demo .mn-next-action b {
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
 #mira-night-demo .mn-typing {
   display: flex;
   align-items: center;
@@ -1343,13 +1356,6 @@ body {
   }
   #mira-night-demo .mn-input-dock {
     padding-inline: 11px;
-  }
-  #mira-night-demo .mn-phone:lang(th) .mn-dock-line {
-    gap: 4px;
-    font-size: 13px;
-  }
-  #mira-night-demo .mn-phone:lang(th) .mn-dock-line svg {
-    width: 19px;
   }
   #mira-night-demo .mn-route-body {
     padding-inline: 13px;

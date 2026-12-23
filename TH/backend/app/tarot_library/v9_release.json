@@ -1,0 +1,12 @@
+{
+  "version": "v9",
+  "base": "120401591cabef5e0656c8a0bde4dfd021ad62fb441f19068b4ad5c1f6c1ab4c",
+  "rules": "30bd0030004e3015964e549e5ddc52ea960bd5a7a2f0dfded7bcdc6357618901",
+  "assets": {
+    "long_term_fit_zh": "69164a574d1364d8fc67934f51bdc141d706cc6a1132ae7785dd26a6c6d61bdc",
+    "long_term_fit_th": "eead72ef2b4d5c778d8a015c8910ae41768b077931b470ec847e49cdd4dc0315",
+    "positions": "252a0c68799dcbc3b3fcb4ded4d726517dbbb3b0fc9465ff85b4ab1925ccfd75",
+    "examples": "2704488cc64d73f90cec356a9153a95b6c8184a6a1c2e4813f0eab95086aeb8a",
+    "headlines": "49cb3e06c44a5aea2f5198fe87dd0d727206948bb21a69e32021fae75ac3e1e4"
+  }
+}

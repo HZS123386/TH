@@ -156,6 +156,10 @@ const labels = {
   pending: '待处理 / 未核验',
   paid: '到账已核验',
   check_failed: '查单失败',
+  check_retrying: '查单重试中',
+  expired: '已过期未付款',
+  EXPIRED: '平台已自动撤销，实付为零',
+  product: '商品信息变更，请核对商品编号、币种和价格',
   create_failed: '建单失败',
   needs_review: '结果待核查',
   simulated: '模拟订单',
@@ -208,10 +212,14 @@ const labels = {
   parse: '回执解析异常',
   business: '网关业务异常',
   transport: '网络传输异常',
+  life_order_expired: '订单已过期且未付款',
+  life_order_not_sent: '建单请求未发出，可重试',
+  life_order_product_changed: '商品配置需要核对，请勿重复建单',
   association: '订单关联冲突',
 };
 const errors = {
   admin_tarot_line_data_unavailable: '加好友版统计暂时无法读取，请稍后重试。',
+  admin_tarot_site_unavailable: '所选站点的独立数据库未连接，暂时无法查看。请检查该站点的只读连接。',
   admin_session_service_unavailable: '后台登录服务暂时无法连接，请稍后刷新。',
   admin_permission_denied: '该账号没有访问此页面的权限。',
   admin_delivery_report_unavailable: '请先确认已加好友，并等待完整报告生成。',
@@ -244,6 +252,10 @@ const errors = {
   life_report_generating: '这份报告仍在生成中，请稍后刷新。',
   admin_line_range_invalid: '请选择有效的起止时间，结束时间须晚于开始时间。',
   admin_expired_code_not_found: '未查到已过期且仍在 7 天保留期内的登录码。',
+  admin_tarot_receipt_ambiguous: '多个站点有相同编号。请向用户确认来源站点，选择该站点后再查询。',
+  admin_tarot_site_required: '请选择订单或领取码所属站点后重新查询。',
+  admin_tarot_support_unavailable: '有站点暂时无法连接，请选择可用的站点单独查询。',
+  admin_tarot_payment_check_unavailable: '当前站点未配置独立支付核查权限。',
   admin_tarot_receipt_not_found: '未找到这个塔罗订单或领取码，请核对后重试。',
   admin_tarot_receipt_not_accepted: '请先接单，再登记已发送。',
   admin_retry_limited: '生成请求触发限额，请稍后再试。',
@@ -296,8 +308,9 @@ const state = {
   lineRange: { preset: 'today' },
   visitRange: null,
   buttonRange: null,
-  tarotFilters: {},
   natalLineFilters: {},
+  tarotFilters: {},
+  tarotProduct: 't32',
   funnelMeasure: 'people',
   funnelMetrics: null,
   overview: null,
@@ -333,7 +346,7 @@ const badge = (value, text = label(value)) => {
     ? 'success'
     : ['failed', 'stalled', 'create_failed', 'check_failed', 'unavailable'].includes(value)
       ? 'danger'
-      : ['needs_review', 'pending', 'queued', 'limited', 'unconfigured', 'running', 'investigating'].includes(
+      : ['needs_review', 'check_retrying', 'pending', 'queued', 'limited', 'unconfigured', 'running', 'investigating'].includes(
             value,
           )
         ? 'warning'
@@ -383,6 +396,7 @@ function toast(message) {
 }
 function showLogin() {
   clearTimeout(state.miraTimer);
+  clearTimeout(state.tarotAlertTimer);
   delete state.tarotFilters.mira;
   state.revision++;
   state.session = null;
@@ -531,6 +545,7 @@ function renderLineCounts(reportCounts, visitorCounts) {
   });
 }
 async function loadView({ refresh = false } = {}) {
+  clearTimeout(state.tarotAlertTimer);
   if (!state.session || !state.view) return;
   clearTimeout(state.miraTimer);
   const revision = ++state.revision,
@@ -550,7 +565,7 @@ async function loadView({ refresh = false } = {}) {
   $('#visit-funnel-controls').hidden = !hasDateRange;
   $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
   $('.funnel-measures').hidden = !isVisitFunnel;
-  $('#days').hidden = view === 'line-friend' || hasDateRange || view === 'line-friends' || Boolean(tarotViews[view]) || view === 'tarot-mira';
+  $('#days').hidden = view === 'line-friend' || view === 'line-friends' || hasDateRange || Boolean(tarotViews[view]) || view === 'tarot-mira';
   let visitRange;
   if (hasDateRange) {
     const today = beijingDay().toISOString().slice(0, 10);
@@ -600,6 +615,7 @@ async function loadView({ refresh = false } = {}) {
     let data;
     if (view === 'tarot-mira') {
       renderMiraFilters();
+      watchPaidReports('mira');
       return refreshMira();
     }
     if (view === 'overview') {
@@ -609,7 +625,7 @@ async function loadView({ refresh = false } = {}) {
     else if (view === 'line-friends') data = await api('/line-friends?' + natalLineParams());
     else if (tarotViews[view]) data = await api('/tarot-journeys?' + tarotParams(tarotViews[view]));
     else if (view === 'line-friend') data = await api('/line-friends?' + zxLineParams());
-    else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page}));
+    else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page, product: state.tarotProduct}));
     else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
     else if (view === 'sources') data = await api('/sources');
     else if (view === 'line-contacts') {
@@ -664,6 +680,7 @@ async function loadView({ refresh = false } = {}) {
   } catch (error) {
     if (revision === state.revision) {
       $('#content').innerHTML = empty('数据暂时无法读取');
+      if (view === 'tarot-h5-payment' || view === 'tarot-activity') renderTarotProducts();
       showPageError(error);
     }
   }
@@ -671,34 +688,51 @@ async function loadView({ refresh = false } = {}) {
 
 function bindTarotLookup() {
   const form = $('#tarot-receipt-lookup');
+  const sites = {t32: '32 泰铢', t59: '59 泰铢', line: '免费 LINE', mira: '米拉'};
+  const source = form.elements.namedItem('site');
+  const available = state.session.receipt_sites || [];
+  if (available.length > 1) {
+    source.add(new Option('全部站点', ''));
+    for (const site of available) source.add(new Option(sites[site], site));
+    source.hidden = false;
+  }
   const input = form.querySelector('input');
   const submit = form.querySelector('button');
   const output = $('#tarot-receipt-result');
   const deliveryLabel = receipt => receipt.sent_at != null ? '已发送' : receipt.accepted_at != null ? '待发送' : '待接单';
   const actionLabel = receipt => receipt.accepted_at == null ? '标记接单' : '标记已手工发送';
-  input.addEventListener('input', () => output.replaceChildren());
+  let revision = 0;
+  function clearResult() {
+    revision++;
+    output.replaceChildren();
+  }
+  input.addEventListener('input', clearResult);
+  source.addEventListener('change', clearResult);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submit.disabled || !form.reportValidity()) return;
     const checkPayment = event.submitter?.value === 'check-payment';
+    const site = checkPayment ? event.submitter.dataset.site : source.value;
     const code = input.value.trim().toUpperCase();
     if (!/^(?:T(?:[1-9][0-9]{4}|-(?:[0-9A-HJKMNP-TV-Z]{12}|[1-9][0-9]{5,17}))|[0-9]{12})$/.test(code)) {
       output.textContent = '请输入有效的塔罗订单号或领取码。';
       return;
     }
     const session = state.session;
-    const viewing = () => output.isConnected && state.session === session && input.value.trim().toUpperCase() === code;
+    const request = ++revision;
+    const viewing = () => output.isConnected && revision === request && state.session === session && input.value.trim().toUpperCase() === code;
     submit.disabled = true;
     output.textContent = checkPayment ? '正在向支付网关核查…' : '正在查询…';
     try {
       const receipt = await api('/line-contacts/tarot-lookup', {
-        method: 'POST', body: { code, check_payment: checkPayment },
+        method: 'POST', body: { code, site: site || null, check_payment: checkPayment },
       });
       if (!viewing()) return;
-      const rows = [];
-      const canCheckPayment = /^\d{12}$/.test(code) && Boolean(receipt.payment?.sunlands_order_number);
+      if (!available.includes(receipt.site) || (site && site !== receipt.site)) throw Error('站点信息不一致，请刷新后重新查询。');
+      const rows = [['来源站点', sites[receipt.site]]];
+      const canCheckPayment = receipt.can_check_payment && /^\d{12}$/.test(code) && Boolean(receipt.payment?.sunlands_order_number);
       const checkButton = canCheckPayment
-        ? '<button type="submit" class="button" form="tarot-receipt-lookup" value="check-payment">向网关重新核查</button>' : '';
+        ? `<button type="submit" class="button" form="tarot-receipt-lookup" data-site="${esc(receipt.site)}" value="check-payment">向网关重新核查</button>` : '';
       const checkHint = receipt.check_error
         ? `<p class="stat-hint">${esc(errors[receipt.check_error] || '暂未取得可核验的付款结果。')}</p>` : '';
       if (receipt.payment) {
@@ -761,7 +795,7 @@ function bindTarotLookup() {
             for (const control of reviewButtons) control.disabled = true;
             try {
               await api('/line-contacts/tarot-status', {method: 'POST', body: {
-                code: payment.claim_code, action: button.dataset.tarotReview, note,
+                site: receipt.site, code: payment.claim_code, action: button.dataset.tarotReview, note,
               }});
               if (viewing()) form.requestSubmit(submit);
             } catch (error) {
@@ -838,7 +872,7 @@ function bindTarotLookup() {
           action.disabled = true;
           try {
             const status = await api('/line-contacts/tarot-status', {
-              method: 'POST', body: { code: receipt.claim_code, action: receipt.accepted_at == null ? 'accept' : 'mark_sent' },
+              method: 'POST', body: { site: receipt.site, code: receipt.claim_code, action: receipt.accepted_at == null ? 'accept' : 'mark_sent' },
             });
             if (!action.isConnected || !viewing()) return;
             Object.assign(receipt, status);
@@ -904,6 +938,7 @@ function renderLineContacts(data) {
   ${state.project ? '' : `<section class="panel line-stats" aria-labelledby="tarot-lookup-title">
     <div class="data-group-heading"><h2 id="tarot-lookup-title">查询塔罗订单或领取码</h2></div>
     <form class="filters" id="tarot-receipt-lookup">
+      <select aria-label="来源站点" name="site" hidden></select>
       <div class="search"><input aria-label="塔罗订单号或领取码" placeholder="12 位订单号或 T 开头的领取码"
         autocomplete="off" spellcheck="false" maxlength="20" required></div>
       <button class="button" type="submit">查询</button>
@@ -1091,6 +1126,28 @@ const tarotActions = {
   report_client_error:'客户端请求报告失败', wallet_link_ready:'取得钱包链接', wallet_navigation:'发起钱包跳转',
   wallet_returned:'钱包返回本站', wallet_error:'钱包操作异常', line_message_copied:'成功复制领取码',
 };
+const tarotProducts = {t32:'32 泰铢', t59:'59 泰铢'};
+const tarotDomains = {t32:'fatehoro.top', t59:'fatecard.top'};
+function renderTarotProducts() {
+  const group = document.createElement('div');
+  group.className = 'tarot-products';
+  group.innerHTML = '<div role="group" aria-label="塔罗版本">' +
+    Object.entries(tarotProducts).map(([key,label]) =>
+      '<button type="button" data-product="' + key + '" aria-pressed="' + (key === state.tarotProduct) + '">' +
+      label + '<small>' + tarotDomains[key] + '</small></button>'
+    ).join('') + '</div>' + (state.overview?.environment === 'production' ? '' :
+      '<p>本机测试数据。缺少站点依据的旧测试访问不计入两站。</p>');
+  group.addEventListener('click', async event => {
+    const key = event.target.closest('button')?.dataset.product;
+    if (!key || key === state.tarotProduct) return;
+    state.tarotProduct = key;
+    state.page = 1;
+    await loadView();
+    if (state.tarotProduct === key) document.querySelector('.tarot-products [aria-pressed="true"]')?.focus({preventScroll:true});
+  });
+  $('#content').prepend(group);
+}
+
 function renderTarotActivityTotals(data) {
   const pages = tarotPages;
   const actions = {
@@ -1146,6 +1203,7 @@ function renderTarotActivityTotals(data) {
       ${table(['名称','事件','人数','次数','页面可见停留'], historical.map(([row,label]) =>
         `<tr><th scope="row">${esc(label)}</th><td>${esc(row.event)}</td><td>${number(row.people)}</td><td>${number(row.times)}</td><td>${tarotDuration(row.total_ms)}</td></tr>`), true)}
     </details>`;
+  renderTarotProducts();
   $('#previous-page').addEventListener('click', () => { state.page--; loadView(); });
   $('#next-page').addEventListener('click', () => { state.page++; loadView(); });
 }
@@ -1178,93 +1236,9 @@ const tarotStatus = (value, fallback = '未生成') => {
 };
 
 function tarotParams(mode) {
-  return new URLSearchParams({mode, page: state.page, ...(state.tarotFilters[mode] ?? {})});
-}
-
-function journeySelect(name, title, options, selected) {
-  return '<label>' + title + '<select name="' + name + '">' +
-    (Array.isArray(options) ? options : Object.entries(options)).map(([value, label]) => '<option value="' + esc(value) + '"' +
-      (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select></label>';
-}
-
-function natalLineParams() {
-  const {period = '7', start_date, end_date, ...filters} = state.natalLineFilters;
-  const today = beijingDay().getTime();
-  const day = (offset) => new Date(today - offset * 86400000).toISOString().slice(0, 10);
-  const first = {today: 0, yesterday: 1, '7': 6, '30': 29}[period];
-  const range = period === 'custom' ? {start_date, end_date}
-    : {start_date: day(first), end_date: day(period === 'yesterday' ? 1 : 0)};
-  return new URLSearchParams({...filters, ...range, page: state.page});
-}
-
-function renderNatalLineFriends(data) {
-  const filters = state.natalLineFilters;
-  const range = natalLineParams();
-  const today = beijingDay().toISOString().slice(0, 10);
-  const platforms = {facebook: 'Facebook', instagram: 'Instagram'};
-  const stepLabels = {form: '进入资料填写页', generate: '点击生成报告', preview: '看到报告预览', line: '点击添加好友'};
-  const m = data.summary;
-  const rate = (row) => tarotPercent(tarotRate(row.line_people, row.visitors));
-  const cards = [
-    ['投放访问人数', number(m.visitors)], ['投放访问人次', number(m.visits)],
-    ['报告生成成功人数', number(m.ready_people)], ['看到报告人数', number(m.preview_people)],
-    ['点击添加好友人数', number(m.line_people)], ['点击添加好友次数', number(m.line_clicks)],
-    ['添加好友按钮点击率', rate(m)], ['平均报告等待', tarotDuration(m.wait_ms)],
-  ];
-  const numeric = (values) => values.map(value => '<td class="tarot-number">' + esc(value) + '</td>').join('');
-  const counts = (times, people) => number(times) + ' / ' + number(people);
-  const sourceRows = data.sources.map(row => '<tr><th scope="row">' + esc(platforms[row.source]) + '</th>' +
-    numeric([counts(row.form_views, row.form_people), counts(row.generate_clicks, row.generate_people),
-      number(row.ready_people), counts(row.preview_views, row.preview_people), counts(row.line_clicks, row.line_people),
-      rate(row), tarotDuration(row.wait_ms), tarotDuration(row.p50_ms), tarotDuration(row.p95_ms), tarotDuration(row.reading_ms)]) + '</tr>');
-  const flowRows = data.funnel.map(step => '<tr><th scope="row">' + esc(stepLabels[step.step]) + '</th>' +
-    numeric([number(step.reached), step.lost == null ? '—' : number(step.lost), tarotPercent(step.rate),
-      tarotPercent(step.overall_rate)]) + '</tr>');
-  const visitRows = data.items.map(row => '<tr><td class="tarot-time">' + fullDate(row.visited_at) +
-    '</td><td>' + esc(platforms[row.source]) + '</td><td>' + esc(deviceLabel(row.device)) + '</td><td>' +
-    tarotStatus(row.report_state) + '</td>' + numeric([tarotDuration(row.wait_ms), tarotDuration(row.visible_ms), number(row.line_clicks)]) +
-    '<td>' + (row.line_at ? fullDate(row.line_at) : '—') + '</td><td>' + visitLink(row.visit_id) + '</td></tr>');
-  state.page = data.page;
-
-  $('#content').innerHTML =
-    '<form id="natal-line-filters" class="panel tarot-filters" aria-label="LINE 好友添加筛选">' +
-    journeySelect('period', '日期', [['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']], filters.period || '7') +
-    '<div id="tarot-custom-range" ' + (filters.period === 'custom' ? '' : 'hidden') +
-    '><label>开始日期<input type="date" name="start_date" required max="' + today + '" value="' + esc(range.get('start_date')) +
-    '"></label><label>结束日期<input type="date" name="end_date" required max="' + today + '" value="' + esc(range.get('end_date')) + '"></label></div>' +
-    journeySelect('device', '设备', {all: '全部设备', mobile: '手机', desktop: '电脑', unknown: '未知设备'}, filters.device || 'all') +
-    journeySelect('source', '投放来源', {all: '全部投放', ...platforms}, filters.source || 'all') +
-    journeySelect('conversion', '转化状态', {all: '全部', clicked: '已点击', not_clicked: '未点击'}, filters.conversion || 'all') +
-    journeySelect('sort', '排序', {recent: '最新访问', oldest: '最早访问', wait: '报告等待', stay: '页面停留'}, filters.sort || 'recent') +
-    '<button class="primary" type="submit">应用筛选</button></form>' +
-    '<section class="panel tarot-panel"><div class="panel-header"><div><h3>核心数据</h3>' +
-    '<p class="muted">按访问日期归属（北京时间）。LINE 转化统计网站按钮点击。</p></div></div><dl class="tarot-stat-grid">' +
-    cards.map(([label, value]) => '<div class="tarot-stat"><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') +
-    '</dl></section>' +
-    '<section class="panel table-panel tarot-panel"><div class="panel-header"><div><h3>行为转化漏斗</h3>' +
-    '<p class="muted">按同一次访问的先后顺序匹配，按浏览器去重。30 分钟无新记录且未到下一步才计入流失。</p></div></div>' +
-    (data.total ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'], flowRows, true) : empty('当前筛选没有访问数据')) + '</section>' +
-    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>投放来源对比</h3></div>' +
-    (sourceRows.length ? table(['平台','资料页次数 / 人数','生成点击次数 / 人数','生成成功人数','预览次数 / 人数','LINE 次数 / 人数',
-      'LINE 点击率','平均等待','P50 等待','P95 等待','平均报告阅读'], sourceRows, true) : empty('当前筛选没有投放数据')) + '</section>' +
-    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>访问明细</h3></div>' +
-    (visitRows.length ? table(['访问时间','投放来源','访问设备','报告状态','报告等待','页面停留','LINE 点击次数','最后点击 LINE','操作'], visitRows, true)
-      : empty('当前筛选没有访问记录')) +
-    '<div class="pagination"><button class="button" id="natal-line-previous" type="button" ' + (data.page <= 1 ? 'disabled' : '') +
-    '>上一页</button><span>第 ' + number(data.page) + ' / ' + number(data.last_page) + ' 页 · 共 ' + number(data.total) +
-    ' 条</span><button class="button" id="natal-line-next" type="button" ' + (data.page >= data.last_page ? 'disabled' : '') +
-    '>下一页</button></div></section>';
-
-  const form = $('#natal-line-filters');
-  form.elements.period.onchange = () => { $('#tarot-custom-range').hidden = form.elements.period.value !== 'custom'; };
-  form.onsubmit = (event) => {
-    event.preventDefault();
-    state.natalLineFilters = Object.fromEntries(new FormData(form));
-    state.page = 1;
-    void loadView();
-  };
-  $('#natal-line-previous').onclick = () => { state.page--; void loadView(); };
-  $('#natal-line-next').onclick = () => { state.page++; void loadView(); };
+  const params = new URLSearchParams({mode, page: state.page, ...(state.tarotFilters[mode] ?? {})});
+  if (mode === 'h5_payment') params.set('product', state.tarotProduct);
+  return params;
 }
 
 const miraPeriods = [['today','今天'], ['yesterday','昨天'], ['7','近 7 天'], ['30','近 30 天'], ['custom','自定义']];
@@ -1359,28 +1333,31 @@ document.addEventListener('visibilitychange', () => {
 function renderMiraMetrics(output, data) {
   const {summary:m, ledger, events} = data;
   const people = key => events?.[key]?.people ?? 0;
+  const activityCount = key => number(people(key))+' 人 · '+number(events?.[key]?.times)+' 次';
   const percent = count => tarotPercent(tarotRate(count, m.visitors));
   const start = miraDay(data.start), end = miraDay(data.end - 1);
   const stages = [
     ['访问米拉',m.visitors], ['选出第一张牌',people('first_pick')], ['选齐全部牌',people('draw_complete')],
-    ['提交问题',people('question_submitted')], ['展示免费预览',m.preview], ['打开支付弹窗',people('payment_open')],
-    ['确认或继续付款',m.submitted], ['服务端生成订单',m.buyers_started], ['核验到账',m.buyers],
+    ['提交问题',people('question_submitted')], ['展示免费预览',m.preview], ['点击支付入口',people('payment_open')],
+    ['发起或继续付款',m.submitted], ['服务端生成订单',m.buyers_started], ['核验到账',m.buyers],
   ];
   const details = [
     ['page_open','打开页面（含刷新）'],['first_pick','开始选牌'],['draw_complete','选齐全部牌'],
     ['question_submitted','提交问题（含重新提交表单）'],['preview_visible','免费预览展示'],['preview_error','预览请求失败'],
     ['preview_retry','点击重试预览'],
-    ['free_question','提交免费追问'],['free_reply','免费本地回复'],['payment_open','主动打开支付弹窗'],
-    ['payment_submit','确认或继续付款'],['payment_error','付款请求或保存出错'],
+    ['free_question','提交免费追问'],['free_reply','收到免费追问回复'],['free_chat_error','免费追问失败'],
+    ['payment_open','点击支付入口'],['payment_submit','发起或继续付款'],['payment_error','付款请求或保存出错'],
     ['payment_check','手动查询付款状态'],['payment_check_error','手动查单请求失败'],
     ['payment_auto_check_error','自动查单请求失败'],['wallet_navigation','发起钱包跳转'],
-    ['wallet_return','钱包链接返回'],['full_visible','完整报告展示'],['paid_question','提交付费追问（含重试）'],
-    ['chat_error','付费追问请求失败'],['line_open','打开 LINE 弹窗'],['line_link','点击 LINE 链接（含支付客服）'],
+    ['payment_refresh_check_success','刷新自动查单成功'],['wallet_return','钱包链接返回'],
+    ['full_visible','完整报告展示'],['report_restored','完整报告恢复成功'],
+    ['paid_question','提交付费追问（含重试）'],['paid_chat_error','付费追问失败'],
+    ['chat_error','旧版追问失败（未区分）'],['line_open','打开 LINE 弹窗'],['line_link','点击 LINE 链接（含支付客服）'],
   ];
   const buttons = {
     'line-direct':'LINE 好友链接','line-support':'支付客服链接',line:'底部 LINE 按钮','closeout-line':'追问结束页 LINE 按钮',
     checkout:'底部解锁按钮',cards:'解锁下一步建议','closeout-buy':'追问结束页解锁按钮','purchase-offer':'逐牌下方解锁按钮',
-    pay:'确认或继续付款','check-payment':'查询付款状态','retry-preview':'重试预览',
+    pay:'继续付款','check-payment':'查询付款状态','retry-preview':'重试预览',
   };
   const failureLabels = {
     rate_limit:'请求限流', provider_missing:'模型未配置', model_limit:'模型服务限流', upstream:'服务暂不可用',
@@ -1392,17 +1369,17 @@ function renderMiraMetrics(output, data) {
   const row = (name, value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
   const groupTable = (title, label, list) => `<section class="panel mira-group">
     <h2>${title}</h2><div class="table-wrap" tabindex="0" role="region" aria-label="${title}">
-      <table><thead><tr><th>${label}</th><th>访客</th><th>预览</th><th>确认付款</th><th>到账</th><th>付款率</th></tr></thead>
+      <table><thead><tr><th>${label}</th><th>访客</th><th>预览</th><th>发起付款</th><th>到账</th><th>付款率</th></tr></thead>
       <tbody>${(list || []).map(s => `<tr><th scope="row">${esc(s.day || ({facebook:'Facebook 广告',instagram:'Instagram 广告',
         ad:'其他广告',organic:'自然访问',direct:'直接访问',unknown:'未知来源'})[s.source])}</th>
         <td data-label="访客">${number(s.visitors)}</td><td data-label="预览">${number(s.preview)}</td>
-        <td data-label="确认付款">${number(s.submitted)}</td><td data-label="到账">${number(s.buyers)}</td>
+        <td data-label="发起付款">${number(s.submitted)}</td><td data-label="到账">${number(s.buyers)}</td>
         <td data-label="付款率">${tarotPercent(tarotRate(s.buyers,s.visitors))}</td></tr>`).join('')}
       </tbody></table></div></section>`;
   const flags = [
     [events?.delivery_rejected?.times,'条事件上报被拒绝'],
     ...Object.entries(data.missing_buttons || {}).map(([key,n]) => [n,'次点击未触发埋点（'+esc(buttons[key] || key)+'）']),
-    [data.gaps,'条事件序号暂缺'], [data.repeated,'条事件序号重复'], [m.no_click,'笔关联订单未收到确认付款事件'],
+    [data.gaps,'条事件序号暂缺'], [data.repeated,'条事件序号重复'], [m.no_click,'笔关联订单未收到发起付款事件'],
     [ledger.unmatched,'笔期间到账未匹配访问'], [ledger.undated,'笔期间建单已核验但缺到账时间，未计入期间实收'],
   ].filter(([count]) => count).map(([count,label]) => number(count) + ' ' + label);
   const expanded = output.querySelector('details')?.open;
@@ -1410,6 +1387,7 @@ function renderMiraMetrics(output, data) {
   const focus = Array.from(output.querySelectorAll('.table-wrap, summary')).indexOf(document.activeElement);
   output.innerHTML = `
     <div class="mira-range"><strong>${start === end ? start : start + ' 至 ' + end}</strong>
+      <span>${data.data_source === 'standalone' ? '米拉独立站' : '当前站点'}</span>
       ${data.exclude_test ? '已排除测试数据' : '<b>含测试数据，金额可能包含模拟支付</b>'}</div>
     <dl class="panel mira-summary">
       ${row('独立访客',number(m.visitors)+'<small>人</small><span>共 '+number(m.visits)+' 次访问</span>')}
@@ -1439,8 +1417,12 @@ function renderMiraMetrics(output, data) {
             ${row('建单记录',number(m.orders)+' 笔')}
             ${row('关联到账金额','฿'+money(m.amount))}
             ${row('到账后完整报告已生成',number(m.ready)+' / '+number(m.paid)+' 份')}
-            ${row('免费本地回复',number(events?.free_reply?.times)+' 次')}
+            ${row('收到免费追问回复',activityCount('free_reply'))}
+            ${row('免费追问失败',activityCount('free_chat_error'))}
             ${row('付费 AI 已回复',number(m.chatters)+' 人 · '+number(m.turns)+' 轮')}
+            ${row('付费追问失败',activityCount('paid_chat_error'))}
+            ${row('刷新自动查单成功',activityCount('payment_refresh_check_success'))}
+            ${row('完整报告恢复成功',activityCount('report_restored'))}
             ${row('点击 LINE 链接',number(people('line_link'))+' 人 · '+number(events?.line_link?.times)+' 次')}
             ${row('其中，支付客服链接',number(data.support_clicks)+' 次')}
           </dl>
@@ -1460,11 +1442,14 @@ function renderMiraMetrics(output, data) {
       <summary>操作明细与统计口径</summary>
       <p>重试预览只计点击聊天页的重试按钮。重新提交问题表单计入提交问题。失败后重试成功会保留失败次数，展示人数按访客去重。</p>
       ${failures ? `<p class="mira-preview-failures"><strong>预览失败原因</strong>　${failures}</p>` : ''}
-      <p>展示按页面在前台完成渲染计，同一页面同一报告只记一次。弹窗、钱包跳转、返回均不代表付款成功。LINE 点击无法证明已添加好友。</p>
+      <p>展示按页面在前台完成渲染计，同一页面同一报告只记一次。点击支付、钱包跳转、返回均不代表付款成功。LINE 点击无法证明已添加好友。</p>
+      <p>刷新后首次自动查到订单状态计一次成功，含待支付。手动查单、轮询和钱包回跳不计入此项。</p>
+      <p>重新打开或刷新已有订单，核验后展示完整报告才计恢复成功。已计入完整报告展示，不含钱包直接回跳或本页重新发起付款。</p>
       <p>手动查单包含点击刷新报告进度。自动查单包含钱包返回、轮询和继续付款前的查询。查单请求失败单独记录，不能据此判定付款失败。</p>
       <p>LINE 点击包含好友弹窗和支付客服入口。客服次数已计入总数。新增埋点启用前的点击和查单失败无法补算。</p>
       <p>建单包含已创建的本地订单记录。按访问统计的付款只关联建单时记录的浏览器与访问。期间实收只认服务端核验到账，未匹配到访问的款项也计入。</p>
-      <p>免费回复在浏览器生成。付费 AI 按已核验订单中保存的完整问答计轮，查询历史、失败和重放不增加轮数。</p>
+      <p>免费回复按页面收到的次数统计。付费 AI 按已核验订单中保存的完整问答计轮，查询历史、失败和重放不增加轮数。</p>
+      <p>追问失败按每次提交未收到匹配回复统计，重试成功保留原失败记录。旧版失败单列，不并入免费或付费。新增项目从启用后开始计数。</p>
       <table><thead><tr><th>操作</th><th>人数</th><th>次数</th></tr></thead><tbody>
       ${details.map(([key,label]) => `<tr><th scope="row">${label}</th><td>${number(people(key))}</td>
          <td>${number(events?.[key]?.times)}</td></tr>`).join('')}</tbody></table>
@@ -1473,6 +1458,121 @@ function renderMiraMetrics(output, data) {
     if (scrolls[i]) node.scrollTo(...scrolls[i]);
   });
   if (focus >= 0) output.querySelectorAll('.table-wrap, summary')[focus]?.focus({preventScroll:true});
+}
+
+function watchPaidReports(site) {
+  const banner = document.createElement('div');
+  banner.className = 'error-banner';
+  banner.setAttribute('role', 'alert');
+  banner.hidden = true;
+  $('#content').prepend(banner);
+  async function check() {
+    if (!state.session || !banner.isConnected) return;
+    try {
+      if (document.hidden) return;
+      const {orders} = await api('/tarot-report-alerts?site=' + encodeURIComponent(site));
+      if (!banner.isConnected) return;
+      const manual = orders.filter(order => order.manual).length;
+      const label = site === 'mira' ? '米拉' : tarotProducts[site];
+      const text = orders.length ? label + ' · 已付款未交付 ' + orders.length + ' 笔，待人工处理 ' + manual +
+        ' 笔。订单尾号 ' + orders.slice(0, 10).map(order => order.suffix).join('、') +
+        (orders.length > 10 ? ' 等' : '') + '。包含生成失败或到账超过 10 分钟仍无全文的订单，不受日期筛选影响。' : '';
+      if (banner.textContent !== text) banner.textContent = text;
+      banner.hidden = !text;
+    } catch {
+      banner.hidden = false;
+      banner.textContent = '暂时无法检查已付款报告的交付情况，将在一分钟后重试。';
+    } finally {
+      if (state.session && banner.isConnected) state.tarotAlertTimer = setTimeout(check, 60000);
+    }
+  }
+  void check();
+}
+
+function journeySelect(name, title, options, selected) {
+  return '<label>' + title + '<select name="' + name + '">' +
+    (Array.isArray(options) ? options : Object.entries(options)).map(([value, label]) => '<option value="' + esc(value) + '"' +
+      (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>').join('') + '</select></label>';
+}
+
+function natalLineParams() {
+  const {period = '7', start_date, end_date, ...filters} = state.natalLineFilters;
+  const today = beijingDay().getTime();
+  const day = (offset) => new Date(today - offset * 86400000).toISOString().slice(0, 10);
+  const first = {today: 0, yesterday: 1, '7': 6, '30': 29}[period];
+  const range = period === 'custom' ? {start_date, end_date}
+    : {start_date: day(first), end_date: day(period === 'yesterday' ? 1 : 0)};
+  return new URLSearchParams({...filters, ...range, page: state.page});
+}
+
+function renderNatalLineFriends(data) {
+  const filters = state.natalLineFilters;
+  const range = natalLineParams();
+  const today = beijingDay().toISOString().slice(0, 10);
+  const platforms = {facebook: 'Facebook', instagram: 'Instagram'};
+  const stepLabels = {form: '进入资料填写页', generate: '点击生成报告', preview: '看到报告预览', line: '点击添加好友'};
+  const m = data.summary;
+  const rate = (row) => tarotPercent(tarotRate(row.line_people, row.visitors));
+  const cards = [
+    ['投放访问人数', number(m.visitors)], ['投放访问人次', number(m.visits)],
+    ['报告生成成功人数', number(m.ready_people)], ['看到报告人数', number(m.preview_people)],
+    ['点击添加好友人数', number(m.line_people)], ['点击添加好友次数', number(m.line_clicks)],
+    ['添加好友按钮点击率', rate(m)], ['平均报告等待', tarotDuration(m.wait_ms)],
+  ];
+  const numeric = (values) => values.map(value => '<td class="tarot-number">' + esc(value) + '</td>').join('');
+  const counts = (times, people) => number(times) + ' / ' + number(people);
+  const sourceRows = data.sources.map(row => '<tr><th scope="row">' + esc(platforms[row.source]) + '</th>' +
+    numeric([counts(row.form_views, row.form_people), counts(row.generate_clicks, row.generate_people),
+      number(row.ready_people), counts(row.preview_views, row.preview_people), counts(row.line_clicks, row.line_people),
+      rate(row), tarotDuration(row.wait_ms), tarotDuration(row.p50_ms), tarotDuration(row.p95_ms), tarotDuration(row.reading_ms)]) + '</tr>');
+  const flowRows = data.funnel.map(step => '<tr><th scope="row">' + esc(stepLabels[step.step]) + '</th>' +
+    numeric([number(step.reached), step.lost == null ? '—' : number(step.lost), tarotPercent(step.rate),
+      tarotPercent(step.overall_rate)]) + '</tr>');
+  const visitRows = data.items.map(row => '<tr><td class="tarot-time">' + fullDate(row.visited_at) +
+    '</td><td>' + esc(platforms[row.source]) + '</td><td>' + esc(deviceLabel(row.device)) + '</td><td>' +
+    tarotStatus(row.report_state) + '</td>' + numeric([tarotDuration(row.wait_ms), tarotDuration(row.visible_ms), number(row.line_clicks)]) +
+    '<td>' + (row.line_at ? fullDate(row.line_at) : '—') + '</td><td>' + visitLink(row.visit_id) + '</td></tr>');
+  state.page = data.page;
+
+  $('#content').innerHTML =
+    '<form id="natal-line-filters" class="panel tarot-filters" aria-label="LINE 好友添加筛选">' +
+    journeySelect('period', '日期', [['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']], filters.period || '7') +
+    '<div id="tarot-custom-range" ' + (filters.period === 'custom' ? '' : 'hidden') +
+    '><label>开始日期<input type="date" name="start_date" required max="' + today + '" value="' + esc(range.get('start_date')) +
+    '"></label><label>结束日期<input type="date" name="end_date" required max="' + today + '" value="' + esc(range.get('end_date')) + '"></label></div>' +
+    journeySelect('device', '设备', {all: '全部设备', mobile: '手机', desktop: '电脑', unknown: '未知设备'}, filters.device || 'all') +
+    journeySelect('source', '投放来源', {all: '全部投放', ...platforms}, filters.source || 'all') +
+    journeySelect('conversion', '转化状态', {all: '全部', clicked: '已点击', not_clicked: '未点击'}, filters.conversion || 'all') +
+    journeySelect('sort', '排序', {recent: '最新访问', oldest: '最早访问', wait: '报告等待', stay: '页面停留'}, filters.sort || 'recent') +
+    '<button class="primary" type="submit">应用筛选</button></form>' +
+    '<section class="panel tarot-panel"><div class="panel-header"><div><h3>核心数据</h3>' +
+    '<p class="muted">按访问日期归属（北京时间）。LINE 转化统计网站按钮点击。</p></div></div><dl class="tarot-stat-grid">' +
+    cards.map(([label, value]) => '<div class="tarot-stat"><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('') +
+    '</dl></section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><div><h3>行为转化漏斗</h3>' +
+    '<p class="muted">按同一次访问的先后顺序匹配，按浏览器去重。30 分钟无新记录且未到下一步才计入流失。</p></div></div>' +
+    (data.total ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'], flowRows, true) : empty('当前筛选没有访问数据')) + '</section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>投放来源对比</h3></div>' +
+    (sourceRows.length ? table(['平台','资料页次数 / 人数','生成点击次数 / 人数','生成成功人数','预览次数 / 人数','LINE 次数 / 人数',
+      'LINE 点击率','平均等待','P50 等待','P95 等待','平均报告阅读'], sourceRows, true) : empty('当前筛选没有投放数据')) + '</section>' +
+    '<section class="panel table-panel tarot-panel"><div class="panel-header"><h3>访问明细</h3></div>' +
+    (visitRows.length ? table(['访问时间','投放来源','访问设备','报告状态','报告等待','页面停留','LINE 点击次数','最后点击 LINE','操作'], visitRows, true)
+      : empty('当前筛选没有访问记录')) +
+    '<div class="pagination"><button class="button" id="natal-line-previous" type="button" ' + (data.page <= 1 ? 'disabled' : '') +
+    '>上一页</button><span>第 ' + number(data.page) + ' / ' + number(data.last_page) + ' 页 · 共 ' + number(data.total) +
+    ' 条</span><button class="button" id="natal-line-next" type="button" ' + (data.page >= data.last_page ? 'disabled' : '') +
+    '>下一页</button></div></section>';
+
+  const form = $('#natal-line-filters');
+  form.elements.period.onchange = () => { $('#tarot-custom-range').hidden = form.elements.period.value !== 'custom'; };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    state.natalLineFilters = Object.fromEntries(new FormData(form));
+    state.page = 1;
+    void loadView();
+  };
+  $('#natal-line-previous').onclick = () => { state.page--; void loadView(); };
+  $('#natal-line-next').onclick = () => { state.page++; void loadView(); };
 }
 
 function renderTarotActivity(data, mode) {
@@ -1524,7 +1624,8 @@ function renderTarotActivity(data, mode) {
     (delivery.script_clicks != null ? '<p class="muted">浏览器触发 ' + number(delivery.browser_clicks) +
       ' 次，脚本模拟 ' + number(delivery.script_clicks) + ' 次，未标记 ' +
       number(delivery.clicks - delivery.browser_clicks - delivery.script_clicks) + ' 次。以上均计入点击次数。</p>' : '') +
-    (delivery.meta_linked != null ? '<p class="muted">观察到 AddToCart 编号的点击 ' + number(delivery.meta_linked) +
+    (state.tarotProduct === 't59' ? '<p class="muted">59 泰铢版已关闭 Meta 广告回传，站内支付点击照常统计。</p>'
+      : delivery.meta_linked != null ? '<p class="muted">观察到 AddToCart 编号的点击 ' + number(delivery.meta_linked) +
       ' 次，其中关联多个编号 ' + number(delivery.meta_multiple) + ' 次。未观察到编号 ' +
       number(delivery.clicks - delivery.meta_linked) + ' 次。编号仅表示浏览器观察结果，无法确认 Meta 收件。</p>' : '') +
     '<p class="muted"><strong>未关联访问的支付点击 ' + number(delivery.unlinked ?? 0) + ' 次</strong>，已计入点击次数。' +
@@ -1631,8 +1732,10 @@ function renderTarotActivity(data, mode) {
     '>下一页</button></div></section>' +
     '<details class="panel tarot-panel"><summary class="panel-header">页面、操作与按钮统计</summary>' +
     (eventRows.length ? table(['记录','人数','次数','累计可见停留','平均可见停留'],eventRows,true) : empty('没有采集到操作')) + '</details>' +
-    '<p class="data-note">' + (data.line_history || platformSelected ? '' : '本日期范围内有 ' + number(data.unknown_visits) + ' 条访问模式未知。') +
+    '<p class="data-note">' + (data.line_history || platformSelected || h5 ? '' : '本日期范围内有 ' + number(data.unknown_visits) + ' 条访问模式未知。') +
     (h5 ? '钱包返回按访客和报告去重，未关联报告的返回记录单列。预建单在点击支付后计入待支付。到账以服务端核验为准。' : '本页跟踪 LINE 好友按钮点击及次数。') + '</p>';
+  if (h5) renderTarotProducts();
+  if (h5) watchPaidReports(state.tarotProduct);
   const form = $('#tarot-filters');
   form.elements.period.addEventListener('change', () => {
     $('#tarot-custom-range').hidden = form.elements.period.value !== 'custom';
@@ -1698,7 +1801,8 @@ async function openTarotJourney(visit, measurement, reportId, mode) {
       const key = event.click_id || event.context?.click_id;
       if (!key || (!event.click_id && recordedClicks.has(key))) return '';
       const ids = event.context?.meta_event_ids || [];
-      return '<details><summary>查看点击编号 · ' + (ids.length ? ids.length + ' 个 AddToCart 编号' : '未观察到 AddToCart 编号') +
+      return '<details><summary>查看点击编号' + (state.tarotProduct === 't59' ? '' : ' · ' +
+        (ids.length ? ids.length + ' 个 AddToCart 编号' : '未观察到 AddToCart 编号')) +
         '</summary><pre>站内点击编号\n<code>' + esc(key) + '</code>' +
         ids.map(id => '\nAddToCart\n<code>' + esc(id) + '</code>').join('') + '</pre></details>';
     };
@@ -1734,7 +1838,8 @@ async function openTarotJourney(visit, measurement, reportId, mode) {
       : [['点击次数',row.line_clicks],['首次点击',tarotStamp(row.first_line)],['最后点击',tarotStamp(row.last_line)],['点击前页面',lineClick?.context?.page],
         ['从报告看到点击',tarotDuration(row.first_line && row.preview_at && row.first_line >= row.preview_at ? (row.first_line - row.preview_at)*1000 : null)]];
     $('#detail-content').innerHTML = section('基础信息', [['访问编号',row.visit_id],['访问时间',tarotStamp(row.created)],
-      ['业务模式',mode === 'h5_payment' ? 'H5 直接支付' : 'LINE 好友添加'],['设备',deviceLabel(row.device_type)],
+      ['业务模式',mode === 'h5_payment' ? tarotProducts[state.tarotProduct] + ' · ' + tarotDomains[state.tarotProduct] : 'LINE 好友添加'],
+      ...(mode === 'h5_payment' && info.site_origin ? [['访问地址',info.site_origin]] : []),['设备',deviceLabel(row.device_type)],
       ['操作系统',info.system],['访问浏览器',visitBrowser],['国家 / 地区',[info.country,info.region].filter(Boolean).join(' / ')],
       ['访问来源',tarotSource[attribution.entry] || tarotSource.unknown],['引荐来源',attribution.referrer_origin],
       ['UTM 来源',attribution.source],['UTM 媒介',attribution.medium],['广告系列',attribution.campaign_id || attribution.campaign],

@@ -9,8 +9,10 @@ from sqlalchemy.pool import NullPool
 
 
 config = context.config
-load_dotenv(Path(__file__).resolve().parents[2] / ".env")
-url = config.attributes.get("database_url") or os.environ.get("DATABASE_URL", "")
+url = config.attributes.get("database_url")
+if url is None:
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    url = os.environ.get("DATABASE_URL", "")
 if not url.startswith(("postgresql://", "postgres://")):
     raise RuntimeError("Set DATABASE_URL to the FATE PostgreSQL database.")
 database_url = make_url(url).set(drivername="postgresql+psycopg")

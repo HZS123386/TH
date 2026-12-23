@@ -21,4 +21,12 @@ def upgrade():
 
 
 def downgrade():
-    op.execute("DROP TABLE mira_chats")
+    op.execute("""
+        LOCK TABLE mira_chats IN ACCESS EXCLUSIVE MODE;
+        DO $$ BEGIN
+            IF EXISTS (SELECT 1 FROM mira_chats) THEN
+                RAISE EXCEPTION 'Cannot downgrade while Mira chat records exist';
+            END IF;
+        END $$;
+        DROP TABLE mira_chats;
+    """)

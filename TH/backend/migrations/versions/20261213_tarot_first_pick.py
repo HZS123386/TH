@@ -3,13 +3,18 @@
 from alembic import op
 
 revision = "20261213_tarot_first_pick"
-down_revision = "20261209_tarot_draw_before_plan"
+down_revision = "20261210_tarot_aux_delivery"
 branch_labels = None
 depends_on = None
 
 
 def upgrade():
     op.execute("""
+        -- Refuse a mislabeled delivery database before changing checkout constraints.
+        SELECT locked_draw FROM tarot_draw_drafts LIMIT 0;
+        SELECT usage_event_id FROM report_model_usage LIMIT 0;
+        SELECT event_id, payload, created_at FROM tarot_model_usage_pending LIMIT 0;
+        SELECT event_name, user_data, next_attempt_at FROM tarot_meta_reveals LIMIT 0;
         ALTER TABLE tarot_receipts
             ADD COLUMN pending_draw_hash TEXT,
             ALTER COLUMN claim_code DROP NOT NULL,

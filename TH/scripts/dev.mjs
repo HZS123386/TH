@@ -16,10 +16,58 @@ if (lanIndex !== -1 && !process.argv.includes('--local-payment-live')) {
   process.exit(1);
 }
 const miraOnly = process.argv.includes('--mira');
-const miraAi = process.argv.includes('--ai-report');
-if (miraAi && (!miraOnly || process.argv.includes('--e2e'))) {
-  console.error('--ai-report 只用于 --mira 本地体验，不能与 --e2e 一起使用。');
+const tarotCopy = process.argv.includes('--tarot-copy');
+const lineOnly = process.argv.includes('--line');
+if (lineOnly && (miraOnly || tarotCopy || process.argv.includes('--tarot') || process.argv.includes('--api-upstream'))) {
+  console.error('--line 只用于独立的本地免费领取预览。');
   process.exit(1);
+}
+if (tarotCopy && (miraOnly || process.argv.includes('--tarot') || process.argv.includes('--api-upstream'))) {
+  console.error('--tarot-copy 单独启动，请勿与 --mira、--tarot 或 --api-upstream 一起使用。');
+  process.exit(1);
+}
+if (process.argv.includes('--ai-report')) {
+  console.error('本地测试仅使用模拟模型，不能使用 --ai-report。');
+  process.exit(1);
+}
+const tarotOnly = lineOnly || tarotCopy || process.argv.includes('--tarot');
+const miraWallet = miraOnly && process.argv.includes('--local-payment-test');
+const localPaymentTest = !miraOnly && process.argv.includes('--local-payment-test');
+const localPaymentLive = process.argv.includes('--local-payment-live');
+const isolatedPayment = localPaymentTest || localPaymentLive;
+// Preview the new site with a fresh schema and offline wallet unless a private payment profile was selected.
+const copyPreview = tarotCopy && !isolatedPayment;
+const e2e = lineOnly || miraOnly || copyPreview || process.argv.includes('--e2e');
+const upstreamIndex = process.argv.indexOf('--api-upstream');
+const envFile = localPaymentLive ? '.env.tarot-live' : localPaymentTest ? '.env.tarot-local' : '.env';
+if (localPaymentLive && localPaymentTest) {
+  console.error('--local-payment-live 和 --local-payment-test 不能同时使用。');
+  process.exit(1);
+}
+if (isolatedPayment && (!tarotOnly || e2e || upstreamIndex !== -1)) {
+  const flag = localPaymentLive ? '--local-payment-live' : '--local-payment-test';
+  console.error(`${flag} 必须与 --tarot 或 --tarot-copy 一起使用，且不能与 --e2e 或 --api-upstream 同时使用。`);
+  process.exit(1);
+}
+let launchEnv = process.env;
+if (isolatedPayment || e2e) {
+  // Inherited project settings and libpq defaults can override the private profile.
+  const runtimeNames = new Set([
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP',
+    'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'LANG', 'LC_ALL', 'TZ',
+    'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'PATHEXT', 'PROGRAMFILES', 'PROGRAMFILES(X86)',
+  ]);
+  const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => runtimeNames.has(name.toUpperCase())));
+  try {
+    launchEnv = e2e
+      ? { ...runtimeEnv, FATE_TEST_DATABASE_URL: process.env.FATE_TEST_DATABASE_URL || '', PYTHON_DOTENV_DISABLED: '1' }
+      : { ...runtimeEnv, ...parseEnv(readFileSync(envFile, 'utf8')) };
+  } catch {
+    console.error(`无法加载 TH/${envFile}，请创建对应的本地塔罗支付配置。`);
+    process.exit(1);
+  }
+} else if (!e2e && existsSync(envFile)) {
+  loadEnvFile(envFile);
 }
 if (miraOnly) {
   const cwd = 'backend/mira_web';
@@ -32,43 +80,8 @@ if (miraOnly) {
     console.error('请在项目根目录运行 npm ci --prefix TH/backend/mira_web 安装米拉页面依赖。');
     process.exit(1);
   }
-  const result = spawnSync(process.execPath, [vite, 'build'], { cwd, stdio: 'inherit', windowsHide: true });
+  const result = spawnSync(process.execPath, [vite, 'build'], { cwd, env: launchEnv, stdio: 'inherit', windowsHide: true });
   if (result.status !== 0) process.exit(result.status ?? 1);
-}
-// Serve Mira and the real static-library API on one origin with an isolated test schema.
-const e2e = miraOnly || process.argv.includes('--e2e');
-const tarotOnly = process.argv.includes('--tarot');
-const miraWallet = miraOnly && process.argv.includes('--local-payment-test');
-const localPaymentTest = !miraOnly && process.argv.includes('--local-payment-test');
-const localPaymentLive = process.argv.includes('--local-payment-live');
-const isolatedPayment = localPaymentTest || localPaymentLive;
-const upstreamIndex = process.argv.indexOf('--api-upstream');
-const envFile = localPaymentLive ? '.env.tarot-live' : localPaymentTest ? '.env.tarot-local' : '.env';
-if (localPaymentLive && localPaymentTest) {
-  console.error('--local-payment-live 和 --local-payment-test 不能同时使用。');
-  process.exit(1);
-}
-if (isolatedPayment && (!tarotOnly || e2e || upstreamIndex !== -1)) {
-  const flag = localPaymentLive ? '--local-payment-live' : '--local-payment-test';
-  console.error(`${flag} 必须与 --tarot 一起使用，且不能与 --e2e 或 --api-upstream 同时使用。`);
-  process.exit(1);
-}
-let launchEnv = process.env;
-if (isolatedPayment) {
-  // Inherited project settings and libpq defaults can override the private profile.
-  const runtimeNames = new Set([
-    'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TMPDIR', 'TEMP', 'TMP',
-    'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'LANG', 'LC_ALL', 'TZ',
-  ]);
-  const runtimeEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => runtimeNames.has(name.toUpperCase())));
-  try {
-    launchEnv = { ...runtimeEnv, ...parseEnv(readFileSync(envFile, 'utf8')) };
-  } catch {
-    console.error(`无法加载 TH/${envFile}，请创建对应的本地塔罗支付配置。`);
-    process.exit(1);
-  }
-} else if (!e2e && existsSync(envFile)) {
-  loadEnvFile(envFile);
 }
 let remoteApi;
 if (upstreamIndex !== -1) {
@@ -118,7 +131,17 @@ if (postgresContainer) {
   }
 }
 let apiHost = '127.0.0.1';
-let apiPort = miraOnly ? (miraWallet ? '5187' : '5186') : launchEnv.SABAI_API_PORT || '8000';
+let apiPort = lineOnly ? '5188' : copyPreview ? '5189' : miraOnly ? (miraWallet ? '5187' : '5186') : launchEnv.SABAI_API_PORT || '8000';
+if (tarotCopy && localPaymentLive && lanIndex === -1) {
+  // Keep the two live checkouts on distinct origins so each returns to its own report.
+  const basePort = Number(apiPort);
+  if (!Number.isInteger(basePort) || basePort < 1024 || basePort >= 65535) {
+    console.error('--tarot-copy 真实支付需要 SABAI_API_PORT 在 1024 至 65534 之间。');
+    process.exit(1);
+  }
+  apiPort = String(basePort + 1);
+  launchEnv.TAROT_SUNLANDS_RETURN_URL = `http://${apiHost}:${apiPort}/tarot/`;
+}
 const lanArgs = [];
 let lan;
 if (lanIndex !== -1) {
@@ -141,11 +164,17 @@ if (lanIndex !== -1) {
   lanArgs.push('--no-proxy-headers', '--ssl-certfile', cert, '--ssl-keyfile', key);
 }
 const apiOnly = process.argv.includes('--api-only') || tarotOnly || miraOnly;
-if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !existsSync('backend/tarot_web/dist/index.html'))) {
-  const built = spawnSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts'], {
+const tarotIndex = lineOnly ? 'backend/tarot_web_line/dist/index.html' : tarotCopy ? 'backend/tarot_web_copy/dist/index.html' : 'backend/tarot_web/dist/index.html';
+if (tarotOnly) launchEnv = { ...launchEnv, TAROT_WEB_COPY: String(tarotCopy), TAROT_LINE_WEB: String(lineOnly) };
+const tarotBuildReady = () => tarotOnly ? existsSync(tarotIndex) :
+  ['tarot_web', 'tarot_web_copy', 'tarot_web_line', 'mira_web'].every(name => existsSync('backend/' + name + '/dist/index.html'));
+if ((!apiOnly || tarotOnly) && (!process.argv.includes('--skip-build') || !tarotBuildReady())) {
+  const buildArgs = tarotOnly ? ['node_modules/vite/bin/vite.js', 'build', '--config', 'vite.tarot.config.ts']
+    : ['scripts/build-sites.mjs'];
+  const built = spawnSync(process.execPath, buildArgs, {
     env: launchEnv, stdio: 'inherit', windowsHide: true,
   });
-  if (built.status !== 0 || !existsSync('backend/tarot_web/dist/index.html')) {
+  if (built.status !== 0 || !tarotBuildReady()) {
     console.error('无法构建塔罗页面，请检查 TH 的前端依赖。');
     process.exit(1);
   }
@@ -187,7 +216,8 @@ const children = [
   spawn(
     python,
     e2e ? ['-m', 'backend.tests.postgres_fixture', apiPort,
-      ...(miraOnly ? ['--mira'] : []), ...(miraAi ? ['--ai-report'] : []),
+      ...(tarotOnly ? [lineOnly ? '--line' : tarotCopy ? '--tarot-copy' : '--tarot'] : []),
+      ...(miraOnly ? ['--mira'] : []),
       ...(miraWallet ? ['--local-payment-test'] : [])] : [
       '-m',
       'uvicorn',

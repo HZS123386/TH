@@ -25,6 +25,8 @@ VISITOR_HEADER = "X-Tarot-Visitor"
 VISIT_TOTAL_HEADER = "X-Tarot-Visit-Total"
 VISITOR_PATTERN = r"^[a-f0-9]{32}$"
 META_MAX_EVENT_AGE = 7 * 24 * 60 * 60
+PAID_HOSTS = {"fatehoro.top": "t32", "www.fatehoro.top": "t32",
+              "fatecard.top": "t59", "www.fatecard.top": "t59"}
 
 TarotPage = Literal["home", "spread", "draw", "reflection", "report_loading", "report", "report_full",
                     "report_error", "archive", "line_receipt", "chat", "guide", "privacy", "checkout", "wallet_return"]
@@ -190,6 +192,7 @@ class MiraObservation(Input):
     event: Literal["page_open", "first_pick", "draw_complete", "question_submitted", "preview_visible",
                    "preview_error", "preview_retry", "free_question", "free_reply", "payment_open", "payment_submit",
                    "wallet_navigation", "wallet_return", "full_visible", "paid_question", "chat_error",
+                   "free_chat_error", "paid_chat_error", "payment_refresh_check_success", "report_restored",
                    "line_open", "line_link", "payment_error", "payment_check", "payment_check_error",
                    "payment_auto_check_error", "button_missing", "delivery_rejected"]
     report_id: str | None = Field(default=None, pattern=r"^MIRA-[A-Z0-9-]{1,43}$")
@@ -313,7 +316,7 @@ def tarot_origin(request: Request, *, require_https: bool) -> str:
     return origin
 
 
-def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str, meta_access_token: str,
+def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str, meta_access_token: str, paid_product: str,
                           mode_for_origin=None, internal_visitors=frozenset()):
     router = APIRouter(tags=["Tarot"])
 
@@ -325,6 +328,9 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
         visitor: str = Header(alias=VISITOR_HEADER, pattern=VISITOR_PATTERN),
     ):
         origin = tarot_origin(request, require_https=require_https)
+        host_product = PAID_HOSTS.get(request.url.hostname)
+        if host_product and host_product != paid_product:
+            raise HTTPException(403, "tarot_origin_rejected")
 
         visitor_hash = store.hash(visitor)
         device_type = device_from_headers(request.headers, distinguish_tablets=True) or "unknown"
@@ -342,6 +348,7 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
         agent = request.headers.get("user-agent", "")
         browser = tarot_browser(agent) if opening_ids or any(e.event == "button:payment_open" for e in entries) else None
         mode = mode_for_origin(origin) if mode_for_origin else None
+        product = {"product": host_product or paid_product} if mode == "h5_payment" else {}
         now = time.time()
         rows = []
         for entry in entries:
@@ -352,12 +359,13 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
             scope = body.event_context.get(entry.id) if body.session_id else None
             occurred = activity_timestamp(scope, now)
             context = entry.model_dump(mode="json", exclude_none=True, exclude={"id", "event", "report_id", "visible_ms"})
+            context.update(product)
             delivery = entry.event in PAYMENT_ACTIVITY
             if delivery:
                 context["test"] = is_test
                 if scope and scope.click_trigger:
                     context["click_trigger"] = scope.click_trigger
-                if scope and scope.meta_event_ids:
+                if paid_product != "t59" and scope and scope.meta_event_ids:
                     context["meta_event_ids"] = list(dict.fromkeys(scope.meta_event_ids))
             if scope and scope.page:
                 context["page"] = scope.page
@@ -379,13 +387,15 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
                     ("ipad", "iPadOS"), ("windows", "Windows"), ("macintosh", "macOS"), ("linux", "Linux")) if marker in agent), None)
                 country = request.headers.get("cf-ipcountry", "")
                 region = request.headers.get("cf-region-code", "")
-                info = {"attribution": body.attribution.for_visit(origin) if body.attribution else None,
+                info = {**product, "attribution": body.attribution.for_visit(origin) if body.attribution else None,
                         "browser": browser, "browser_rules": 2, "system": system,
                         "test": is_test,
                         "country": country if len(country) == 2 and country.isascii() and country.isupper() and country.isalpha()
                         and country not in {"XX", "T1"} else None,
                         "region": region if len(region) <= 8 and region.replace("-", "").isascii()
                         and region.replace("-", "").isalnum() else None}
+                if product:
+                    info["site_origin"] = origin
                 db.execute("""
                     INSERT INTO tarot_activity (id,visitor_hash,event,session_id,device_type,conversion_mode,context,occurred_at)
                     VALUES (%s,%s,'session_opened',%s,%s,%s,%s,%s) ON CONFLICT (id) DO NOTHING
@@ -419,19 +429,21 @@ def tarot_activity_router(store: Storage, *, require_https: bool, pixel_id: str,
                 # Only a newly stored visit can increment the total, even on concurrent retries.
                 result = db.execute("""
                     WITH new_visits AS (
-                        INSERT INTO tarot_activity (id, visitor_hash, event, device_type, session_id)
-                        SELECT id, %s, 'visit', %s, %s FROM unnest(%s::uuid[]) AS visits(id) ORDER BY id
+                        INSERT INTO tarot_activity (id, visitor_hash, event, device_type, session_id, context)
+                        SELECT id, %s, 'visit', %s, %s, %s::jsonb FROM unnest(%s::uuid[]) AS visits(id) ORDER BY id
                         ON CONFLICT (id) DO NOTHING RETURNING id
                     )
                     UPDATE tarot_visit_total
                     SET total = total + (SELECT COUNT(*) FROM new_visits)
                     WHERE singleton RETURNING total
-                """, (visitor_hash, device_type, body.session_id, visit_ids)).fetchone()
+                """, (visitor_hash, device_type, body.session_id, Jsonb(product) if product else None, visit_ids)).fetchone()
                 response.headers[VISIT_TOTAL_HEADER] = str(result["total"])
 
     @router.post(META_REVEAL_PATH, status_code=204, response_class=Response)
     def record_meta_reveal(body: TarotMetaReveal, request: Request):
         origin = tarot_origin(request, require_https=require_https)
+        if paid_product == "t59" or PAID_HOSTS.get(request.url.hostname) == "t59":
+            raise HTTPException(410, "tarot_meta_disabled")
         if meta_opted_out(request):
             raise HTTPException(403, "tarot_meta_opted_out")
         if body.pixel_id != pixel_id or not meta_access_token:

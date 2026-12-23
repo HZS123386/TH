@@ -55,7 +55,7 @@ def seed(app):
                         int(index in (1, 3, 4, 5, 7)), now - 1 if index == 7 else 0))
         for index, (merchant, gateway, status, provider) in enumerate([
             ("sunlands:test", "https://api-prod.sunlands.com", "PAID", "verified-live"),
-            ("sunlands:test", "https://api-prod.sunlands.com", "NOT_CHECKED", None),
+            ("sunlands:test", "https://apigw.hillstg.com", "NOT_CHECKED", None),
             ("local_demo", None, None, "simulation"),
             ("sunlands:test", "https://api-test.sunlands.com", "PAID", "verified-sandbox"),
         ], 1):
@@ -113,6 +113,7 @@ def test_admin_data_requires_separate_login_and_static_page_has_no_business_data
     assert http.get("/api/admin/page-diagnostics").status_code == 403
     assert http.get("/api/admin/tarot-activity").status_code == 403
     assert http.get("/api/admin/tarot-mira").status_code == 403
+    assert http.get("/api/admin/tarot-report-alerts?site=mira").status_code == 403
     assert http.get("/api/admin/report-buttons").status_code == 403
 
 
@@ -1332,6 +1333,27 @@ def test_retry_cannot_grant_free_access_even_in_development(admin):
     assert action(http, headers, "report-5", "check_payment").status_code == 409
 
 
+def test_astrology_order_states_distinguish_expiry_deferred_and_review(admin):
+    http, app = admin
+    login(http)
+    for status, values, issues in (
+        ("expired", {"paymentStatus": "EXPIRED"}, 0),
+        ("check_retrying", {"paymentStatus": "PENDING", "checkRetry": True}, 0),
+        ("check_failed", {"paymentStatus": "CHECK_FAILED"}, 1),
+        ("create_failed", {"state": "NOT_SENT"}, 1),
+        ("needs_review", {"state": "UNKNOWN", "failureStage": "product"}, 1),
+    ):
+        with app.state.store.connect() as db:
+            db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE report_id='report-2'",
+                       (json.dumps({"createdAt": time.time()-60, "state": "CREATED", **values}),))
+        row = http.get("/api/admin/reports/report-2").json()["payment"][0]
+        assert row["status"] == status
+        metrics = http.get("/api/admin/overview?days=30").json()["metrics"]
+        assert metrics["order_issues"] == issues and metrics["paid"] == 1 and metrics["revenue"] == 3000
+        items = http.get("/api/admin/records/issues?days=30").json()["items"]
+        assert sum(item["category"] == "payment" for item in items) == issues
+
+
 def test_check_uses_existing_order_and_original_confirmation_without_order_creation(admin, monkeypatch):
     http, app = admin
     headers = login(http)
@@ -1656,6 +1678,8 @@ def test_tarot_mira_visit_delivery_and_verified_ledger(admin):
             if i == 0:
                 db.execute("INSERT INTO mira_chats(request_hash,turns) VALUES(%s,'[{},{}]')", (key,))
             gateway = "https://api-prod.sunlands.com" if i != 6 else "https://api-test.sunlands.com"
+            if i in (0, 3):
+                gateway = "https://apigw.hillstg.com"
             details = {"paymentStatus": "PAID", "paidAt": now}
             if i in (0, 1, 2, 6):
                 details.update(miraChatLimit=5, miraVisit={"id": visit, "visitor": app.state.store.hash(visitor), "test": i == 2})
@@ -1684,6 +1708,16 @@ def test_tarot_mira_visit_delivery_and_verified_ledger(admin):
     assert legacy["unattributed_payments"]["references"] == ["012345678913"]
     assert legacy["summary"]["visits"] == legacy["unknown_visits"] == 0
     assert http.get("/api/admin/tarot-activity").json()["visits"]["total"] == 0
+    alerts = "/api/admin/tarot-report-alerts?site="
+    assert http.get(alerts + "mira").json()["orders"] == []
+    with app.state.store.connect() as db:
+        db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                      '{paidAt}', to_jsonb(%s::double precision))::text WHERE network='synthetic'""", (now-610,))
+    assert {p["suffix"] for p in http.get(alerts + "mira").json()["orders"]} == {"678910", "678914", "678915"}
+    assert [p["suffix"] for p in http.get(alerts + "t32").json()["orders"]] == ["678913"]
+    with app.state.store.connect() as db:
+        db.execute("UPDATE tarot_receipts SET paid_reading='{}' WHERE request_hash='synthetic-0'")
+    assert {p["suffix"] for p in http.get(alerts + "mira").json()["orders"]} == {"678914", "678915"}
 
 
 def test_tarot_draw_save_failure_replayed_once_without_a_payment_click(admin):
@@ -1823,6 +1857,137 @@ def test_mira_activity_midnight_clock_correction_and_rejections(admin):
         db.execute("UPDATE tarot_activity SET context=context || '{\"test\":true}'::jsonb WHERE event='mira:visit'")
     assert http.get(api).json()["summary"]["visitors"] == 0
     assert http.get(api + "?exclude_test=false").json()["summary"]["visits"] == 2
+
+
+def test_paid_tarot_products_separate_visits_revenue_exports_and_meta(admin, postgres_url, monkeypatch):
+    original, app = admin
+    login(original)
+    # Both preview services use the same isolated wallet database.
+    monkeypatch.setattr(app.state.h5_admin.settings, "tarot_payment_test_mode", True)
+    copy_app = create_app(Settings(database_url=postgres_url, app_env="production", tarot_web_copy=True,
+                                   tarot_meta_capi_access_token="synthetic"))
+    monkeypatch.setattr("backend.app.tarot_analytics.send_meta_event", lambda *_: pytest.fail("T59 reveal"))
+    origin = "https://fatecard.top"
+    headers = {"X-Tarot-Visitor": uuid4().hex, "Origin": origin}
+    visits = {}
+    now = time.time()
+    with TestClient(copy_app, base_url=origin) as copy:
+        response = copy.post("/api/tarot/pixel/reveal", headers=headers, json={
+            "pixel_id": "4517930138423951", "event_id": uuid4().hex, "source_path": "/tarot/"})
+        assert response.status_code == 410
+        for price, client in [(32, original), (59, copy)]:
+            origin = "https://fatehoro.top" if price == 32 else "https://fatecard.top"
+            headers["Origin"] = origin
+            other = copy if price == 32 else original
+            assert other.post(origin + "/api/tarot/activity", headers=headers, json={
+                "session_id": uuid4().hex, "observations": [{"id": uuid4().hex, "event": "visit"}]
+            }).status_code == 403
+            report = f"MIRA-PRODUCT-{price}"
+            session, measurement = uuid4().hex, uuid4().hex
+            visits[price] = session
+            events = [{"event": "visit"}, {"event": "measurement_start", "path": "question_first"},
+                      {"event": "question_submitted", "question": f"question-{price}"},
+                      {"event": "report_requested"}, {"event": "preview_visible", "report_id": report, "duration_ms": price},
+                      {"event": "button:payment_open"}, {"event": "wallet_navigation"}]
+            for event in events:
+                event["id"] = uuid4().hex
+            body = {"session_id": session, "observations": events, "event_context": {
+                event["id"]: {"measurement_id": measurement, "report_id": report,
+                              "timestamp_ms": round((now - 60 + i)*1000), "meta_event_ids": ["mock-click"]}
+                for i, event in enumerate(events[1:])}}
+            for _ in range(2):
+                stored = client.post(origin + "/api/tarot/activity", headers=headers, json=body)
+                assert stored.status_code == 204, stored.text
+            # Visits without orders must also be counted in the correct product.
+            for _ in range(1 if price == 32 else 2):
+                assert client.post(origin + "/api/tarot/activity", headers=headers, json={
+                    "session_id": uuid4().hex, "observations": [{"id": uuid4().hex, "event": "visit"}]
+                }).status_code == 204
+            with app.state.store.connect() as db:
+                db.execute("""INSERT INTO tarot_receipts(request_hash,claim_code,report_id,question,topic,spread_id,
+                              language,cards,checkout_requested) VALUES(%s,%s,%s,'test','general','universal','zh','[]',true)
+                           """, (report, f"T482{price}", report))
+                db.execute("""INSERT INTO life_card_payments(reference,tarot_receipt_hash,network,merchant,amount,
+                              provider_order,sunlands_order,sunlands_gateway,sunlands_order_number)
+                              VALUES(%s,%s,'test','sunlands:test',%s,%s,%s,'https://api-prod.sunlands.com',%s)""",
+                           (f"{price:012d}", report, price*100, "https://api-prod.sunlands.com/" + report,
+                            json.dumps({"productNo": "1932612160015" if price == 59 else "1932612160016",
+                                        "paymentStatus": "PAID", "paidAt": now, "tarotWallet": {"metaPurchase": {
+                                "userData": {"client_user_agent": "fixture"}, "sourceUrl": origin + "/tarot/"}}}), report))
+    url = "/api/admin/tarot-journeys"
+    for price, other, count in [(32, 59, 2), (59, 32, 3)]:
+        params = {"mode": "h5_payment", "product": f"t{price}"}
+        data = original.get(url, params=params).json()
+        assert data["summary"]["visits"] == count and data["summary"]["visitors"] == 1
+        assert data["summary"]["paid_amount"] == price*100 and data["summary"]["paid"] == 1
+        assert data["payment_delivery"]["clicks"] == 1
+        assert data["payment_delivery"]["meta_linked"] == int(price == 32)
+        assert data["unattributed_payments"]["count"] == 0
+        assert original.get(url + "/" + visits[other], params=params).status_code == 404
+        detail = original.get(url + "/" + visits[price], params=params).json()
+        assert detail["visits"][0]["question"] == f"question-{price}"
+        assert detail["visits"][0]["visit_info"]["site_origin"] == (
+            "https://fatehoro.top" if price == 32 else "https://fatecard.top")
+        assert any(e["event"] == "payment_verified" for e in detail["timeline"])
+        totals = original.get("/api/admin/tarot-activity", params={"product": f"t{price}"}).json()
+        assert totals["visits"]["total"] == count
+        assert next(b["times"] for b in totals["buttons"] if b["id"] == "payment_open") == 1
+        excel = original.get(url + "/export", params=params)
+        assert f"-t{price}.xlsx" in excel.headers["content-disposition"]
+        with ZipFile(BytesIO(excel.content)) as workbook:
+            sheet = workbook.read("xl/worksheets/sheet1.xml").decode()
+            assert f"question-{price}" in sheet and f"question-{other}" not in sheet
+    assert original.get(url + "?mode=line_friend&product=t59").status_code == 422
+    assert original.get(url + "?mode=h5_payment&product=t99").status_code == 422
+    assert original.get(url + "?mode=h5_payment").json()["summary"]["paid_amount"] == 3200
+    with app.state.store.connect() as db:
+        db.execute("UPDATE tarot_activity SET context=context-'product' WHERE context ? 'product'")
+    assert original.get(url + "?mode=h5_payment&product=unknown").status_code == 422
+    assert original.get(url + "?mode=h5_payment&product=all").status_code == 422
+    for price in (32, 59):
+        old = original.get(url + f"?mode=h5_payment&product=t{price}").json()
+        assert old["summary"]["visits"] == 1 and old["summary"]["paid_amount"] == price*100
+    payments = app.state.life_reports.card_payments
+    monkeypatch.setattr(payments.settings, "sunlands_app_key", "test")
+    assert payments.settings.sunlands_base_url == "https://apigw.hillstg.com"
+    assert [o["amount"] for o in payments._claim_tarot_purchases()] == [3200]
+
+
+def test_tarot_site_databases_isolate_historical_visits_without_orders(admin, monkeypatch):
+    client, app = admin
+    login(client)
+    settings = app.state.h5_admin.settings
+    target = "/api/admin/tarot-journeys"
+    query = "?mode=h5_payment&product=t59"
+    for url in ("", settings.database_url):
+        monkeypatch.setattr(settings, "admin_tarot_t59_database_url", url)
+        for endpoint in (target + query, target + "/export" + query, "/api/admin/tarot-activity?product=t59"):
+            assert client.get(endpoint).status_code == 503
+    # Separate PostgreSQL schemas exercise the same read-only queries as independent databases.
+    with isolated_database() as t59_url:
+        monkeypatch.setattr(settings, "admin_tarot_t59_database_url", t59_url)
+        assert client.get(target + query).status_code == 503  # production requires the dedicated database name
+        monkeypatch.setattr(settings, "app_env", "development")
+        sessions = {}
+        for price, store in [(32, app.state.store), (59, Storage(t59_url))]:
+            sessions[price] = uuid4()
+            with store.connect() as db:
+                for event in ("session_opened", "visit", "measurement_start", "question_submitted", "button:payment_open"):
+                    db.execute("""INSERT INTO tarot_activity(id,visitor_hash,event,session_id,measurement_id,conversion_mode,
+                                  context,occurred_at) VALUES(%s,'same-browser',%s,%s,%s,'h5_payment',%s,now())""",
+                               (sessions[price] if event == "session_opened" else uuid4(), event, sessions[price],
+                                sessions[price], json.dumps({"test": False, "question": f"old-{price}", "path": "draw_first"})))
+        for price, other in [(32, 59), (59, 32)]:
+            query = f"?mode=h5_payment&product=t{price}"
+            data = client.get(target + query).json()
+            assert data["summary"]["visits"] == data["payment_delivery"]["clicks"] == 1
+            assert data["items"][0]["question"] == f"old-{price}"
+            assert client.get(f"{target}/{sessions[other]}" + query).status_code == 404
+            assert client.get(f"{target}/{sessions[price]}" + query).status_code == 200
+            assert client.get(f"/api/admin/tarot-activity?product=t{price}").json()["visits"]["total"] == 1
+            with ZipFile(BytesIO(client.get(target + "/export" + query).content)) as workbook:
+                sheet = workbook.read("xl/worksheets/sheet1.xml").decode()
+                assert f"old-{price}" in sheet and f"old-{other}" not in sheet
 
 
 def test_tarot_journey_modes_filters_and_excel_share_the_same_cohort(admin):

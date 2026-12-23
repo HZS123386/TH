@@ -29,6 +29,16 @@ def setup_profile(client):
     return headers
 
 
+def test_explicit_migration_database_skips_project_dotenv(monkeypatch, request):
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("A migration with an explicit test database tried to load project settings")
+
+    monkeypatch.setattr("dotenv.load_dotenv", unexpected_load)
+    url = request.getfixturevalue("postgres_url")
+    with TestClient(create_app(Settings(database_url=url))) as http:
+        assert http.get("/health").json()["status"] == "ok"
+
+
 def test_health_and_auth(client):
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/api/profile").status_code == 401
@@ -194,6 +204,7 @@ def test_body_limit_and_rate_limit(client):
 
 @pytest.mark.parametrize("language", ["zh", "th"])
 def test_report_burst_limit_preserves_payment_limits(postgres_url, monkeypatch, language):
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     monkeypatch.setenv("LIFE_REQUESTS_PER_MINUTE", "120")
     settings = Settings.from_env()
     assert settings.life_requests_per_minute == 120

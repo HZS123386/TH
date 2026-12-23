@@ -14,7 +14,7 @@ export const projectRoot=path.resolve(path.dirname(fileURLToPath(import.meta.url
 export const flutterRoot=path.join(projectRoot,'web-client');
 const cached=path.join(homedir(),'.cache','fate-sdk','flutter','bin','flutter.bat');
 const localEnv=path.resolve(projectRoot,'..','TH','.env');
-const localH5Sdk=existsSync(localEnv)?parseEnv(readFileSync(localEnv,'utf8')).FATE_H5_FLUTTER_BIN:undefined;
+const localH5Sdk=process.env.PYTHON_DOTENV_DISABLED!=='1'&&existsSync(localEnv)?parseEnv(readFileSync(localEnv,'utf8')).FATE_H5_FLUTTER_BIN:undefined;
 const binary=process.env.FATE_H5_FLUTTER_BIN||localH5Sdk||process.env.FATE_FLUTTER_BIN||(process.platform==='win32'&&existsSync(cached)?cached:'flutter');
 // Use the SDK's Dart analyzer so Unicode repository paths keep working.
 export function flutter(args){return new Promise((resolve,reject)=>{const tool=args[0]==='analyze'?path.join(path.dirname(binary),process.platform==='win32'?'dart.bat':'dart'):binary;const quote=value=>`'${String(value).replaceAll("'","''")}'`;const command=`& ${quote(tool)} ${args.map(quote).join(' ')}; exit $LASTEXITCODE`;const child=process.platform==='win32'?spawn('powershell.exe',['-NoProfile','-NonInteractive','-Command',command],{cwd:flutterRoot,stdio:'inherit',windowsHide:true}):spawn(tool,args,{cwd:flutterRoot,stdio:'inherit'});child.on('error',reject);child.on('exit',code=>code===0?resolve():reject(Error(`SDK tool exited with ${code}`)));});}

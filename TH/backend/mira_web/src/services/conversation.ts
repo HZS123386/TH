@@ -29,6 +29,8 @@ function readConversation(): Conversation | undefined {
     for (const turn of turns) {
       if (turn.kind === 'question') {
         if (typeof turn.text !== 'string' || typeof turn.answered !== 'boolean' || turn.offset !== questions++) return
+        if (turn.language !== undefined && !['th', 'zh'].includes(turn.language)) return
+        if (turn.answer !== undefined && (typeof turn.answer !== 'string' || !turn.answer.trim() || turn.answer.length > 2400)) return
       } else if (turn.kind !== 'cards' || !Number.isInteger(turn.released) || turn.released < 0 || turn.released > cards.length) return
     }
     if (questions <= freeChatLimit) return saved
