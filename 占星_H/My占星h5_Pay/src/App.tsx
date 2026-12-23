@@ -409,7 +409,7 @@ export function App({ continuedWallet }: { continuedWallet?: string } = {}) {
           )}
           {visiblePage === 'report' && lineContact && <div className="py-8">{lineContact}</div>}
           {showPaidGift && remote.reading?.claim && reportId &&
-            <PaymentGiftDialog key={reportId} paid language={reportLanguage} reportId={reportId}
+            <PaymentGiftDialog key={`paid-gift:${reportId}`} paid language={reportLanguage} reportId={reportId}
               claim={remote.reading.claim} onDismiss={() => {
                 trackUi('paid_gift_dismiss');
                 setDismissedGift(reportId);
