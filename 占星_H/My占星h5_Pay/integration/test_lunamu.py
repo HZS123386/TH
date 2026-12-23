@@ -118,7 +118,7 @@ def create_complete_book(postgres_url, transport, monkeypatch, answers=GOALS_ONL
         assert fresh["method"]["model"] == "gpt-preview"
         assert fresh["preview_generation_progress"]["percent"] == 100
         assert fresh["method"]["name"] == fresh["chart"]["engine"] == "RoxyAPI Western Astrology"
-        assert len(natal_calls) == 2
+        assert len(natal_calls) == 3  # One bounded retry during the initial 503, then a fresh chart.
         forecast.assert_not_awaited()
         assert fresh["natal"]["highlight"] == prose and fresh["natal"]["full"] is None
         free, core = fresh["natal"]["preview"]
@@ -171,7 +171,7 @@ def create_complete_book(postgres_url, transport, monkeypatch, answers=GOALS_ONL
         assert timing["source"] == "RoxyAPI forecast/transits" and timing["timezone"] == "UTC"
         assert timing["events"][0]["body"] == "Jupiter" and timing["events"][0]["orb"] == .1
         forecast.assert_awaited_once()
-        assert len(natal_calls) == 2
+        assert len(natal_calls) == 3
         detail = delivered["natal"]["full"][2]["lunamu_detail"]
         assert "reflection" not in delivered["natal"]["full"][0]["lunamu_voice"]
         assert set(detail["areas"]) == {"love", "work", "money", "self"} and detail["week"]["act"] == prose
@@ -548,6 +548,90 @@ def test_lunamu_meta_dedup_and_privacy(postgres_url, monkeypatch):
         assert len(recorded) == 1 and recorded[0]["event_name"] == "AddToCart"
         assert recorded[0]["event_source_url"] == origin + "/zx/"
         assert set(recorded[0]["user_data"]) <= {"client_user_agent", "client_ip_address", "fbp", "fbc"}
+
+
+@pytest.mark.parametrize("lang", ["th", "zh"])
+def test_chart_retry_and_rate_limited_preview_reuse_the_original_report(postgres_url, transport, monkeypatch, lang):
+    config = settings(postgres_url)
+    config.providers["openai"] = ProviderConfig("test", "https://model.example/v1", "gpt-full")
+    config.life_preview_openai_model = "gpt-preview"
+    original = AsyncClient.stream
+    attempts = []
+
+    @asynccontextmanager
+    async def stream(client, method, url, **kwargs):
+        req = httpx.Request(method, url)
+        if url.endswith("/natal-chart") and not attempts:
+            attempts.append("malformed")
+            yield httpx.Response(200, request=req, text="{")
+        elif url.endswith("/chat/completions"):
+            attempts.append(kwargs["json"]["model"])
+            yield httpx.Response(429, request=req, headers={"Retry-After":"60"}, json={"error":{"code":"rate_limit_exceeded"}})
+        else:
+            async with original(client, method, url, **kwargs) as result:
+                yield result
+
+    monkeypatch.setattr(AsyncClient, "stream", stream)
+    headers = {**HEADERS, "Idempotency-Key": str(uuid4())}
+    profile = {**PROFILE, "language":lang}
+    if lang == "th":
+        profile["birth_time"] = None
+    body = {"report_kind":"fortune","year":2027,"profile":profile,"lunamu":GOALS_ONLY}
+    with TestClient(create_app(config)) as http:
+        record = http.post("/api/life-reports",headers=headers,json=body).json()
+        assert record["preview_state"] == "ready" and "model" not in record["method"]
+        portrait, core = record["natal"]["preview"]
+        assert portrait["lunamu_voice"]["lead"] and portrait["lunamu_voice"]["text"]
+        assert [item["key"] for item in core["lunamu"]] == ["current_focus"]
+        assert record["natal"]["highlight"] and record["natal"]["full"] is None
+        assert http.post("/api/life-reports",headers=headers,json=body).json()["id"] == record["id"]
+        assert attempts == ["malformed", "gpt-preview"] and len(transport[0]) == 1
+        assert not http.app.state.life_reports.adapters["astrology"].failures
+
+
+def test_model_backoff_releases_capacity_and_honors_retry_after(postgres_url, monkeypatch):
+    config = settings(postgres_url)
+    config.providers["openai"] = ProviderConfig("test", "https://model.example/v1", "gpt-full")
+    config.life_preview_openai_model = "gpt-preview"
+    usage, waits = [], []
+    slots = asyncio.Semaphore(1)
+    writer = OpenAIReports(config, slots, lambda *args, **kw: usage.append((kw["model"],kw["error_code"])))
+    async def pause(delay):
+        assert not slots.locked()
+        waits.append(delay)
+    def respond(req):
+        if len(usage) < 2:
+            return httpx.Response(429,headers={"Retry-After":"2"},json={"error":{"code":"rate_limit_exceeded"}})
+        event = {"choices":[{"delta":{"content":json.dumps({"text":"ok"})},"finish_reason":"stop"}]}
+        return httpx.Response(200,text="data: "+json.dumps(event)+"\n\ndata: [DONE]\n")
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kw: AsyncClient(transport=httpx.MockTransport(respond)))
+    monkeypatch.setattr(asyncio,"sleep",pause)
+    schema = {"type":"object","properties":{"text":{"type":"string"}}}
+    result = asyncio.run(writer.write("preview",{}, "test", schema, "th"))
+    assert result["text"] == "ok" and result["_author_model"]=="gpt-full"
+    assert usage == [("gpt-preview","429"), ("gpt-preview","429"), ("gpt-full","")]
+    assert len(waits)==2 and 2<=waits[0]<2.3 and 3<=waits[1]<3.3
+
+
+@pytest.mark.parametrize("status,attempts", [(401,1), (422,1), (429,1), (503,2)])
+def test_roxy_concurrent_failure_shares_retry_and_backoff(postgres_url, monkeypatch, status, attempts):
+    from backend.app.astrology import RoxyAstrology
+    from backend.app.roxy import RoxyError
+    from backend.app.storage import Storage
+    adapter = RoxyAstrology(settings(postgres_url),Storage(postgres_url),retry_transient=True)
+    sent = []
+    def upstream(req):
+        sent.append(req.url.path)
+        return httpx.Response(status)
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kw: AsyncClient(transport=httpx.MockTransport(upstream)))
+    async def run():
+        async def request():
+            with pytest.raises(RoxyError):
+                await adapter.request("transits",{}, "en","owner","network")
+        await asyncio.gather(*(request() for _ in range(10)))
+        await request()
+    asyncio.run(run())
+    assert sent == ["/api/v2/forecast/transits"] * attempts
 
 
 def test_lunamu_provider_retry_keeps_claim(postgres_url, transport):

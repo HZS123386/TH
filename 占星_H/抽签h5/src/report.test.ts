@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { loadBook } from './localizedLot';
-import { modelPayload, readReport } from '../server/interpret';
+import { chatPayload, modelPayload, readReport } from '../server/interpret';
 import { createApi } from '../server/api';
 import { drawLot, interpretationFor, lots } from './fortune';
 import { fieldsFor, isReport, requestFor, type Report, type ReportRequest } from './report';
@@ -54,6 +54,39 @@ describe('按本签生成报告', () => {
     expect(payload.text.format.schema.required).toEqual(expect.arrayContaining([
       'overall','insight','work','money','love','study','friends','health','favor','avoid','action','closing',
     ]));
+  });
+
+  it('网关保留模型、解签内容和翻译依据，按原字段做结构化输出', () => {
+    const request = modelPayload(requestFor(offer, 'en'), offer.lot, fixture(withQuestion));
+    const payload = chatPayload(request);
+    expect(payload).toMatchObject({
+      model: 'xingluo', stream: true, store: false, reasoning_effort: 'none',
+      max_completion_tokens: request.max_output_tokens,
+      messages: [{role: 'system', content: request.instructions}, {role: 'user', content: request.input}],
+      response_format: { type: 'json_schema', json_schema: {
+        name: 'lot_reading', strict: true, schema: request.text.format.schema,
+      } },
+    });
+  });
+
+  it('网关的最后一个分包同时给出内容和结束标记，逐字段报告进度', async () => {
+    const report = fixture(input);
+    const text = JSON.stringify(report);
+    const records = Array.from(text, (content, n) => 'data: ' + JSON.stringify({
+      choices: [{ delta: {content}, finish_reason: n === text.length - 1 ? 'stop' : null }],
+    }));
+    const progress: number[] = [];
+    await expect(readReport(Readable.from(records), input, n => progress.push(n), true)).resolves.toEqual(report);
+    expect(progress).toEqual(fieldsFor(input).map((_, i) => i + 1));
+  });
+
+  it.each(['length', 'content_filter', 'error', 'refusal', 'disconnect'])('解签网关遇到 %s 拒绝交付', async reason => {
+    const first = { choices: [{ delta: { content: JSON.stringify(fixture(input)) } }] };
+    const last = reason === 'error' ? { error: { type: 'upstream_error' } } :
+      { choices: [{ delta: reason === 'refusal' ? {refusal: 'declined'} : {},
+        finish_reason: reason === 'refusal' ? 'stop' : reason === 'disconnect' ? null : reason }] };
+    const lines = [first, last].map(event => 'data: ' + JSON.stringify(event));
+    await expect(readReport(Readable.from([...lines, 'data: [DONE]']), input, vi.fn(), true)).rejects.toThrow();
   });
 
   it('按写完的字段更新进度，分包和引号不能制造假进度', async () => {
@@ -130,7 +163,11 @@ describe('按本签生成报告', () => {
     }
   });
 
-  it('接口拒绝伪造签号、跨站和超长输入，忽略客户端伪造的签诗，密钥不下发', async () => {
+  it.each([
+    { gatewayKey: '  ', endpoint: 'https://api.openai.com/v1/responses' },
+    { gatewayKey: 'temporary-test-value-gateway', endpoint: 'https://43.152.237.42:18444/v1/chat/completions' },
+  ])('解签和翻译使用 $endpoint 对应的密钥，拒绝伪造请求且密钥不下发', async ({gatewayKey, endpoint}) => {
+    const model = { endpoint, key: gatewayKey.trim() || 'temporary-test-value' };
     const generate = vi.fn(async (request: ReportRequest) => fixture(request));
     const server = createServer();
     server.listen(0, '127.0.0.1');
@@ -145,7 +182,7 @@ describe('按本签生成报告', () => {
       H5_CHECKOUT_ENABLED: 'true', H5_PAYMENT_PREPARE_ENABLED: 'true', SUNLANDS_ORDER_ONLY: 'true',
       SUNLANDS_PAYMENT_REQUIRED: 'true', SUNLANDS_BASE_URL: 'https://api-prod.sunlands.com',
       H5_DOMAIN: 'lots.example.org', SUNLANDS_H5_RETURN_URL: 'https://lots.example.org/',
-      SUNLANDS_MERCHANT_NOTIFY_URI: '', OPENAI_API_KEY: 'temporary-test-value',
+      SUNLANDS_MERCHANT_NOTIFY_URI: '', OPENAI_API_KEY: 'temporary-test-value', XINGLUO_API_KEY: gatewayKey,
     };
     const api = createApi(settings, { generate, localOrigin: base, database: ':memory:', send: async (address, init) => {
       if (init?.method === 'POST') expect(new URL(String(address)).origin).toBe(settings.SUNLANDS_BASE_URL);
@@ -182,7 +219,7 @@ describe('按本签生成报告', () => {
       const res = await post({ ...input, number: 100, poem: ['伪造诗句'] }, 'report');
       expect(await res.clone().text()).not.toContain('temporary-test-value');
       await expect(receiveReport(res, input, () => {})).resolves.toEqual(fixture(input));
-      expect(generate).toHaveBeenCalledWith(input, dream.lot, expect.any(String), expect.anything(), expect.anything(), expect.any(Function));
+      expect(generate).toHaveBeenCalledWith(input, dream.lot, model, expect.anything(), expect.anything(), expect.any(Function));
       expect((await post({}, 'report', base, 'b'.repeat(64))).status).toBe(404);
       await post({}, 'orders/check');
       await post({ retry: true }, 'report');
@@ -195,7 +232,7 @@ describe('按本签生成报告', () => {
       }
       expect((await post({language:'en'}, 'report',base,'f'.repeat(64))).status).toBe(404);
       expect(generate).toHaveBeenCalledTimes(2);
-      expect(generate).toHaveBeenLastCalledWith(english, dream.lot, expect.any(String), expect.anything(),
+      expect(generate).toHaveBeenLastCalledWith(english, dream.lot, model, expect.anything(),
         expect.anything(), expect.any(Function), fixture(input));
       expect(api.orders.get(id)).toEqual(before);
       expect(calls.filter(call => call === 'paySingle')).toHaveLength(1);

@@ -44,7 +44,10 @@ def test_swapped_domains_only_allow_old_wallet_origin_for_existing_zx_orders():
     (True, {"Sec-CH-UA-Platform": '"iOS"'}, "iOS"),
     ("wallet", {"User-Agent": "Mozilla/5.0 (Linux; Android 13) FBAV/123"}, "Android"),
     ("revoked", {"Sec-CH-UA-Platform": '"iOS"'}, "iOS"),
-], ids=["cold-android", "preloaded-ios", "direct-wallet", "auto-revoked"])
+    *((case, {"User-Agent": "Mozilla/5.0 (Linux; Android 13) FBAV/123"}, "Android") for case in
+      ("not-sent", "unknown", "recover", "reconcile", "quote-error", "wallet-connect", "wallet-unknown", "wallet-closed")),
+], ids=["cold-android", "preloaded-ios", "direct-wallet", "auto-revoked", "not-sent", "unknown", "recover",
+        "reconcile", "quote-error", "wallet-connect", "wallet-unknown", "wallet-closed"])
 def test_lunamu_truemoney_returns_to_verified_line_delivery(
     client, monkeypatch, sunlands_phone_response, preload, device_headers, device_type,
 ):
@@ -74,6 +77,14 @@ def test_lunamu_truemoney_returns_to_verified_line_delivery(
         calls.append(request.url.path)
         form = parse_qs(request.content.decode())
         if request.url.path == SUNLANDS_CREATE_ORDER:
+            if calls.count(SUNLANDS_CREATE_ORDER) == 1:
+                if preload == "not-sent":
+                    raise httpx.ConnectTimeout("before send")
+                if preload == "unknown":
+                    raise httpx.ReadTimeout("response lost")
+                if preload in ("recover", "reconcile"):
+                    incomplete = {**order_phone["data"], "totalAmount": None}
+                    return httpx.Response(200,json={**order_phone, "data": incomplete})
             assert form["mobile"] == ["13000000000"]
             assert form["itemPrice"] == form["totalAmount"] == [amount]
             assert form["returnUrl"] == [f"{origin}/zx/?id={report_id}&lang=zh&payment_return=1"]
@@ -82,12 +93,19 @@ def test_lunamu_truemoney_returns_to_verified_line_delivery(
             return httpx.Response(302, headers={"Location":
                 f"https://epay.sunlands.com/epay-h5/index.html?orderNumber={number}&sign=test-signature"})
         if request.url.path == SUNLANDS_LOAD_CHECKOUT:
+            if preload == "quote-error" and calls.count(SUNLANDS_LOAD_CHECKOUT) == 1:
+                return httpx.Response(503)
             assert form["deviceType"] == [device_type]
             return httpx.Response(200, json={"code": "1", "data": {
                 "orderNumber": number, "currency": "THB", "totalAmount": amount, "waitPaidAmount": amount,
                 "paymentStatus": "UNPAID", "payBankList": [{"payMethodCode": SUNLANDS_TRUEMONEY}],
             }})
         if request.url.path == SUNLANDS_PAY_SINGLE:
+            if calls.count(SUNLANDS_PAY_SINGLE) == 1:
+                if preload == "wallet-connect":
+                    raise httpx.ConnectError("connection unavailable")
+                if preload in ("wallet-unknown", "wallet-closed"):
+                    raise httpx.ReadTimeout("response lost")
             assert form["payMethodCode"] == [SUNLANDS_TRUEMONEY] and form["payAmountInput"] == [amount]
             assert form["deviceType"] == [device_type] and "payBizContent" not in form
             if wallet_count == 0:
@@ -131,6 +149,42 @@ def test_lunamu_truemoney_returns_to_verified_line_delivery(
     with pytest.raises(HTTPException, match="admin_delivery_payment_required"):
         http.portal.call(admin.line_delivery_action, report_id, "confirm", "test")
 
+    if isinstance(preload, str) and preload not in ("wallet", "revoked"):
+        prepare = path + "/payment?prepare=true&wallet=true"
+        def request():
+            return http.post(prepare, headers=headers, json={})
+        failed = request()
+        before = payments.order_for(report_id)
+        if preload == "unknown":
+            assert failed.status_code == request().status_code == 409
+            assert calls == [SUNLANDS_CREATE_ORDER]
+            assert payments._claim_lunamu_reconciliation() == []
+            return
+        assert failed.status_code == 503, failed.text
+        if preload in ("not-sent", "recover", "reconcile"):
+            assert failed.json()["code"] == "life_order_prepare_retry"
+        if preload == "reconcile":
+            with payments.store.connect() as db:
+                db.execute("""UPDATE life_card_payments SET sunlands_order=jsonb_set(sunlands_order::jsonb,
+                    '{attemptStartedAt}', to_jsonb(%s::double precision))::text WHERE report_id=%s""",(time()-90,report_id))
+            claimed = payments._claim_lunamu_reconciliation()
+            assert len(claimed) == 1 and not payments._claim_lunamu_reconciliation()
+            assert not http.portal.call(payments.confirm_sunlands, claimed[0])
+        cancelled = preload == "wallet-closed"
+        recovered = request()
+        assert recovered.status_code == 200, recovered.text
+        assert payments.order_for(report_id)["reference"] == before["reference"]
+        assert calls.count(SUNLANDS_CREATE_ORDER) == (2 if preload=="not-sent" else 1)
+        assert calls.count(SUNLANDS_QUERY_ORDER) == int(preload in ("recover","reconcile","wallet-unknown","wallet-closed"))
+        assert calls.count(SUNLANDS_PAY_SINGLE) == (2 if preload in ("wallet-connect","wallet-closed") else 1)
+        if preload == "wallet-unknown":
+            assert recovered.json()["redirect_url"] is None and not wallet_count
+        else:
+            assert recovered.json()["redirect_url"].endswith("fixture-1") and recovered.json()["reuse_seconds"] > 0
+            assert request().json()["redirect_url"] == recovered.json()["redirect_url"] and wallet_count == 1
+        from h5_admin.lunamu_line_stats import PaymentFilters, read_journey
+        assert read_journey(payments.store,PaymentFilters())["summary"]["orders"] == 0
+        return
     warming = preload in ("wallet", "revoked")
     if warming:
         prepare = path + "/payment?prepare=true&wallet=true"

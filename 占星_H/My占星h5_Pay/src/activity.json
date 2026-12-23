@@ -57,6 +57,7 @@
     "offer_exit_seen": "离开或稍后支付 · LINE 弹窗展示",
     "offer_manual_seen": "手动查看二维码 · LINE 弹窗展示",
     "offer_dismiss": "关闭挽留弹窗（含遮罩和键盘）",
+    "report_arrived": "到达完整报告页（含赠礼弹窗）",
     "paid_gift_seen": "支付成功赠礼弹窗展示",
     "paid_gift_dismiss": "关闭支付成功赠礼弹窗",
     "full_failed": "完整报告生成异常",

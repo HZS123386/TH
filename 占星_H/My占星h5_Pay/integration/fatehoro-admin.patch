@@ -322,7 +322,7 @@ diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
 +    ['实收订单数',number(m.paid_orders)],['到账金额','฿'+money(m.paid_amount)],['预建异常（未点击）',number(m.prepare_issues)],
 +    ['无可见记录的访问次数',number(m.unseen_visits)],['上报队列丢弃事件数',number(m.dropped_events)],
 +    ['已付款完整报告生成份数',number(m.ready_paid)],['付费后查看同份报告人数（含跨访问）',number(m.paid_full_people)],
-+    ['支付后完整报告到达率',ratio(m.paid_full_people,m.paid_people)],['支付后点击 LINE 人数',number(m.claim_people)],['平均报告生成耗时',ms(m.generation_ms)]);
++    ['支付后到达完整报告页人数（含弹窗）',number(m.paid_arrival_people)],['支付后完整报告到达率',ratio(m.paid_arrival_people,m.paid_people)],['支付后点击 LINE 人数',number(m.claim_people)],['平均报告生成耗时',ms(m.generation_ms)]);
 +  else cards.push(['点击添加好友人数',number(m.line_people)],['未点击添加好友人数',number(m.visitors-m.line_people)],['添加好友点击次数',number(m.clicks)],
      ['添加好友按钮点击率',ratio(m.line_people,m.visitors)],['客服已确认好友人数',number(m.confirmed)],
 -    ['平均报告生成耗时',ms(m.generation_ms)]];
@@ -359,7 +359,7 @@ diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
 -  const eventRows = data.logs.map(r=>row([r.kind==='page'?'页面':'操作', (r.kind==='page'?visitPages[r.key]:zxLineActions[r.key])||r.key,
 +  const visitHeaders = ['访问时间','设备','测算路径',...(surveyDetails ? ['问卷顺序进度','提交次数 / 首次提交'] : []),
 +    '问卷目标','报告状态','报告耗时','页面停留',
-+    ...(pay ? ['点击支付','建单数','支付状态','到账金额','获得支付链接','点击 LINE 领取','付款后查看同份报告（含跨访问）'] : ['LINE 点击次数','最后点击 LINE','客服确认']),
++    ...(pay ? ['点击支付','建单数','支付状态','到账金额','获得支付链接','点击 LINE 领取','付款后到达报告页 / 查看正文（含跨访问）'] : ['LINE 点击次数','最后点击 LINE','客服确认']),
 +    ...(labels?['完整报告查看','完整报告停留','完整报告 LINE 点击','挽留展示 / LINE 点击']:[]),
 +    ...(popupStats?['未付返回弹窗展示 / LINE 点击','支付成功弹窗展示 / LINE 点击']:[]),'访问来源','到查看用时','操作'];
 +  const visits = data.items.map(r=>{
@@ -368,7 +368,7 @@ diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
 +      (r.submissions ? '<small>'+esc(r.submit_page || '—')+'</small><small>'+esc(fullDate(r.first_submit_at))+'</small>' : '')+'</td>' : '';
 +    const cells = pay ? [r.pay_clicked?'是':'否',number(r.order_count),badge(r.pay_state==='review'?'needs_review':r.pay_state,zxPayStates[r.pay_state]),
 +      r.paid_amount==null?'—':'฿'+money(r.paid_amount),r.linked_wallet?'是':'否',r.claim_clicked?'是':'否',
-+      r.paid_orders ? (r.paid_viewed?'是':'否') : '—']
++      r.paid_orders ? (r.paid_arrived?'是':'否')+' / '+(r.paid_viewed?'是':'否') : '—']
 +      : [number(r.clicks),r.last_line_at?esc(fullDate(r.last_line_at)):'—',r.confirmed?'已确认':'未确认'];
 +    if (labels) cells.push(number(r.full_views),ms(r.full_ms),number(r.full_clicks),counts(r.offers,r.offer_clicks));
 +    if (popupStats) cells.push(counts(r.offer_returns,r.offer_return_clicks),counts(r.paid_gifts,r.paid_gift_clicks));
@@ -431,7 +431,7 @@ diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
 +        'wallet_return','btn_check_payment','payment_unconfirmed','payment_check_failed']],
 +      ['report_loading',['external_opened','wallet_return','return_load_failed','btn_retry_return']],
 +      ['generating_full',['payment_result','full_failed','btn_retry_full']],
-+      ['full_report',['payment_result','report_ready']]
++      ['full_report',['payment_result','report_arrived','report_ready']]
 +    ])) : '';
 +  const activityPanels = labels ?
 +    panel('出生城市选择','一次连续输入记一次搜索，仅记录动作和结果状态。',breakdown([

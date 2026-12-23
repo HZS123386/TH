@@ -550,8 +550,8 @@ def test_paid_view_matches_the_same_report_across_visits_without_duplicating_rev
     owner = "returning"
     original, later, unrelated, paid, other = [str(uuid4()) for _ in range(5)]
     gateway = "https://api-prod.sunlands.com"
-    def shown(vid, report, sequence=1, visitor=owner):
-        event = dict(page="full_report",action="report_ready",state="visible",page_view_id=str(uuid4()),
+    def shown(vid, report, sequence=1, visitor=owner, action="report_ready"):
+        event = dict(page="full_report",action=action,state="visible",page_view_id=str(uuid4()),
                      sequence=sequence,visible_ms=10,occurred_at=t+60,payment_report_id=report)
         with store.connect() as db:
             record_visit(db,VisitInput(id=vid,events=[event]),visitor)
@@ -569,11 +569,18 @@ def test_paid_view_matches_the_same_report_across_visits_without_duplicating_rev
     shown(later,other)
     missed = PaymentFilters(conversion="paid_not_viewed")
     assert read_journey(store,missed)["total"] == 1
-    shown(later,paid,2)
+    assert read_journey(store,missed)["summary"]["paid_arrival_people"] == 0
+    shown(later,paid,2,action="report_arrived")
+    arrival = read_journey(store,missed)
+    assert arrival["total"] == arrival["summary"]["paid_arrival_people"] == 1
+    assert arrival["items"][0]["paid_arrived"] and not arrival["items"][0]["paid_viewed"]
+    assert arrival["summary"]["paid_full_people"] == 0
     shown(later,paid,3)
+    shown(later,paid,4)
     assert read_journey(store,missed)["total"] == 0
     data = read_journey(store,PaymentFilters(source="facebook"))
     assert data["summary"]["paid_full_people"] == data["summary"]["paid_orders"] == 1
+    assert data["summary"]["paid_arrival_people"] == 1
     assert data["summary"]["paid_amount"] == 3200
     assert data["items"][0]["paid_viewed"] and data["items"][0]["full_views"] == 0
     # Older viewers had no explicit report. An ambiguous visit must not be guessed.
@@ -585,6 +592,12 @@ def test_paid_view_matches_the_same_report_across_visits_without_duplicating_rev
     with store.connect() as db:
         db.execute("DELETE FROM landing_visit_reports WHERE visit_id=%s AND report_id=%s",(later,other))
     assert read_journey(store,missed)["total"] == 0
+    # A visible gift from a pre-upgrade client is evidence of arrival only.
+    with store.connect() as db:
+        db.execute("UPDATE landing_visit_activity SET action='paid_gift_seen' WHERE visit_id=%s",(later,))
+    legacy = read_journey(store,missed)
+    assert legacy["summary"]["paid_arrival_people"] == 1 and legacy["summary"]["paid_full_people"] == 0
+    assert legacy["items"][0]["paid_arrived"] and not legacy["items"][0]["paid_viewed"]
 
 
 def test_visible_visitors_generation_events_unicode_and_loss_counter(postgres_url):

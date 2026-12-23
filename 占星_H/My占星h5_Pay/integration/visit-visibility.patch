@@ -69,7 +69,7 @@ diff --git a/TH/backend/app/landing_features.py b/TH/backend/app/landing_feature
                activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms))
          if inserted.rowcount:
              activities.append(activity)
-+            if (activity.payment_report_id and activity.page == "full_report" and activity.action == "report_ready"
++            if (activity.payment_report_id and activity.page == "full_report" and activity.action in ("report_ready", "report_arrived")
 +                    and activity.state == "visible" and activity.kind in ("action", "state")):
 +                db.execute("""
 +                    UPDATE landing_visit_activity a SET report_id=r.id

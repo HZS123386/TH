@@ -1,9 +1,11 @@
 """OpenAI authoring for ZX reports from the saved chart and questionnaire."""
 import asyncio
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from hashlib import blake2s
 import json
+import random
 import re
 from time import monotonic
 
@@ -286,6 +288,24 @@ def preview_writing_progress(raw):
         return {}
 
 
+def retry_after(value):
+    if not value:
+        return 0
+    try:
+        return max(0, float(value))
+    except ValueError:
+        try:
+            return max(0, (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            return 0
+
+
+class ModelLimited(HTTPException):
+    def __init__(self, delay):
+        super().__init__(503, "lunamu_openai_unavailable")
+        self.delay = delay
+
+
 class OpenAIReports:
     def __init__(self, settings, slots, record_usage):
         self.primary = settings.providers.get("openai")
@@ -303,16 +323,28 @@ class OpenAIReports:
         return self.primary
 
     async def write(self, stage, context, purpose, schema, lang):
+        config = self.config_for(stage, lang)
         for attempt in range(3):
             try:
-                return await self._write_once(stage, context, purpose, schema, lang)
+                result = await self._write_once(stage, context, purpose, schema, lang, config)
+                if stage == "preview":
+                    result["_author_model"] = config.model
+                return result
+            except ModelLimited as limited:
+                if attempt == 2 or limited.delay > 6 or stage not in (
+                        "preview", "opening", "highlight", "full", "relationship_book"):
+                    raise
+                # Release the model slot during backoff. Use the configured full writer
+                # on the last preview attempt if the preview model is still limited.
+                if attempt == 1 and stage in ("preview", "opening", "highlight"):
+                    config = self.primary
+                await asyncio.sleep(max(limited.delay, 1 + 2 * attempt) + random.uniform(0, .25))
             except httpx.TransportError:
                 if attempt == 2:
                     raise HTTPException(503, "lunamu_openai_unavailable") from None
                 await asyncio.sleep(1 + 2 * attempt)
 
-    async def _write_once(self, stage, context, purpose, schema, lang):
-        config = self.config_for(stage, lang)
+    async def _write_once(self, stage, context, purpose, schema, lang, config):
         if not config or not config.enabled:
             raise HTTPException(503, "lunamu_openai_unconfigured")
         language = "Simplified Chinese" if lang == "zh" else "Thai"
@@ -347,8 +379,18 @@ class OpenAIReports:
                 pending_chars = 0
                 async with client.stream("POST", config.base_url.rstrip("/") + "/chat/completions",
                                          headers={"Authorization": "Bearer " + config.key}, json=body) as response:
-                    response.raise_for_status()
                     request_id = response.headers.get("x-request-id")
+                    if response.status_code == 429:
+                        error_code = "429"
+                        delay = retry_after(response.headers.get("retry-after"))
+                        try:
+                            await response.aread()
+                            if response.json().get("error", {}).get("code") in ("insufficient_quota", "billing_hard_limit_reached"):
+                                delay = float("inf")
+                        except (ValueError, AttributeError, httpx.HTTPError):
+                            pass
+                        raise ModelLimited(delay)
+                    response.raise_for_status()
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -448,14 +490,22 @@ class OpenAIReports:
                    "Keep this to two short sentences. "
                    "Distinguish stated preferences from natal placements. The separate highlight is one striking sentence about "
                    "the chart itself for the animated guide. Avoid sales pitches or inventing events in the reader's life.")
-        out = await self.write_report("preview", context, purpose, {"highlight": TEXT, "current_focus": PASSAGE}, lang)
+        try:
+            out = await self.write_report("preview", context, purpose, {"highlight": TEXT, "current_focus": PASSAGE}, lang)
+        except ModelLimited:
+            # Keep the real chart and the paid writer. Only the short preview uses
+            # the existing bilingual chart interpretation when GPT is rate limited.
+            first, core = RoxyAstrology.natal_report_sections(chart, lang, profile=profile)
+            passages = {item["key"]: item for item in core["lunamu"]}
+            out = {"portrait": first["lunamu_voice"], "current_focus": passages["relationship"],
+                   "highlight": passages["element"]["text"]}
         portrait = out["portrait"]
         focus = out["current_focus"]
         sections = [{"key": "chart_overview", "title": portrait["title"], "lunamu_voice": portrait,
                      "paragraphs": [portrait["lead"], portrait["text"]]},
                     {"key": "core_configurations", "title": NATAL_REPORT_COPY[lang][2],
-                     "lunamu": [{"key": "current_focus", **focus}], "paragraphs": [focus["title"] + "\n" + focus["text"]]}]
-        return {"sections": sections, "model": self.config_for("preview", lang).model, "highlight": out["highlight"]}
+                     "lunamu": [{**focus, "key": "current_focus"}], "paragraphs": [focus["title"] + "\n" + focus["text"]]}]
+        return {"sections": sections, "model": out.get("_author_model"), "highlight": out["highlight"]}
 
     async def book_part(self, bundle, context):
         row = fields(question=TEXT, text=TEXT, refs={"type": "array", "items": TEXT})

@@ -66,50 +66,79 @@ export function modelPayload(input: ReportRequest, lot: Lot, original?: Report) 
   };
 }
 
+export function chatPayload(payload: ReturnType<typeof modelPayload>) {
+  const { type, ...json_schema } = payload.text.format;
+  return {
+    model: 'xingluo', stream: payload.stream, store: payload.store,
+    reasoning_effort: payload.reasoning.effort, max_completion_tokens: payload.max_output_tokens,
+    messages: [
+      { role: 'system', content: payload.instructions },
+      { role: 'user', content: payload.input },
+    ],
+    response_format: { type, json_schema },
+  };
+}
+
 export class IncompleteReport extends Error {}
 
 // Only count finished JSON strings. A quoted comma or a split escape may arrive across deltas.
-export async function readReport(lines: AsyncIterable<string>, input: ReportRequest, progress: (n: number) => void) {
+export async function readReport(
+  lines: AsyncIterable<string>, input: ReportRequest, progress: (n: number) => void, chat = false,
+) {
   const fields = fieldsFor(input);
   let content = '';
   let count = 0;
   for await (const line of lines) {
     if (!line.startsWith('data:')) continue;
     const data = line.slice(5).trim();
-    if (!data || data === '[DONE]') continue;
+    if (!data) continue;
+    if (data === '[DONE]') break;
     const event = JSON.parse(data);
-    if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
-      content += event.delta;
+    if (event.error || ['response.incomplete', 'response.failed', 'response.refusal.done', 'error'].includes(event.type)) break;
+    const choice = chat ? event.choices?.[0] : undefined;
+    if (choice?.delta?.refusal) break;
+    const delta = chat ? choice?.delta?.content : event.type === 'response.output_text.delta' ? event.delta : undefined;
+    if (typeof delta === 'string') {
+      content += delta;
       if (content.length > 24000) throw new IncompleteReport();
-      if (!event.delta.includes('"')) continue;
-      const done = new Set<string>();
-      for (const match of content.matchAll(/"([A-Za-z]+)"\s*:\s*"(?:[^"\\]|\\.)+"/g)) {
-        if (fields.includes(match[1] as ReportKey)) done.add(match[1]);
+      if (delta.includes('"')) {
+        const done = new Set<string>();
+        for (const match of content.matchAll(/"([A-Za-z]+)"\s*:\s*"(?:[^"\\]|\\.)+"/g)) {
+          if (fields.includes(match[1] as ReportKey)) done.add(match[1]);
+        }
+        if (done.size > count) progress(count = done.size);
       }
-      if (done.size > count) progress(count = done.size);
-    } else if (event.type === 'response.completed') {
+    }
+    let text = content;
+    if (chat) {
+      // Some gateways include the last piece of JSON and the stop reason in the same frame.
+      if (choice?.finish_reason == null) continue;
+      if (choice.finish_reason !== 'stop') break;
+    } else {
+      if (event.type !== 'response.completed') continue;
       if (event.response?.status !== 'completed') break;
       const output = event.response.output?.find((item: { type: string }) => item.type === 'message');
-      const text = output?.content?.find((x: { type: string }) => x.type === 'output_text')?.text ?? content;
-      const report = JSON.parse(text || 'null');
-      if (!isReport(report, input)) break;
-      return report;
-    } else if (['response.incomplete', 'response.failed', 'response.refusal.done', 'error'].includes(event.type)) {
-      break;
+      text = output?.content?.find((x: { type: string }) => x.type === 'output_text')?.text ?? content;
     }
+    const report = JSON.parse(text || 'null');
+    if (!isReport(report, input)) break;
+    return report;
   }
   throw new IncompleteReport();
 }
 
 export async function interpret(
-  input: ReportRequest, lot: Lot, key: string, agent: Agent, signal: AbortSignal, progress: (n: number) => void, original?: Report,
+  input: ReportRequest, lot: Lot, model: { endpoint: string; key: string }, agent: Agent,
+  signal: AbortSignal, progress: (n: number) => void, original?: Report,
 ) {
-  const body = JSON.stringify(modelPayload(input, lot, original));
+  const chat = model.endpoint.endsWith('/chat/completions');
+  const payload = modelPayload(input, lot, original);
+  const body = JSON.stringify(chat ? chatPayload(payload) : payload);
   const upstream = await new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-    const req = request('https://api.openai.com/v1/responses', {
+    const req = request(model.endpoint, {
       method: 'POST', agent, signal,
       headers: {
-        Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Accept: 'text/event-stream',
+        Authorization: 'Bearer ' + model.key, 'Content-Type': 'application/json', Accept: 'text/event-stream',
         'Content-Length': Buffer.byteLength(body),
       },
     }, resolve);
@@ -123,7 +152,7 @@ export async function interpret(
   }
   try {
     const lines = createInterface({ input: upstream, crlfDelay: Infinity });
-    return await readReport(lines, input, progress);
+    return await readReport(lines, input, progress, chat);
   } finally {
     upstream.destroy();
   }

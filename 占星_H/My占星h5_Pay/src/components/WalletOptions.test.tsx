@@ -82,6 +82,47 @@ it.each(['Android FBAV/22','iPhone Instagram','Android Chrome/131.0'])('opens a 
   expect(document.querySelector('[role=dialog]')).toBeTruthy();
 });
 
+it.each(['life_order_prepare_retry','life_checkout_unavailable','life_checkout_start_failed','life_checkout_channel_link_missing'])(
+  'recovers %s once on the free report without a synthetic click', async code=>{
+    ua('iPhone Instagram');
+    vi.useFakeTimers();
+    vi.mocked(prepareReportPayment).mockRejectedValueOnce(new RequestError(503,code));
+    await act(async()=>root.render(<ReportPayment reportId={reportId} offer={{...offer,prepare:true}} onPaid={onPaid} language="th"/>));
+    expect(prepareReportPayment).toHaveBeenCalledTimes(1);
+    const hidden = vi.spyOn(document,'hidden','get').mockReturnValue(true);
+    await act(async()=>{await vi.advanceTimersByTimeAsync(1000);});
+    expect(prepareReportPayment).toHaveBeenCalledTimes(1);
+    hidden.mockReturnValue(false);
+    await act(async()=>{document.dispatchEvent(new Event('visibilitychange'));});
+    expect(prepareReportPayment).toHaveBeenCalledTimes(2);
+    expect(document.querySelector<HTMLAnchorElement>('a')?.href).toBe(target);
+    expect(trackPayment).not.toHaveBeenCalled();
+    expect(startReportPayment).not.toHaveBeenCalled();
+    expect(checkReportPayment).not.toHaveBeenCalled();
+  });
+
+it('does not wait for backoff or launch a second preparation after a tap', async()=>{
+  ua('Android FBAV/22');
+  vi.useFakeTimers();
+  vi.mocked(prepareReportPayment).mockRejectedValueOnce(new RequestError(503,'life_order_prepare_retry'));
+  await act(async()=>root.render(<ReportPayment reportId={reportId} offer={{...offer,prepare:true}} onPaid={onPaid} language="th"/>));
+  await act(async()=>document.querySelector('button')!.click());
+  expect(startReportPayment).toHaveBeenCalledTimes(1);
+  await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+  expect(prepareReportPayment).toHaveBeenCalledTimes(1);
+  expect(trackPayment).toHaveBeenCalledExactlyOnceWith(reportId,'open_payment');
+});
+
+it.each([[409,'life_order_needs_review',1],[503,'life_order_access_denied',1],[503,'life_checkout_start_failed',2]] as const)(
+  'bounds preparation attempts for %s %s', async(status,code,total)=>{
+    vi.useFakeTimers();
+    vi.mocked(prepareReportPayment).mockRejectedValue(new RequestError(status,code));
+    await act(async()=>root.render(<ReportPayment reportId={reportId} offer={{...offer,prepare:true}} onPaid={onPaid} language="th"/>));
+    await act(async()=>{await vi.advanceTimersByTimeAsync(8000);});
+    expect(prepareReportPayment).toHaveBeenCalledTimes(total);
+    expect(trackPayment).not.toHaveBeenCalled();
+  });
+
 it('shares a pending preparation with an early tap and offers a native link if the gesture has ended', async()=>{
   ua('iPhone Instagram');
   let resolve!: (value:Awaited<ReturnType<typeof prepareReportPayment>>)=>void;

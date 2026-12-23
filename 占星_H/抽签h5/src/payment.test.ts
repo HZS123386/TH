@@ -43,6 +43,7 @@ describe('TrueMoney 订单', () => {
       SUNLANDS_H5_RETURN_URL: 'https://lots.example.org/', SUNLANDS_MERCHANT_NOTIFY_URI: '/registered/lot/notify',
     };
     expect(productionErrors(live)).toEqual([]);
+    expect(productionErrors({ ...live, OPENAI_API_KEY: '', XINGLUO_API_KEY: 'fixture' })).toEqual([]);
     expect(productionErrors({ ...live, SUNLANDS_MERCHANT_NOTIFY_URI: '' })).toEqual([]);
     for (const field of ['SUNLANDS_APP_SECRET','SUNLANDS_H5_RETURN_URL',
       'SUNLANDS_ORDER_MOBILE','SUNLANDS_ITEM_NO','OPENAI_API_KEY']) {

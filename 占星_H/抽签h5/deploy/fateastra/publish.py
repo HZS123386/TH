@@ -134,7 +134,7 @@ def install_settings_once():
     if not {'H5_DOMAIN=fateastra.top', 'SUNLANDS_H5_RETURN_URL=' + DOMAIN + '/',
             'PAYMENT_MODE=live', 'PAYMENT_AMOUNT_SATANG=3200'} <= set(data.splitlines()):
         raise RuntimeError('Unexpected live site configuration')
-    if not re.search(r'^OPENAI_API_KEY=.+$', data, re.M):
+    if not re.search(r'^(?:XINGLUO|OPENAI)_API_KEY=.+$', data, re.M):
         raise RuntimeError('First installation needs a server-side model key')
     script = """from pathlib import Path
 import os,sys

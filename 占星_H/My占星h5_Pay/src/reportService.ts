@@ -166,8 +166,8 @@ async function request<T>(path: string, signal: AbortSignal, language: string, b
       credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
       body: body === undefined ? undefined : JSON.stringify(body) });
     if (!response.ok) {
-      // Only an unsuccessful checkout start needs the gateway's reason code.
-      const code = response.status === 409 && path.endsWith('/payment/start')
+      const code = (response.status === 409 && path.endsWith('/payment/start'))
+        || (response.status === 503 && path.endsWith('/payment?prepare=true&wallet=true'))
         ? (await response.json().catch(() => null))?.code : undefined;
       throw new RequestError(response.status, code);
     }

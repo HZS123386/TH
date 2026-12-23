@@ -135,7 +135,7 @@ function priority(event: Activity) {
   if (event.kind === 'dwell') return 0;
   if (event.kind === 'state') return 1;
   if (event.action === 'open_payment' || event.action === 'open_cashier' || event.action === 'cashier_failed' ||
-      event.action === 'report_ready' || event.action === 'click_line' || event.action === 'click_generate_report' ||
+      event.action === 'report_arrived' || event.action === 'report_ready' || event.action === 'click_line' || event.action === 'click_generate_report' ||
       event.action.startsWith('pay_browser_') || event.action.startsWith('wallet_') ||
       event.action === 'paid_gift_seen' || (event.action.startsWith('offer_') && event.action.endsWith('_seen')) ||
       event.action === 'btn_paid_gift_line' || event.action === 'btn_paid_gift_qr' ||

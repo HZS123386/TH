@@ -9,16 +9,24 @@ import type { Order, Orders } from './orders';
 import { requirePayment } from './sunlands';
 
 interface Settings {
+  XINGLUO_API_KEY?: string;
   OPENAI_API_KEY?: string;
   OPENAI_API_KEY_FILE?: string;
   OPENAI_HTTPS_PROXY?: string;
 }
 
-export function loadKey(settings: Settings) {
+function loadOpenAIKey(settings: Settings) {
   if (settings.OPENAI_API_KEY?.trim()) return settings.OPENAI_API_KEY.trim();
   const file = settings.OPENAI_API_KEY_FILE;
   if (!file) return '';
   try { return readFileSync(file, 'utf8').trim(); } catch { return ''; }
+}
+
+// Keep each provider paired with its own credential, including on translation jobs.
+export function loadModel(settings: Settings) {
+  const key = settings.XINGLUO_API_KEY?.trim();
+  if (key) return { endpoint: 'https://43.152.237.42:18444/v1/chat/completions', key };
+  return { endpoint: 'https://api.openai.com/v1/responses', key: loadOpenAIKey(settings) };
 }
 
 // Fulfilment belongs to the paid order. A browser disconnect only stops its progress stream.
@@ -28,7 +36,7 @@ export class DeliveryQueue {
   private translations = new Map<string, {progress: number; result: Promise<Report>}>();
   private stopped = false;
   constructor(private orders: Orders, private settings: Settings, private generate = interpret) {
-    const proxy = settings.OPENAI_HTTPS_PROXY;
+    const proxy = settings.XINGLUO_API_KEY?.trim() ? undefined : settings.OPENAI_HTTPS_PROXY;
     this.agent = new Agent({
       keepAlive: true,
       ...(proxy && {
@@ -38,7 +46,7 @@ export class DeliveryQueue {
     });
   }
 
-  configured() { return !!loadKey(this.settings); }
+  configured() { return !!loadModel(this.settings).key; }
 
   stop() {
     this.stopped = true;
@@ -72,9 +80,9 @@ export class DeliveryQueue {
     const timeout = setTimeout(() => controller.abort(), 90000);
     try {
       const lot = lots.find(l => l.number === number);
-      const key = loadKey(this.settings);
-      if (!key || !lot) throw new Error('not_configured');
-      const report = await this.generate(input, lot, key, this.agent, controller.signal, count => {
+      const model = loadModel(this.settings);
+      if (!model.key || !lot) throw new Error('not_configured');
+      const report = await this.generate(input, lot, model, this.agent, controller.signal, count => {
         if (!this.stopped) db.prepare('UPDATE orders SET progress=? WHERE id=? AND attempts=?').run(count, id, attempts);
       });
       if (!isReport(report, input)) throw new IncompleteReport();
@@ -113,16 +121,16 @@ export class DeliveryQueue {
     let job = this.translations.get(token);
     if (!job) {
       requirePayment(this.running < 6, 'busy', 429);
-      const key = loadKey(this.settings);
+      const model = loadModel(this.settings);
       const lot = lots.find(item => item.number === number);
-      requirePayment(key && lot, 'service_unavailable', 503);
+      requirePayment(model.key && lot, 'service_unavailable', 503);
       const source: Report = JSON.parse(order.report);
       requirePayment(isReport(source, order), 'invalid_report', 409);
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 90000);
       this.running++;
       const result = Promise.resolve().then(() =>
-        this.generate(input, lot, key, this.agent, controller.signal, n => { if (job) job.progress = n; }, source)
+        this.generate(input, lot, model, this.agent, controller.signal, n => { if (job) job.progress = n; }, source)
       ).then(report => {
         if (this.stopped || !isReport(report, input)) throw new IncompleteReport();
         db.prepare('INSERT OR IGNORE INTO report_translations(order_id, language, report) VALUES (?,?,?)')

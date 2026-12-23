@@ -52,6 +52,7 @@ it('waits for a visible paid book and separates progress, book and QR clicks acr
     render();
     act(() => { vi.advanceTimersByTime(600); });
     expect(hits('full_report','report_ready')).toHaveLength(0);
+    expect(hits('full_report','report_arrived')).toHaveLength(0);
     expect(hits('full_report','paid_gift_seen')).toHaveLength(0);
     hidden.mockReturnValue(false);
     state.mockReturnValue('visible');
@@ -61,6 +62,7 @@ it('waits for a visible paid book and separates progress, book and QR clicks acr
     expect(gift.textContent).toContain('เปิดไพ่ทาโรต์');
     expect(gift.textContent).toContain('2027');
     expect(gift.textContent).toContain(paid.claim);
+    expect(hits('full_report','report_arrived')).toEqual([expect.objectContaining({payment_report_id:paid.id})]);
     expect(hits('full_report','paid_gift_seen')).toHaveLength(1);
     expect(hits('full_report','report_ready')).toHaveLength(0);
     tap('paid_gift_toggle_qr');
@@ -72,6 +74,7 @@ it('waits for a visible paid book and separates progress, book and QR clicks acr
     tap('paid_gift_view');
     expect(document.querySelector('[role=dialog]')).toBeNull();
     expect(hits('full_report','report_ready')).toHaveLength(1);
+    expect(hits('full_report','report_arrived')).toHaveLength(1);
     tap('line_add');
     tap('line_qr');
     expect(hits('full_report','btn_line_add')).toHaveLength(1);

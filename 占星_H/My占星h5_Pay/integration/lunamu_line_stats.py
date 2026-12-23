@@ -92,7 +92,7 @@ WITH RECURSIVE tagged AS (
 ), pages AS MATERIALIZED (
  SELECT visit_id,page_view_id,page,max(visible_ms) AS visible_ms,min(sequence) AS first_seq,
         bool_or(state='visible' AND kind IN ('action','state') AND action NOT IN ('browser_prerender','leave_page')
-                AND (page<>'full_report' OR action IN ('view','report_ready'))) AS displayed
+                AND (page<>'full_report' OR action IN ('view','report_arrived','report_ready'))) AS displayed
  FROM activity GROUP BY visit_id,page_view_id,page
 ), stays AS (
  SELECT visit_id,sum(visible_ms) AS visible_ms,
@@ -179,13 +179,15 @@ ORDERS = """
    AND coalesce(p.sunlands_gateway,p.sunlands_order::jsonb->>'gateway')='https://api-prod.sunlands.com'
 ), full_impressions AS MATERIALIZED (
  -- Read later visits independently of the original payment visit's channel/date filters.
- SELECT v.id AS visit_id,v.owner,a.report_id,a.received_at
+ SELECT v.id AS visit_id,v.owner,a.report_id,a.received_at,a.action,
+        bool_or(a.report_id IS NOT NULL) OVER (PARTITION BY v.id,a.page_view_id) AS identified
  FROM landing_visit_activity a JOIN landing_visits v ON v.id=a.visit_id
- WHERE a.page='full_report' AND a.state='visible' AND a.action='report_ready' AND a.kind IN ('action','state')
+ WHERE a.page='full_report' AND a.state='visible' AND a.kind IN ('action','state')
+   AND (a.action='report_ready' OR (a.kind='action' AND a.action IN ('report_arrived','paid_gift_seen')))
    AND v.visited_at>=extract(epoch FROM now())-%(retention)s
    AND v.owner IN (SELECT owner FROM live_orders WHERE order_state='paid')
 ), legacy_visits AS (
- SELECT DISTINCT visit_id,owner FROM full_impressions WHERE report_id IS NULL
+ SELECT DISTINCT visit_id,owner FROM full_impressions WHERE report_id IS NULL AND NOT identified
 ), legacy_links AS (
  -- Old clients did not identify the book. Only use an unambiguous visit/report association.
  SELECT v.visit_id,coalesce(min(r.id) FILTER (WHERE r.full_state='ready'), min(r.id)) AS report_id
@@ -197,13 +199,16 @@ ORDERS = """
  JOIN life_reports r ON r.id=l.report_id AND r.owner=v.owner AND jsonb_typeof(r.input::jsonb->'lunamu')='object'
  GROUP BY v.visit_id HAVING count(DISTINCT r.id)=1 OR count(DISTINCT r.id) FILTER (WHERE r.full_state='ready')=1
 ), viewed_books AS (
- SELECT i.owner,coalesce(i.report_id,l.report_id) AS report_id,max(i.received_at) AS viewed_at
- FROM full_impressions i LEFT JOIN legacy_links l ON i.visit_id=l.visit_id AND i.report_id IS NULL
+ -- An old visible gift establishes arrival only. Never infer a read through the overlay.
+ SELECT i.owner,coalesce(i.report_id,l.report_id) AS report_id,max(i.received_at) AS arrived_at,
+        max(i.received_at) FILTER (WHERE i.action='report_ready') AS viewed_at
+ FROM full_impressions i LEFT JOIN legacy_links l ON i.visit_id=l.visit_id AND i.report_id IS NULL AND NOT i.identified
  GROUP BY i.owner,coalesce(i.report_id,l.report_id)
 ), order_stats AS (
  SELECT visit_id,count(*) AS prepared_count,
    count(*) FILTER (WHERE order_state='paid') AS paid_orders,sum(amount) FILTER (WHERE order_state='paid') AS paid_amount,
    count(DISTINCT report_id) FILTER (WHERE order_state='paid' AND full_state='ready') AS ready_paid,
+   bool_or(order_state='paid' AND arrived_at>=coalesce((receipt->>'paidAt')::double precision,0)) AS paid_arrived,
    bool_or(order_state='paid' AND viewed_at>=coalesce((receipt->>'paidAt')::double precision,0)) AS paid_viewed,
    count(*) FILTER (WHERE order_state='prepare_failed') AS prepare_issues,
    -- A manual QR confirmation fills both timestamps with the same value without any button click.
@@ -340,7 +345,7 @@ PAY_FILTER = """
 ), payments AS (
  SELECT f.*,coalesce(c.order_count,0) AS order_count,c.first_click_at,coalesce(o.paid_orders,0) AS paid_orders,o.paid_amount,
         coalesce(o.claim_clicked,false) AS claim_clicked,coalesce(o.ready_paid,0) AS ready_paid,
-        coalesce(o.paid_viewed,false) AS paid_viewed,coalesce(o.prepare_issues,0) AS prepare_issues,
+        coalesce(o.paid_arrived,false) AS paid_arrived,coalesce(o.paid_viewed,false) AS paid_viewed,coalesce(o.prepare_issues,0) AS prepare_issues,
         f.full_seq > coalesce(e.first_click, f.view_seq) AS ordered_full,
         f.full_click_seq > f.full_seq AS ordered_full_line,
         coalesce(e.pay_clicks,0)>0 OR c.visit_id IS NOT NULL AS pay_clicked,
@@ -382,12 +387,13 @@ PAY_COUNTS = """
    count(DISTINCT owner) FILTER (WHERE paid_orders>0 AND pay_clicked) AS clicked_paid_people,
    count(DISTINCT owner) FILTER (WHERE claim_clicked) AS claim_people,
    coalesce(sum(ready_paid),0) AS ready_paid,
+   count(DISTINCT owner) FILTER (WHERE paid_arrived) AS paid_arrival_people,
    count(DISTINCT owner) FILTER (WHERE paid_viewed) AS paid_full_people,
    coalesce(sum(prepare_issues),0) AS prepare_issues,
    coalesce(sum(order_count),0) AS orders,coalesce(sum(paid_orders),0) AS paid_orders,
    coalesce(sum(paid_amount),0) AS paid_amount
 """
-PAY_ITEMS = ",order_count,first_click_at,pay_clicked,linked_wallet,pay_state,paid_orders,paid_amount,claim_clicked,ready_paid,paid_viewed,prepare_issues"
+PAY_ITEMS = ",order_count,first_click_at,pay_clicked,linked_wallet,pay_state,paid_orders,paid_amount,claim_clicked,ready_paid,paid_viewed,prepare_issues,paid_arrived"
 PAY_STAGES = """
    WHEN ordered_pay AND ordered_link AND paid_orders>0 AND ordered_full AND ordered_full_line THEN 10
    WHEN ordered_pay AND ordered_link AND paid_orders>0 AND ordered_full THEN 9
@@ -633,12 +639,16 @@ def visit_workbook(items, *, payment=False):
         headers.extend(["付款后已查看同一报告（含跨访问）", "未点击预建异常数"])
     headers.extend(["问卷顺序进度", "首次提交页面", "首次提交时间（北京时间）", "提交次数"])
     headers.extend(["未付款返回弹窗展示次数", "未付款返回弹窗 LINE 点击次数", "支付成功弹窗展示次数", "支付成功弹窗 LINE 点击次数"])
+    if payment:
+        headers.append("付款后到达同一报告页（含弹窗及跨访问）")
     for row, r in zip(rows[1:], items):
         row.extend(["是" if r["observed"] else "否", r["dropped_events"]])
         if payment:
             row.extend([("是" if r["paid_viewed"] else "否") if r["paid_orders"] else None, r["prepare_issues"]])
         row.extend([r["survey_progress"], r["submit_page"], stamp(r["first_submit_at"]), r["submissions"]])
         row.extend([r["offer_returns"], r["offer_return_clicks"], r["paid_gifts"], r["paid_gift_clicks"]])
+        if payment:
+            row.append(("是" if r["paid_arrived"] else "否") if r["paid_orders"] else None)
     sheet_name = "占星2.0 H5直接支付" if payment else "占星2.0 LINE访问"
     ns = "http://schemas.openxmlformats.org"
     sheet_ns = ns + "/spreadsheetml/2006/main"

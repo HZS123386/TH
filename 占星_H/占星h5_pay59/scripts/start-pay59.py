@@ -94,6 +94,12 @@ def launch(app):
     from backend.app.main import create_app
 
     local = dotenv_values(FATE / "TH/.env")
+    # Use a project-only credential without changing the shared FATE settings.
+    gateway = dotenv_values(ROOT / ".env.local", interpolate=False, encoding="utf-8-sig")
+    if gateway_key := (gateway.get("XINGLUO_API_KEY") or "").strip():
+        local.update(OPENAI_API_KEY=gateway_key, OPENAI_BASE_URL="https://43.152.237.42:18444/v1",
+                     OPENAI_MODEL="xingluo", LIFE_PREVIEW_OPENAI_MODEL="xingluo", OPENAI_PROXY_URL="")
+
     def read(name, default=""):
         return (local.get(name) or default).strip()
     writer = ProviderConfig(read("OPENAI_API_KEY"), read("OPENAI_BASE_URL","https://api.openai.com/v1"),

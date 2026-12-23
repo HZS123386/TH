@@ -102,6 +102,11 @@ export const ReportPayment = forwardRef<ReportPaymentHandle, Props>(function Rep
   useLayoutEffect(() => {
     if (!offer.prepare || returning || continuedWallet || attempt.current) return;
     const controller = new AbortController();
+    let retryTimer: number | undefined;
+    function schedulePreparation() {
+      if (document.hidden) document.addEventListener('visibilitychange', prepare);
+      else queueMicrotask(prepare);
+    }
     function prepare() {
       if (controller.signal.aborted || document.hidden) return;
       document.removeEventListener('visibilitychange', prepare);
@@ -114,7 +119,17 @@ export const ReportPayment = forwardRef<ReportPaymentHandle, Props>(function Rep
           const directUntil = requested + result.reuse_seconds * 1000;
           if (directUntil <= Date.now()) return;
           return { id: reportId, choice: walletChoice(result, reportId, language, requested), directUntil };
-        }).catch(() => undefined);
+        }).catch((error): undefined => {
+          if (controller.signal.aborted || attempt.current || retryTimer !== undefined) return;
+          const transient = error instanceof RequestError
+            ? error.status === 502 || error.status === 504 || (error.status === 503 && [
+                'life_order_prepare_retry', 'life_checkout_unavailable', 'life_checkout_start_failed',
+                'life_checkout_channel_link_missing',
+              ].includes(error.code ?? ''))
+            : error instanceof TypeError || error?.name === 'AbortError';
+          // Keep the backoff outside the in-flight promise. A tap can start immediately.
+          if (transient) retryTimer = window.setTimeout(schedulePreparation, 850);
+        });
       preparation.current = pending;
       void pending.then(wallet => {
         if (controller.signal.aborted || preparation.current !== pending) return;
@@ -123,10 +138,10 @@ export const ReportPayment = forwardRef<ReportPaymentHandle, Props>(function Rep
         if (!attempt.current) setReady(wallet);
       });
     }
-    if (document.hidden) document.addEventListener('visibilitychange', prepare);
-    else queueMicrotask(prepare);
+    schedulePreparation();
     return () => {
       controller.abort();
+      window.clearTimeout(retryTimer);
       document.removeEventListener('visibilitychange', prepare);
       preparation.current = undefined;
     };

@@ -65,7 +65,7 @@ index bfeb26b..e6616a4 100644
              sunlands_order_mobile=os.getenv("SUNLANDS_ORDER_MOBILE", ""),
              sunlands_order_nation_code=os.getenv("SUNLANDS_ORDER_NATION_CODE", "86"),
 diff --git a/TH/backend/app/astrology.py b/TH/backend/app/astrology.py
-index 67a100e..cd6b072 100644
+index 67a100e..d78bb47 100644
 --- a/TH/backend/app/astrology.py
 +++ b/TH/backend/app/astrology.py
 @@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
@@ -85,6 +85,18 @@ index 67a100e..cd6b072 100644
  
  
  def natal_report(chart):
+@@ -237,9 +238,9 @@ def validate_astrology(operation, value, body):
+ class RoxyAstrology(RoxyClient):
+     domain = "astrology"
+ 
+-    def __init__(self, settings, store):
++    def __init__(self, settings, store, *, retry_transient=False):
+         super().__init__(settings, store, paths={"natal": "/astrology/natal-chart", "transits": "/forecast/transits"},
+-                         validator=validate_astrology)
++                         validator=validate_astrology, retry_transient=retry_transient)
+ 
+     async def forecast(self, profile, owner, network, *, refresh=False):
+         start = datetime.now(timezone.utc).date()
 @@ -335,7 +336,7 @@ class RoxyAstrology(RoxyClient):
          planets = [point(row) for row in raw["planets"] if known or row["name"] != "Moon"]
          if known:
@@ -184,7 +196,7 @@ index 2c83266..a165b09 100644
              return marriage_report.prompt(bundle)
          if bundle["stage"] in ("relationship_preview", "relationship_full"):
 diff --git a/TH/backend/app/life_reports.py b/TH/backend/app/life_reports.py
-index a4baf36..ece4226 100644
+index a4baf36..722a32d 100644
 --- a/TH/backend/app/life_reports.py
 +++ b/TH/backend/app/life_reports.py
 @@ -1,6 +1,6 @@
@@ -255,10 +267,12 @@ index a4baf36..ece4226 100644
  def public_point(row, facts, language):
      identifiers = row["evidence_ids"]
      month = next((facts[key] for key in identifiers if facts[key]["type"] == "month"), None)
-@@ -249,7 +268,10 @@ class LifeReports:
+@@ -248,8 +267,11 @@ class LifeReports:
+         if settings.life_astrology_provider not in ("thai", "roxy"):
              raise ValueError("invalid LIFE_ASTROLOGY_PROVIDER")
          # Domain adapters own calculations/evidence; report access and generation remain here.
-         self.adapters = {"astrology": RoxyAstrology(settings, store)}
+-        self.adapters = {"astrology": RoxyAstrology(settings, store)}
++        self.adapters = {"astrology": RoxyAstrology(settings, store, retry_transient=True)}
 +        if settings.lunamu_report_provider not in ("roxy", "openai"):
 +            raise ValueError("invalid LUNAMU_REPORT_PROVIDER")
          self.writer = LifeWriter(store, settings, model_slots)
@@ -659,7 +673,7 @@ index a4baf36..ece4226 100644
              return result
          if is_marriage:
              result["marriage"] = {
-@@ -1195,34 +1397,58 @@ class LifeReports:
+@@ -1195,34 +1397,76 @@ class LifeReports:
      def can_simulate_payment(self, career):
          return not self.card_payments.order_only and self.development and (bool(career) or not self.card_payments.enabled)
  
@@ -685,7 +699,8 @@ index a4baf36..ece4226 100644
 +        if prepare:
 +            if not lunamu or not self.settings.h5_payment_prepare_enabled:
 +                raise HTTPException(404, "life_payment_unavailable")
-+            if not self.card_payments.order_for(report_id) and not self.store.reserve_roxy(["life:checkout:prepare:" + network], 15, 60):
++            existing = self.card_payments.order_for(report_id)
++            if not existing and not self.store.reserve_roxy(["life:checkout:prepare:" + network], 15, 60):
 +                raise HTTPException(429, "life_checkout_prepare_limited")
 +        if not lunamu:
 +            row = await self.prepare_personal_full(row, owner, network)
@@ -700,9 +715,26 @@ index a4baf36..ece4226 100644
 +            return_url = self.card_payments.report_return_url(report_id, language, origin, lunamu=lunamu)
 +            if lunamu and not return_url:
 +                raise HTTPException(503, "life_checkout_return_unavailable")
-+            order = await self.card_payments.create_sunlands(
-+                report_id, network, contact.mobile if contact and not lunamu else None,
-+                contact.nationCode if contact and not lunamu else None, visit_id=visit_id, return_url=return_url, lunamu=lunamu)
++            payments = self.card_payments
++            if (prepare and warm_wallet and existing
++                    and payments.recoverable_lunamu_order(existing, json.loads(existing["sunlands_order"]))):
++                # Reconcile the original number only. A new order must never replace an uncertain one.
++                if await self.confirm_card_order(existing, owner):
++                    return {"redirect_url": None}
++            else:
++                try:
++                    order = await payments.create_sunlands(
++                        report_id, network, contact.mobile if contact and not lunamu else None,
++                        contact.nationCode if contact and not lunamu else None, visit_id=visit_id, return_url=return_url, lunamu=lunamu)
++                except HTTPException as error:
++                    if prepare and warm_wallet and error.detail == "life_order_needs_review":
++                        saved = payments.order_for(report_id)
++                        if saved:
++                            details = json.loads(saved["sunlands_order"])
++                            if ((details.get("state") == "NOT_SENT" and payments.can_retry_sunlands_creation(saved))
++                                    or payments.recoverable_lunamu_order(saved, details)):
++                                raise HTTPException(503, "life_order_prepare_retry") from error
++                    raise
 +            if prepare and warm_wallet:
 +                # One gateway attempt serves both the preview and an immediate click.
 +                return await self.card_payments.start_sunlands_payment(
@@ -729,7 +761,7 @@ index a4baf36..ece4226 100644
          if not self.card_payments.order_only:
              raise HTTPException(409, "life_payment_unavailable")
          if row["unlocked"]:
-@@ -1231,6 +1457,42 @@ class LifeReports:
+@@ -1231,6 +1475,42 @@ class LifeReports:
              raise HTTPException(409, "life_preview_required")
          return "th-TH" if json.loads(row["input"])["profile"]["language"] == "th" else "zh-CN"
  
@@ -772,7 +804,7 @@ index a4baf36..ece4226 100644
      async def simulate_payment(self, report_id, owner, reference):
          if not (self.settings.h5_checkout_enabled or self.settings.sunlands_payment_required):
              raise HTTPException(404, "life_payment_unavailable")
-@@ -1255,6 +1517,8 @@ class LifeReports:
+@@ -1255,6 +1535,8 @@ class LifeReports:
          return True
  
      def admit_full(self, db, row, network):
@@ -781,7 +813,7 @@ index a4baf36..ece4226 100644
          return (natal_report(json.loads(row["chart"])) or bool(json.loads(row["input"]).get("career")) or not self.writer.enabled
                  or self.writer.reserve_run(row["owner"], network, db=db))
  
-@@ -1293,7 +1557,60 @@ class LifeReports:
+@@ -1293,7 +1575,60 @@ class LifeReports:
                  return
              chart, preview_record = json.loads(row["chart"]), json.loads(row["preview"])
              if natal_report(chart):
@@ -843,7 +875,7 @@ index a4baf36..ece4226 100644
                  self.update(report_id, expected_lease=lease, chapters=encoded({"natal": sections}),
                              full_state="ready", lease="", lease_until=0)
                  return
-@@ -1452,15 +1769,26 @@ def life_report_router(service):
+@@ -1452,15 +1787,26 @@ def life_report_router(service):
      @asynccontextmanager
      async def lifespan(app):
          service.start()
@@ -876,7 +908,7 @@ index a4baf36..ece4226 100644
  
      @router.post("")
      async def create(body: LifeInput, request: Request, key: key_header, wait: bool = True,
-@@ -1483,7 +1811,7 @@ def life_report_router(service):
+@@ -1483,7 +1829,7 @@ def life_report_router(service):
  
      @router.get("/{report_id}")
      async def get(report_id: str, request: Request, key: key_header, wait_preview: bool = False):
@@ -885,7 +917,7 @@ index a4baf36..ece4226 100644
          result = service.get(report_id, owner)
          task = service.preview_tasks.get(report_id)
          if wait_preview and result["preview_state"] == "generating" and task and not task.done():
-@@ -1492,6 +1820,10 @@ def life_report_router(service):
+@@ -1492,6 +1838,10 @@ def life_report_router(service):
              result = service.get(report_id, owner)
          return result
  
@@ -896,7 +928,7 @@ index a4baf36..ece4226 100644
      @router.post("/{report_id}/app-login-code")
      def app_login_code(report_id: str, request: Request, key: key_header):
          owner, _ = scopes(key, request)
-@@ -1508,7 +1840,7 @@ def life_report_router(service):
+@@ -1508,7 +1858,7 @@ def life_report_router(service):
      @router.post("/{report_id}/unlock")
      async def unlock(report_id: str, request: Request, key: key_header):
          owner, network = scopes(key, request)
@@ -905,7 +937,7 @@ index a4baf36..ece4226 100644
  
      @router.get("/{report_id}/payment")
      async def existing_payment(report_id: str, request: Request, key: key_header):
-@@ -1519,10 +1851,19 @@ def life_report_router(service):
+@@ -1519,10 +1869,19 @@ def life_report_router(service):
          return order if order is not None else Response(status_code=204)
  
      @router.post("/{report_id}/payment")
@@ -929,7 +961,7 @@ index a4baf36..ece4226 100644
  
      @router.get("/{report_id}/payment/methods")
      async def payment_methods(report_id: str, request: Request, key: key_header):
-@@ -1531,18 +1872,46 @@ def life_report_router(service):
+@@ -1531,18 +1890,46 @@ def life_report_router(service):
              return {"methods": [], "check_payment": True}
          return await service.card_payments.sunlands_methods(report_id, language)
  
@@ -1016,6 +1048,57 @@ index 44afa41..ce8cb79 100644
 +    elif settings.thai_landing_dir and Path(settings.thai_landing_dir).is_dir():
          app.mount("/thai-landing", LandingStaticFiles(directory=settings.thai_landing_dir, html=True), name="thai-landing")
  
+diff --git a/TH/backend/app/roxy.py b/TH/backend/app/roxy.py
+index 7d10bb6..8755189 100644
+--- a/TH/backend/app/roxy.py
++++ b/TH/backend/app/roxy.py
+@@ -165,10 +165,11 @@ def chart_for_app(profile: ProfileInput, raw: dict | None, status="ready", insta
+ class RoxyClient:
+     """Shared bounded transport; each domain owns its endpoints and validation."""
+ 
+-    def __init__(self, settings: Settings, store: Storage, *, paths, validator, method="POST"):
++    def __init__(self, settings: Settings, store: Storage, *, paths, validator, method="POST", retry_transient=False):
+         self.settings, self.store = settings, store
+         self.paths, self.validator = paths, validator
+         self.method = method
++        self.retry_transient = retry_transient
+         self.cache = OrderedDict()
+         self.inflight = {}
+         self.failures = OrderedDict()
+@@ -200,16 +201,19 @@ class RoxyClient:
+             task.add_done_callback(lambda completed: (self.inflight.pop(key, None), completed.exception() if not completed.cancelled() else None))
+         return await asyncio.shield(task)
+ 
+-    async def _fetch(self, key, operation, body, lang, owner, network):
++    async def _fetch(self, key, operation, body, lang, owner, network, *, retry=False):
++        started = monotonic()
++        can_retry = self.retry_transient and not retry
+         try:
+             if not self.store.reserve_roxy([owner, network], self.settings.roxy_per_minute, self.settings.roxy_per_day):
+                 raise RoxyError("roxy_local_limit")
+-            async with self.slots, asyncio.timeout(30):
++            async with self.slots, asyncio.timeout(4 if retry else 30):
+                 async with httpx.AsyncClient(timeout=25, follow_redirects=False) as client:
+                     payload = {"json": body} if self.method == "POST" else {}
+                     async with client.stream(self.method, BASE_URL + self.paths[operation],
+                                              headers={"X-API-Key": self.settings.roxy_api_key}, params={"lang": lang}, **payload) as response:
+                         if response.status_code != 200:
++                            can_retry = can_retry and response.status_code in (500, 502, 503, 504)
+                             code = {401: "roxy_auth_failed", 403: "roxy_auth_failed", 429: "roxy_quota", 400: "roxy_input_rejected", 422: "roxy_input_rejected"}.get(response.status_code, "roxy_unavailable")
+                             raise RoxyError(code)
+                         content = bytearray()
+@@ -231,6 +235,11 @@ class RoxyClient:
+             error = RoxyError("roxy_invalid_response")
+         except RoxyError as caught:
+             error = caught
++        # Share a single recovery with all waiters before caching the failure.
++        # Limit the extra work to early transient failures and reapply the normal quota.
++        if can_retry and error.code in ("roxy_invalid_response", "roxy_unavailable") and monotonic() - started < 5:
++            await asyncio.sleep(.35)
++            return await self._fetch(key, operation, body, lang, owner, network, retry=True)
+         self.failures[key] = (monotonic() + 30, error.code)
+         while len(self.failures) > 128:
+             self.failures.popitem(last=False)
 diff --git a/TH/backend/app/schemas.py b/TH/backend/app/schemas.py
 index bf6720b..c44f16e 100644
 --- a/TH/backend/app/schemas.py

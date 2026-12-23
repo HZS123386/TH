@@ -154,15 +154,22 @@ export function App({ continuedWallet }: { continuedWallet?: string } = {}) {
     if (!paid) paidNotice.current = undefined;
   }, [surface, page, paid, reportId, continuedWallet]);
 
+  const arrivedReport = useRef<string>();
   const shownReport = useRef<string>();
   useEffect(() => {
     // The gift covers the book. Count a read only after the visitor can see the report.
-    if (showPaidGift || !reportId || (surface !== 'preview_report' && surface !== 'full_report')) {
+    if (surface !== 'full_report') arrivedReport.current = undefined;
+    if (!reportId || (surface !== 'preview_report' && surface !== 'full_report')) {
       shownReport.current = undefined;
       return;
     }
     const show = () => {
-      if (document.hidden || shownReport.current === surface + reportId) return;
+      if (document.hidden) return;
+      if (surface === 'full_report' && arrivedReport.current !== reportId) {
+        arrivedReport.current = reportId;
+        track(surface, 'report_arrived', reportId);
+      }
+      if (showPaidGift || shownReport.current === surface + reportId) return;
       shownReport.current = surface + reportId;
       track(surface, 'report_ready', surface === 'full_report' ? reportId : undefined);
       trackReport(reportId, 'seen');

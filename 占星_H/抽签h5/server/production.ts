@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { loadKey } from './report';
+import { loadModel } from './report';
 import { Sunlands } from './sunlands';
 
 const flags: Record<string,string> = {
@@ -32,7 +32,7 @@ export function productionErrors(env: Record<string,string>) {
     if (env[key] && !/^\d+$/.test(env[key])) errors.push(key + ' 应为数字');
   }
   if (env.SUNLANDS_CHANNEL_CODE && !/^[A-Za-z0-9_.-]{1,64}$/.test(env.SUNLANDS_CHANNEL_CODE)) errors.push('SUNLANDS_CHANNEL_CODE 格式有误');
-  if (!loadKey(env)) errors.push('缺少 OPENAI_API_KEY 或可读取的 OPENAI_API_KEY_FILE');
+  if (!loadModel(env).key) errors.push('缺少 XINGLUO_API_KEY、OPENAI_API_KEY 或可读取的 OPENAI_API_KEY_FILE');
   if (env.PORT && (!/^\d+$/.test(env.PORT) || +env.PORT > 65535 || +env.PORT < 1)) errors.push('PORT 无效');
   if (!errors.length) {
     try { new Sunlands('live', env); }
