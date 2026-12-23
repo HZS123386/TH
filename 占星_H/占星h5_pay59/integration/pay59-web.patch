@@ -1,0 +1,696 @@
+diff --git a/TH/h5_admin/web/index.html b/TH/h5_admin/web/index.html
+--- a/TH/h5_admin/web/index.html
++++ b/TH/h5_admin/web/index.html
+@@ -4,7 +4,7 @@
+     <meta charset="utf-8" />
+     <meta name="viewport" content="width=device-width, initial-scale=1" />
+     <meta name="color-scheme" content="light" />
+-    <title>FATE · H5 运营后台</title>
++    <title>Pay59 · 占星运营后台</title>
+     <link rel="stylesheet" href="/admin/admin.css" />
+     <script src="/admin/admin.js" defer></script>
+   </head>
+@@ -15,8 +15,8 @@
+           <span class="brand-mark">✦</span> FATE <span class="brand-caption">CONSOLE</span>
+         </div>
+         <div>
+-          <p class="eyebrow">每一步，都有据可查</p>
+-          <h1>看清数据，<br />让业务有序运转。</h1>
++          <p class="eyebrow">FATEASTRO.TOP　 /　PAY59</p>
++          <h1>占星 H5<br />运营工作台</h1>
+           <p class="login-intro">
+             从一次访问，到一份完整报告。<br />在这里查看来源、追踪到账、处理异常。
+           </p>
+@@ -49,18 +49,18 @@
+           />
+           <p id="login-error" class="error-text" role="alert"></p>
+           <button class="primary login-submit" type="submit">登录工作台 <span>→</span></button>
+-          <p class="login-footnote">账号配置位于本地服务配置中，请向项目管理员获取。</p>
++          <p class="login-footnote">仅限 Pay59 授权成员访问</p>
+         </form>
+       </main>
+     </section>
+     <div id="workspace" class="workspace" hidden>
+       <aside class="sidebar" aria-label="主导航">
+-        <a class="brand" href="#overview"
++          <a class="brand" href="#zxpay/monitor"
+           ><span class="brand-mark">✦</span> FATE <span class="brand-caption">CONSOLE</span></a
+         >
+         <div class="workspace-switch">
+           <span class="workspace-icon">H</span>
+-          <div><strong>海外玄学 · H5</strong><small>运营管理工作台</small></div>
++          <div><strong>Pay59 · 占星 H5</strong><small>fateastro.top</small></div>
+           <span class="tiny-dot"></span>
+         </div>
+         <p class="nav-label">业务工作台</p>
+@@ -107,20 +107,44 @@
+             <div class="page-actions">
+               <label class="sr-only" for="days">时间范围</label
+               ><select id="days">
++                <option value="day">按日</option>
++                <option value="week">按周</option>
++                <option value="month">按月</option>
++                <option value="year">按年</option>
++                <option value="custom">自定义日期</option>
++                <option value="1">最近 1 天</option>
+                 <option value="7">最近 7 天</option>
+                 <option value="30" selected>最近 30 天</option>
+                 <option value="90">最近 90 天</option>
++                <option value="365">最近 365 天</option>
+                 <option value="0">全部记录</option></select
+               ><button id="refresh" class="button"><span aria-hidden="true">↻</span> 刷新</button>
+             </div>
+           </div>
++          <form id="calendar-range" class="panel date-range-form" hidden aria-label="时间筛选">
++            <label>周期内任一日期<input type="date" min="2000-01-01" id="period-anchor" required /></label>
++            <label>开始日期<input type="date" min="2000-01-01" id="period-from" required /></label>
++            <label>结束日期<input type="date" id="period-to" required /></label>
++            <button type="submit" class="button">应用日期</button>
++            <label class="test-filter"><input type="checkbox" id="ad-exclude" checked />排除内部测试</label>
++            <span class="stat-hint" id="calendar-applied" aria-live="polite"></span>
++          </form>
+           <div id="page-error" class="error-banner" role="alert" hidden></div>
+           <section id="visit-funnel-controls" class="panel visit-funnel-controls" aria-label="访问漏斗筛选" hidden>
+             <div class="visit-funnel-toolbar">
+               <form id="visit-funnel-range" class="date-range-form">
++                <label id="visit-period-wrap">日期范围
++                  <select id="visit-period">
++                    <option value="custom">自定义日期</option>
++                    <option value="day">按日</option><option value="week">按周</option>
++                    <option value="month">按月</option><option value="year">按年</option>
++                  </select>
++                </label>
++                <label id="visit-anchor-wrap" hidden>周期内任一日期<input id="visit-anchor" type="date" /></label>
+                 <label>开始日期 <input id="visit-range-start" type="date" required /></label>
+                 <label>结束日期 <input id="visit-range-end" type="date" required /></label>
+                 <button class="button" type="submit">应用</button>
++                <label class="test-filter" id="visit-exclude-wrap"><input type="checkbox" id="visit-exclude" checked />排除内部测试</label>
+                 <button id="visit-range-reset" class="button" type="button">恢复默认</button>
+               </form>
+               <div class="funnel-measures" role="group" aria-label="统计单位">
+diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
+--- a/TH/h5_admin/web/admin.js
++++ b/TH/h5_admin/web/admin.js
+@@ -83,8 +83,11 @@
+ const projects = {
+   natal: { name: '占星（免）', views: astrologyViews },
+   zx: { name: '占星2.0', views: zxViews },
+-  zxpay: { name: '占星2.0（Pay59）', views: zxViews.flatMap(view => view === 'line-friend' ? ['h5-payment', view] : [view]) },
++  zxpay: { name: '占星2.0（Pay59）', views: ['monitor', ...zxViews.flatMap(view => view === 'line-friend' ? ['h5-payment', view] : [view])] },
+ };
++views.monitor = ['运营分析', '全站访问、广告来源、页面停留、埋点与付款转化'];
++icons.monitor = '<path d="M3 4v16h18M7 15l4-5 4 2 6-8M16 4h5v5"/>';
++let unmountMonitor;
+ const isZx = project => project === 'zx' || project === 'zxpay';
+ views['line-friend'] = ['LINE 好友添加', '查看访客从填写问卷、查看免费报告到点击 LINE 的过程。'];
+ views['h5-payment'] = ['H5 直接支付', '查看问卷、报告预览、TrueMoney 支付和 LINE 领取各环节的数据。'];
+@@ -94,7 +97,7 @@
+   privacy: '隐私说明页', support: '帮助与联系页', generating_preview: '免费报告生成中',
+   generating_full: '完整报告生成中', report_loading: '报告加载页', preview_report: '免费报告 / 解锁页',
+   report: '报告页（旧版未区分类型）',
+-  full_report: '完整报告页', payment: '支付弹窗', unobserved: '具体页面未采集',
++  full_report: '完整报告页', paid_gift: '支付成功赠礼弹窗', payment: '支付弹窗', unobserved: '具体页面未采集',
+ };
+ const runtimeReasons = {
+   runtime_boot_html: '页面加载超过 20 秒，仍未收到 Flutter 启动配置',
+@@ -139,6 +142,8 @@
+ };
+ const visitStates = { visible: '上报时在前台', hidden: '已切到后台，去向未知', pagehide: '已离开页面（关闭 / 刷新 / 跳转）' };
+ const labels = {
++  media_edit: '手工修改广告日报', media_sync: '同步 Meta 广告日报',
++  meta_connect: '连接 Meta 广告账户', meta_disconnect: '断开 Meta 广告账户',
+   line_confirm: '确认 LINE 好友',
+   line_retry: '重试生成 LINE 报告',
+   line_mark_sent: '标记 LINE 报告已发送',
+@@ -248,6 +253,17 @@
+   life_report_not_found: '这份报告已不存在。',
+   too_many_requests: '刷新过于频繁，请稍后再试。',
+   admin_visit_range_invalid: '请选择有效的开始和结束日期。',
++  pay59_password_invalid: '当前密码不正确，或当前账号由外部管理。',
++  pay59_password_reused: '请输入与当前密码不同的新密码。',
++  pay59_meta_disabled: '当前环境未启用 Meta 授权或账户已断开。',
++  pay59_meta_error: '暂时无法读取 Meta 日报，已保留上次数据。',
++  pay59_meta_denied: '读取失败，请检查账户 ID、广告系列 ID 和 ads_read 授权。',
++  pay59_meta_busy: '已有同步任务正在执行，请稍后重试。',
++  pay59_meta_timeout: '本次同步超时，已保留上次数据，请稍后重试。',
++  pay59_meta_timezone: '广告账户时区无法按整小时折算到北京时间，请手动导入。',
++  pay59_meta_currency: '请检查广告账户 ID，当前仅支持泰铢（THB）账户。',
++  pay59_meta_mapping: '请检查令牌格式、广告系列 ID 和投放标签。',
++  pay59_media_invalid: '请检查投放日期、标签和重复数据。',
+   request_failed: '请求失败，请稍后重试。',
+ };
+ const verifiedOrdersRoute = 'orders?time_basis=verified';
+@@ -286,6 +302,10 @@
+   timeBasis: 'created',
+   firstReportsOnly: false,
+   days: 30,
++  calendar: null,
++  excludeTest: true,
++  visitPreset: 'custom',
++  visitAnchor: '',
+   page: 1,
+   q: '',
+   status: '',
+@@ -329,7 +349,7 @@
+ function issueLocation(row) {
+   if (row.category === 'runtime') return visitPages[row.path] || row.path;
+   if (row.category === 'model') return '单次模型调用';
+-  return row.path;
++  return (row.path || '') + (row.attempts > 1 ? ' · 失败 ' + number(row.attempts) + ' 次（已合并）' : '');
+ }
+ const badge = (value, text = label(value)) => {
+   const type = ['ready', 'paid', 'succeeded', 'resolved'].includes(value)
+@@ -385,6 +405,8 @@
+   state.toastTimer = setTimeout(() => ($('#toast').hidden = true), 4500);
+ }
+ function showLogin() {
++  unmountMonitor?.();
++  unmountMonitor = undefined;
+   state.revision++;
+   state.session = null;
+   state.project = '';
+@@ -395,6 +417,11 @@
+   state.detail = null;
+   state.detailRequest = null;
+   state.lineRange = { preset: 'today' };
++  state.calendar = null;
++  state.days = 30;
++  state.excludeTest = true;
++  state.visitPreset = 'custom';
++  state.visitAnchor = '';
+   state.visitRange = null;
+   state.buttonRange = null;
+   state.funnelMetrics = null;
+@@ -415,7 +442,7 @@
+     state.revision++;
+     state.view = state.project = '';
+     state.funnelMetrics = null;
+-    $('#line-stats').hidden = $('#visit-funnel-controls').hidden = true;
++    $('#calendar-range').hidden = $('#days').hidden = $('#line-stats').hidden = $('#visit-funnel-controls').hidden = true;
+     nav();
+     state.detailRequest = state.detail = state.records = state.overview = state.overviewDays = null;
+     $('#detail-dialog').close();
+@@ -428,6 +455,7 @@
+     return;
+   }
+   let view = slash < 0 ? route : route.slice(slash + 1);
++  if (!view && project === 'zxpay') view = 'monitor';
+   state.timeBasis = view === verifiedOrdersRoute ? 'verified'
+     : project === 'zxpay' && view === clickedOrdersRoute ? 'clicked' : 'created';
+   if (state.timeBasis !== 'created') view = 'orders';
+@@ -467,7 +495,7 @@
+ function navLink(view, project = '') {
+   const [title] = views[view];
+   const active = state.view === view && state.project === project;
+-  const count = view === 'issues' && state.project === project && state.overview
++  const count = view === 'issues' && state.project === project && state.overviewDays === new URLSearchParams(legacyDates('overview')).toString() && state.overview
+     ? `<span class="nav-count">${number(state.overview.metrics.report_failures + state.overview.metrics.order_issues)}</span>`
+     : '';
+   return `<a href="${viewHref(view, project)}" class="nav-item${active ? ' active' : ''}" title="${title}" ${active ? 'aria-current="page"' : ''}>
+@@ -516,7 +544,67 @@
+   $('#page-error').hidden = false;
+ }
+ const beijingDay = () => new Date(Date.now() + 8 * 3_600_000);
++const dateKey = day => day.toISOString().slice(0,10);
++const shiftDay = (value,count) => dateKey(new Date(Date.parse(value + 'T00:00:00Z') + 86400000 * count));
++function calendarBounds(range) {
++  if (range.period === 'custom') return {start_date:range.start_date, end_date:range.end_date};
++  const today = dateKey(beijingDay());
++  const start = new Date((range.anchor || today) + 'T00:00:00Z');
++  if (range.period === 'week') start.setUTCDate(start.getUTCDate() - (start.getUTCDay() + 6) % 7);
++  if (range.period === 'month') start.setUTCDate(1);
++  if (range.period === 'year') start.setUTCMonth(0,1);
++  const end = new Date(start);
++  if (range.period === 'week') end.setUTCDate(end.getUTCDate() + 6);
++  if (range.period === 'month') end.setUTCMonth(end.getUTCMonth()+1,0);
++  if (range.period === 'year') end.setUTCMonth(11,31);
++  return {start_date:dateKey(start),end_date:dateKey(end) > today ? today : dateKey(end)};
++}
++function legacyDates(view) {
++  if (state.calendar) return state.calendar;
++  // Daily spend and site visits in the ad funnel must refer to the same full days.
++  if (view === 'ad-funnel' && state.days) {
++    const end_date = dateKey(beijingDay());
++    return {period:'custom',start_date:shiftDay(end_date,1-state.days),end_date};
++  }
++  return {days:state.days};
++}
++function displayCalendar(view) {
++  const ad = view === 'ad-funnel';
++  const range = state.calendar;
++  const today = dateKey(beijingDay());
++  const bounds = range ? calendarBounds(range) : ad && state.days ? legacyDates(view) : null;
++  $('#days').value = range?.period || String(state.days);
++  $('#calendar-range').hidden = $('#days').hidden || (!range && !ad);
++  $('#ad-exclude').parentElement.hidden = !ad;
++  $('#ad-exclude').checked = state.excludeTest;
++  for (const [selector,show,val] of [
++    ['#period-anchor',range && range.period !== 'custom',range?.anchor],
++    ['#period-from',range?.period === 'custom',bounds?.start_date],
++    ['#period-to',range?.period === 'custom',bounds?.end_date],
++  ]) {
++    const input = $(selector);
++    input.disabled = input.parentElement.hidden = !show;
++    input.max = today;
++    input.value = val || today;
++  }
++  $('#period-to').min = $('#period-from').value;
++  $('#calendar-range button').hidden = !range;
++  $('#calendar-applied').textContent = bounds ? bounds.start_date+' 至 '+bounds.end_date+'（北京时间，含首尾两天）' : '全部记录';
++}
++function visitPresetFields(visit) {
++  const natural = visit && $('#visit-period').value !== 'custom';
++  $('#visit-period-wrap').hidden = $('#visit-exclude-wrap').hidden = !visit;
++  $('#visit-anchor-wrap').hidden = $('#visit-anchor').disabled = !natural;
++  $('#visit-anchor').required = natural;
++  for (const field of [$('#visit-range-start'),$('#visit-range-end')]) {
++    field.parentElement.hidden = field.disabled = natural;
++  }
++}
+ function lineRangeValues() {
++  if (state.calendar && state.lineRange.preset === 'calendar') {
++    const range = calendarBounds(state.calendar);
++    return {start:range.start_date+'T00:00', end:shiftDay(range.end_date,1)+'T00:00'};
++  }
+   if (!state.lineRange.preset) return state.lineRange;
+   const day = beijingDay();
+   const today = day.toISOString().slice(0, 10);
+@@ -537,6 +625,8 @@
+ }
+ async function loadView({ refresh = false } = {}) {
+   if (!state.session || !state.view) return;
++  unmountMonitor?.();
++  unmountMonitor = undefined;
+   const revision = ++state.revision,
+     view = state.view,
+     days = state.days;
+@@ -554,7 +644,11 @@
+   $('#visit-funnel-controls').hidden = !hasDateRange;
+   $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
+   $('.funnel-measures').hidden = !isVisitFunnel;
+-  $('#days').hidden = isZxJourney(view) || hasDateRange || Boolean(tarotViews[view]);
++  $('#days').hidden = view === 'monitor' || isZxJourney(view) || hasDateRange || Boolean(tarotViews[view]);
++  $('#days').hidden ||= view === 'sources';
++  displayCalendar(view);
++  const dateParams = legacyDates(view);
++  const dateKeyForView = new URLSearchParams(dateParams).toString();
+   let visitRange;
+   if (hasDateRange) {
+     const today = beijingDay().toISOString().slice(0, 10);
+@@ -564,12 +658,19 @@
+       start_date: firstDay,
+       end_date: today,
+     };
++    $('#visit-period').value = isVisitFunnel ? state.visitPreset : 'custom';
++    $('#visit-anchor').value = state.visitAnchor || today;
++    $('#visit-anchor').min = firstDay;
++    $('#visit-anchor').max = today;
++    $('#visit-exclude').checked = state.excludeTest;
++    visitPresetFields(isVisitFunnel);
+     const from = $('#visit-range-start');
+     const through = $('#visit-range-end');
+     from.min = through.min = firstDay;
+     from.max = through.max = today;
+     from.value = visitRange.start_date;
+     through.value = visitRange.end_date;
++    if (isVisitFunnel) visitRange = {...visitRange,exclude_test:state.excludeTest};
+     const start = isVisitFunnel && visitRange.start_date === visitFunnelStartDate ? visitFunnelStart : visitRange.start_date;
+     $('#visit-applied-range').textContent = `${start} 至 ${visitRange.end_date}（北京时间）`;
+     $('#visit-range-error').hidden = true;
+@@ -591,11 +692,23 @@
+   $('#page-error').hidden = true;
+   $('#content').innerHTML = '<div class="loading">正在读取业务数据…</div>';
+   try {
+-    if (state.session.role === 'admin' && (view === 'overview' || refresh || state.overviewDays !== days)) {
+-      const overview = await api(`/overview?days=${days}`);
++    if (view === 'monitor') {
++      const { mount } = await import('/admin/monitor.js');
++      if (revision !== state.revision || !state.session) return;
++      const host = document.createElement('div');
++      $('#content').replaceChildren(host);
++      $('#environment').textContent = location.hostname === 'fateastro.top' ? '生产环境' : '开发环境';
++      unmountMonitor = mount(host, {
++        api: (path, options) => api(path, {...options, project:'zxpay'}),
++        openVisit, showLogin, updated: () => { $('#updated-at').textContent = '更新于 ' + fullDate(Date.now() / 1000); },
++      });
++      return;
++    }
++    if (state.session.role === 'admin' && (view === 'overview' || !state.overview || (refresh && view==='issues'))) {
++      const overview = await api('/overview?' + dateKeyForView);
+       if (revision !== state.revision || !state.session) return;
+       state.overview = overview;
+-      state.overviewDays = days;
++      state.overviewDays = dateKeyForView;
+       $('#database-name').textContent = overview.database;
+       $('#environment').textContent =
+         overview.environment === 'production' ? '生产环境' : '本地开发环境';
+@@ -603,17 +716,18 @@
+     }
+     let data;
+     if (view === 'overview') {
+-      const params = new URLSearchParams({ days, page_size: 5 });
++      const params = new URLSearchParams({ ...dateParams, page_size: 5 });
+       data = await api('/records/reports?' + params);
+     } else if (visitRange) data = await api(`/${view}?` + new URLSearchParams(visitRange));
+     else if (tarotViews[view]) data = await api('/tarot-journeys?' + tarotParams(tarotViews[view]));
+     else if (isZxJourney(view)) data = await api(zxJourneyPath(view) + '?' + zxJourneyParams(view));
+     else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page}));
+-    else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
++    else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api('/' + view + '?' + dateKeyForView +
++      (view === 'ad-funnel' ? '&exclude_test=' + state.excludeTest : ''));
+     else if (view === 'sources') data = await api('/sources');
+     else if (view === 'line-contacts') {
+       const params = new URLSearchParams({
+-        days, page: state.page, report_id: state.q, delivery: state.lineDelivery,
++        ...dateParams, page: state.page, report_id: state.q, delivery: state.lineDelivery,
+         contact_start: lineEpoch(lineRange.start), contact_end: lineEpoch(lineRange.end),
+       });
+       data = await api('/line-contacts?' + params);
+@@ -622,7 +736,7 @@
+       data = await api(
+         `/records/${view}?` +
+           new URLSearchParams({
+-            days,
++            ...dateParams,
+             page: state.page,
+             q: state.q,
+             status: state.status,
+@@ -925,7 +1039,7 @@
+     </form>
+     <div id="line-code-result" role="status"></div>
+   </section>
+-  <p class="data-note">「时间范围」筛选上方两项数据，最多保留 30 天。二维码展示按图片进入报告视口计次。点击打开 LINE 或在电脑复制领取编号，均算领取入口操作，同一浏览器计一人。下方待办和编号查询可跨日期。</p>
++  <p class="data-note">「时间范围」筛选上方两项数据，最多保留 731 天。二维码展示按图片进入报告视口计次。点击打开 LINE 或在电脑复制领取编号，均算领取入口操作，同一浏览器计一人。选择自然周期或自定义日期时，待办按首次联系时间筛选，已发送按登记时间筛选。领取编号可跨日期查询。</p>
+   <section class="panel table-panel">
+     <div class="line-delivery-tabs" role="group" aria-label="报告发放分类">
+       ${Object.entries(lineDeliveryTabs).map(([key, title]) =>
+@@ -1041,7 +1155,7 @@
+   if (!zx || !results.querySelector('[data-pdf-pending]')) return;
+ 
+   const revision = state.revision;
+-  const query = new URLSearchParams({days: state.days, page: state.page, report_id: state.q, delivery: state.lineDelivery});
++  const query = new URLSearchParams({...legacyDates('line-contacts'), page: state.page, report_id: state.q, delivery: state.lineDelivery});
+   const current = () => results.isConnected && state.revision === revision;
+   const canUpdate = () => current() && !document.hidden && !results.querySelector('[aria-busy="true"]');
+   async function refreshDownloadStatus() {
+@@ -1073,9 +1187,9 @@
+   setTimeout(refreshDownloadStatus, 8000);
+ }
+ const reportLink = (row) =>
+-  row.action?.startsWith('tarot_receipt_')
++  /^(media_|meta_)/.test(row.action || '') ? '<span class="muted">广告账户 / 日报</span>' : row.action?.startsWith('tarot_receipt_')
+     ? `<span class="mono">${esc(row.report_id || '未关联')}</span>`
+-    : row.report_id === null
++    : row.report_id === null || row.report_id === ''
+     ? '<span class="muted">报告尚未创建 / 无关联</span>'
+     : row.report_exists === false
+       ? `<span class="muted" title="${esc(row.report_id)}">报告已删除</span>`
+@@ -1114,7 +1228,7 @@
+     ${pageRows.length ? table(['页面', '有记录的打开次数', '平均每次停留', '累计前台停留'], pageRows) : empty('这段时间没有采到页面停留记录')}</section>
+     <section class="panel table-panel"><div class="panel-header"><div><h3>最近的程序错误</h3><p class="muted">按记录时间展示最近 25 条。同次打开页面的同类前端异常只记首次；模型失败按单次调用记录。</p></div><a href="${viewHref('issues')}">全部异常 ↗</a></div>
+     ${errorRows.length ? table(['北京时间', '出错环节', '记录到的原因', '关联访问或报告'], errorRows) : empty('这段时间没有记录到程序错误')}</section>
+-    <p class="data-note">最多显示最近 30 天。浏览器关闭前未送达的记录可能缺失。<a href="${viewHref('sources')}">查看统计口径 ↗</a></p>`;
++    <p class="data-note">最多显示最近 731 天。浏览器关闭前未送达的记录可能缺失。<a href="${viewHref('sources')}">查看统计口径 ↗</a></p>`;
+ }
+ function renderTarotActivityTotals(data) {
+   const pages = {
+@@ -1367,13 +1481,13 @@
+ }
+ const zxLineChannels = {facebook:'Facebook 广告', instagram:'Instagram 广告', other_ad:'其他投放', unattributed:'未归因'};
+ const zxLinePaths = {complete:'出生资料完整', partial:'已跳过时刻或地点', unsubmitted:'未关联提交'};
+-const zxLineSteps = {entry:'首屏或资料页可见', start:'开始占星问卷', submit:'完成问卷并提交', ready:'免费报告生成成功',
++const zxLineSteps = {entry:'首屏或资料页可见', start:'开始占星问卷', submit:'问卷提交成功', ready:'免费报告生成成功',
+   view:'实际看到免费报告', line:'点击添加 LINE 好友', pay:'点击支付', link:'获得支付链接', paid:'支付成功', full:'看到完整报告', full_line:'完整报告内点击 LINE'};
+ const zxLineGoals = {family:'家庭和睦',career:'事业发展',health:'身体健康',marriage:'步入婚姻',travel:'环游世界',education:'继续深造',friends:'结交新朋友',children:'养育孩子'};
+ const zxLineDevices = {mobile:'移动端（含平板）', desktop:'电脑', unknown:'未识别'};
+ const zxLineStates = {none:'未生成',generating:'生成中',ready:'成功',failed:'失败'};
+-const zxLineActions = {click_welcome_start:'选择性别并开始',select_birth_date:'确认生日',select_birth_time:'完成出生时刻步骤',
+-  select_birthplace:'完成出生地步骤',click_generate_report:'提交问卷生成报告',generate:'进入生成页',retry_generation:'重试生成',
++const zxLineActions = {click_welcome_start:'选择性别并开始',select_birth_date:'确认生日',select_birth_time:'确认出生时刻',
++  select_birthplace:'确认出生地',click_generate_report:'点击生成报告',generate:'进入生成页',retry_generation:'重试生成',
+   generation_failed:'生成失败',report_ready:'报告展示',click_line:'点击添加 LINE 好友',line_qr_shown:'打开 LINE 二维码',
+   open_payment:'点击支付',open_cashier:'发起 TrueMoney 跳转',cashier_failed:'打开收银台失败'};
+ const zxPayStates = {none:'未下单',unpaid:'未支付',pending:'待支付',paid:'支付成功',prepare_failed:'预建异常（未点击）',failed:'支付失败',cancelled:'已关闭',review:'待核实'};
+@@ -1402,7 +1516,7 @@
+     ? '<p class="data-note">每份报告首次点击支付计 1 单。仅预建、重复点击和再次打开同一份报告都不增加建单数。点击支付人数按浏览器去重。到账金额只统计服务端核实的正式订单。</p>'
+     : '<p class="data-note">LINE 点击、打开二维码和客服确认分别统计。客服可凭领取码确认扫码添加的好友，所以确认人数并非点击漏斗的下一步。</p>';
+   const cards = [['独立访问人数',number(m.visitors)],['访问次数',number(m.visits)],['开始问卷人数',number(m.started)],
+-    ['完成问卷人数',number(m.submitted)],['报告生成成功人数',number(m.generated)],['看到免费报告人数',number(m.viewed)]];
++    ['点击生成人数',number(m.generate_people)],['成功提交人数',number(m.submitted)],['报告生成成功人数',number(m.generated)],['看到免费报告人数',number(m.viewed)]];
+   if (pay) cards.push(['点击支付人数',number(m.pay_people)],['未点击支付人数',number(m.no_pay_click_people)],
+     ['支付按钮点击率',ratio(m.pay_people,m.visitors)],['获得支付链接人数',number(m.link_people)],
+     ['支付成功人数',number(m.paid_people)],['支付转化率',ratio(m.paid_people,m.visitors)],
+@@ -1469,7 +1583,8 @@
+     breakdown([
+       ['preview_report',['offer_seen','offer_manual_seen','offer_dismiss','btn_offer_line','btn_offer_toggle_qr','btn_offer_qr','btn_offer_pay','btn_offer_leave']],
+       ['generating_full',['line_card_seen','btn_line_add','btn_line_qr','btn_copy_code']],
+-      ['full_report',['paid_gift_seen','btn_paid_gift_line','btn_paid_gift_toggle_qr','btn_paid_gift_qr','btn_paid_gift_copy','btn_paid_gift_view','paid_gift_dismiss','line_card_seen','btn_line_add','btn_line_qr','click_line','btn_copy_code','code_copied']]
++      ['paid_gift',['paid_gift_seen','btn_paid_gift_line','btn_paid_gift_toggle_qr','btn_paid_gift_qr','btn_paid_gift_copy','btn_paid_gift_view','btn_paid_gift_close','paid_gift_dismiss','click_line']],
++      ['full_report',['line_card_seen','btn_line_add','btn_line_qr','click_line','btn_copy_code','code_copied']]
+     ])) : '';
+   const browsers = pay && data.browsers ? panel('付款浏览器对比','每位访客按筛选范围内首次点击支付的访问归入一组。缺少浏览器记录时显示未识别。发起跳转不保证钱包已打开。',
+     headOrEmpty(['付款入口','点击人数','外部续付人数','发起跳转人数','跳转后回访','核实到账人数','支付率'],
+@@ -1487,10 +1602,11 @@
+     breakdown([
+       ['preview_report',['paywall_seen','wallet_prepare','wallet_prepared','wallet_prepare_failed','open_payment',
+         'wallet_hot','wallet_wait','wallet_request','wallet_link_ready','wallet_left_waiting','wallet_options','btn_open_browser','btn_copy_transfer',
+-        'transfer_copied','btn_renew_transfer','btn_open_wallet','open_cashier','wallet_launch_hidden','wallet_still_visible','cashier_failed','wallet_expired',
++        'transfer_copied','btn_renew_transfer','btn_open_wallet','btn_wallet_store','open_cashier','wallet_launch_hidden','wallet_still_visible','cashier_failed','wallet_expired',
+         'wallet_return','btn_check_payment','payment_unconfirmed','payment_check_failed']],
+       ['report_loading',['external_opened','wallet_return','return_load_failed','btn_retry_return']],
+       ['generating_full',['payment_result','full_failed','btn_retry_full']],
++      ['paid_gift',['payment_result']],
+       ['full_report',['payment_result','report_ready']]
+     ])) : '';
+   const activityPanels = labels ?
+@@ -1513,7 +1629,8 @@
+   state.page = data.page;
+   $('#content').innerHTML =
+     '<form id="zx-line-filters" class="panel tarot-filters" aria-label="'+esc(projects[state.project].name+' '+views[view][0])+'筛选">'+
+-    select('period','日期',[['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']],'7')+
++    select('period','日期',[['today','今日'],['yesterday','昨日'],['day','按日'],['week','按周'],['month','按月'],['year','按年'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']],'7')+
++    '<label id="zx-period-day">周期内任一日期<input type="date" name="anchor" min="2000-01-01" max="'+today+'" value="'+esc(f.anchor||today)+'"></label>'+
+     '<div id="zx-line-range" '+(period==='custom'?'':'hidden')+'><label>开始日期<input type="date" name="start_date" max="'+today+'" value="'+esc(f.start_date||today)+
+     '"></label><label>结束日期<input type="date" name="end_date" max="'+today+'" value="'+esc(f.end_date||today)+'"></label></div>'+
+     select('path','测算路径',{all:'全部资料路径',...zxLinePaths},'all')+select('device','设备',{all:'全部设备',...zxLineDevices},'all')+
+@@ -1530,7 +1647,7 @@
+        ...(pay?paymentColumns:['LINE 点击次数 / 人数','LINE 点击率','客服确认人数'])],channelRows))+
+     (pay?'':funnel)+
+     panel('测算路径对比','按本次访问关联的首份占星问卷区分出生资料完整、已跳过时刻或地点、未关联提交。',headOrEmpty(
+-      ['资料路径','访客','开始问卷','完成问卷','生成成功','实际查看',...(pay?paymentColumns:['点击 LINE','LINE 点击率']),
++      ['资料路径','访客','开始问卷','成功提交','生成成功','实际查看',...(pay?paymentColumns:['点击 LINE','LINE 点击率']),
+        '平均生成','P50 生成','P95 生成','提交后到查看','平均报告阅读'], pathRows))+
+     activityPanels+panel('访问明细',pay?'支付结果取自服务端。点击查看轨迹，可逐条核对页面、操作时间和前台可见停留。':'生成、查看与点击时间仅显示已采集记录。打开访问轨迹可核对具体事件。',
+       '<p class="data-note"><a class="button" download href="/api/admin/'+state.project+zxJourneyPath(view)+'/export?'+esc(zxJourneyParams(view).toString())+'">导出 Excel</a></p>'+
+@@ -1547,10 +1664,14 @@
+       '<p>建单数归到每份报告首次点击支付所属的访问，实收归到订单关联的访问。预建异常单独展示。仅旧版点击后发起的钱包交易可补记缺失的点击。获得链接只表示已拿到跳转地址。</p>'+
+       '<p>付款后查看按同一访客和报告匹配，可包含保留期内的后续访问。历史记录只匹配能唯一确认的报告。行为漏斗仍要求同次访问依次完成。</p>'+
+       '<p>到账按订单去重并汇总泰铢金额，日期按关联访问计算。支付后点击 LINE 领取按已核实订单关联的报告记录统计。扫码、挽留弹窗和客服发放不计入此环节。</p>':'')+
++    '<p>点击生成包含校验失败和重试。成功提交需服务端确认，历史缺失提交关联时仅补计同次点击后创建且归属一致的报告。</p>'+
+     '<p>生成耗时从服务端免费报告写作日志的首次请求开始，到最后成功写作调用完成，不含排队。到查看用时从生成页发起生成或重试，到报告实际可见，包含用户等待点击的时间。缺少观测时显示「—」。</p>'+
+-    '<p>排除内部测试只识别来源或活动标签里独立的 test、qa、internal、smoke、e2e 标记。访问明细受 30 天保留期限限制。</p></div></details>';
++    '<p>排除内部测试只识别来源或活动标签里独立的 test、qa、internal、smoke、e2e 标记。访问明细受 731 天保留期限限制。</p></div></details>';
+   const form=$('#zx-line-filters'), range=$('#zx-line-range');
+   const updateRange=()=>{const custom=form.elements.period.value==='custom';range.hidden=!custom;
++    const natural = ['day','week','month','year'].includes(form.elements.period.value);
++    $('#zx-period-day').hidden = form.elements.anchor.disabled = !natural;
++    form.elements.anchor.required = natural;
+     for(const name of ['start_date','end_date']){form.elements[name].disabled=!custom;form.elements[name].required=custom;}
+     form.elements.end_date.min=custom?form.elements.start_date.value:'';};
+   updateRange(); form.elements.period.onchange=updateRange;form.elements.start_date.onchange=updateRange;
+@@ -1575,7 +1696,7 @@
+           <dd><strong>${number(counts[measure])}</strong> ${{ people: '人', visits: '人次', events: eventUnit }[measure]}</dd>
+         </div>`).join('')}</dl>
+     </div></section>
+-    <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 30 天。<a href="${viewHref('sources')}">统计口径 ↗</a></p>
++    <p class="data-note">仅统计同时带有来源和活动标签的投放访问。按北京时间的访问开始日期筛选，包含起止当天。人数按浏览器去重，人次按访问去重，次数按打开或点击累计。访问记录保留最近 731 天。<a href="${viewHref('sources')}">统计口径 ↗</a></p>
+     <section class="panel table-panel" aria-labelledby="visit-device-title">
+       <div class="panel-header"><h3 id="visit-device-title">进入设备</h3></div>
+       ${table(['设备类型', '人数', '人次', '次数'], devices.map(([key, label]) => {
+@@ -1594,17 +1715,20 @@
+         <td>${number(item.clicks)} 次</td><td>${number(item.people)} 人</td></tr>`), true)}
+     </section>
+     <p class="data-note">按北京时间的实际点击日期筛选，包含起止当天及所有来源。点击次数累计每次点击；人数按「同一浏览器访客 + 按钮 ID」在所选范围内去重，刷新、重复点击或打开另一份报告不会重复计人。不同按钮分别计数，人数列不能相加当作总用户数。</p>
+-    <p class="data-note">新增按钮从本版启用后开始统计，历史未标记点击不补算。原 LINE 按钮保留历史数据。明细随所属访问保留，自访问开始起 30 天到期。语言切换项及五个主题分别计数；城市选项、同列滚轮选项、星盘依据等重复控件按功能合计，不采集所选出生资料。目录兼容现有及历史报告版本，未展示的入口为零。站内支付点击不代表到账，LINE 点击不代表已加好友；此表不等于 Meta 转化事件。</p>`;
++    <p class="data-note">新增按钮从本版启用后开始统计，历史未标记点击不补算。原 LINE 按钮保留历史数据。明细随所属访问保留，自访问开始起 731 天到期。语言切换项及五个主题分别计数；城市选项、同列滚轮选项、星盘依据等重复控件按功能合计，不采集所选出生资料。目录兼容现有及历史报告版本，未展示的入口为零。站内支付点击不代表到账，LINE 点击不代表已加好友；此表不等于 Meta 转化事件。</p>`;
+ }
+ function renderAdFunnel(metrics) {
++  const ad = metrics.media;
++  const mediaInfo = ad?.rows ? '已录入 ' + number(ad.rows) + ' 行日报 · 展示 ' + number(ad.impressions) +
++    ' 次 · 链接点击 ' + number(ad.clicks) + ' 次 · 花费 ฿ ' + money(ad.spend) : '所选日期暂无广告日报';
+   const steps = [
+-    ['广告进入 H5', metrics.entry_people, `页面访问 ${number(metrics.entry_visits)} 次<small>广告链接点击数：未接入</small>`],
++    ['广告进入 H5', metrics.entry_people, `页面访问 ${number(metrics.entry_visits)} 次<small>${mediaInfo}</small>`],
+     ['到达个人信息填写页', metrics.birth_form_people, '打开填写页即计入'],
+     ['点击生成报告', metrics.generate_click_people, '从新版启用后记录，含校验未通过的点击'],
+     ['点击 LINE', metrics.line_click_people, '从新版启用后记录打开 LINE 的按钮点击'],
+   ];
+   $('#content').innerHTML =
+-    `<p class="data-note">统计同时带有来源和活动标签的 H5 访问，包括历史欢迎页访问和直接打开填写页。按访问开始时间筛选，最多查看最近 30 天。同一步每个浏览器计一次。<a href="${viewHref('sources')}">统计口径 ↗</a></p>
++    `<p class="data-note">统计同时带有来源和活动标签的 H5 访问，包括历史欢迎页访问和直接打开填写页。按访问开始时间筛选，最多查看最近 731 天。同一步每个浏览器计一次。平台点击按广告日报汇总，站内人数按可见访问统计。<a href="${viewHref('monitor')}">运营分析 · 投放与来源 ↗</a>　<a href="${viewHref('sources')}">统计口径 ↗</a></p>
+     ${metrics.welcome_visits ? `<p class="data-note">历史欢迎页记录 ${number(metrics.welcome_people)} 人访问，${number(metrics.welcome_click_people)} 人点击欢迎页按钮。</p>` : ''}
+     <section class="panel table-panel" aria-label="广告转化步骤">${table(
+       ['步骤', '已记录人数', '说明'],
+@@ -1652,7 +1776,7 @@
+   ];
+   const max = Math.max(1, ...trend.map((row) => row.reports));
+   const chart = trend.length
+-    ? `<div class="bar-chart" role="img" aria-label="最近 30 天报告创建量和当前异常报告数">${trend.map((row) => `<div class="chart-day" title="${esc(row.day)}：${row.reports} 份报告，${row.failed} 份当前异常"><div class="chart-bar" style="height:${(row.reports / max) * 92}%"></div><div class="chart-bar failed" style="height:${(row.failed / max) * 92}%"></div></div>`).join('')}</div><div class="chart-labels"><span>${esc(trend[0].day)}</span><span>${esc(trend.at(-1).day)}</span></div>`
++    ? `<div class="bar-chart" role="img" aria-label="报告创建量和当前异常报告数">${trend.map((row) => `<div class="chart-day" title="${esc(row.day)}：${row.reports} 份报告，${row.failed} 份当前异常"><div class="chart-bar" style="height:${(row.reports / max) * 92}%"></div><div class="chart-bar failed" style="height:${(row.failed / max) * 92}%"></div></div>`).join('')}</div><div class="chart-labels"><span>${esc(trend[0].day)}</span><span>${esc(trend.at(-1).day)}</span></div>`
+     : empty('暂无趋势数据');
+   $('#content').innerHTML =
+     `<section aria-labelledby="overview-metrics-title">
+@@ -1666,7 +1790,7 @@
+         </section>`).join('')}</div>
+     </section>
+     <div class="notice-strip"><span class="notice-icon">!</span><span>${m.report_failures + m.order_issues ? `有 ${number(m.report_failures)} 份报告异常、${number(m.order_issues)} 笔订单需要核查。` : '当前范围没有报告或订单异常。'} 历史模型失败尝试单独归类，已解锁数量不作为实收依据。</span><a href="${viewHref('issues')}">查看异常 →</a></div>
+-    <div class="overview-grid"><section class="panel"><div class="panel-header"><div><h3>报告生成概况</h3><p class="muted">按创建日期统计 · 图表最多展示最近 30 天</p></div><div class="legend"><span>报告</span><span class="failed">当前异常</span></div></div><div class="panel-body">${chart}<div class="chart-caption"><span>数据来源：life_reports</span><a href="${viewHref('reports')}">查看报告明细 ↗</a></div></div></section>
++    <div class="overview-grid"><section class="panel"><div class="panel-header"><div><h3>报告生成概况</h3><p class="muted">按创建日期统计 · ${state.calendar ? '所选日期' : '最多展示最近 30 天'} · 仅展示有报告的日期</p></div><div class="legend"><span>报告</span><span class="failed">当前异常</span></div></div><div class="panel-body">${chart}<div class="chart-caption"><span>数据来源：life_reports</span><a href="${viewHref('reports')}">查看报告明细 ↗</a></div></div></section>
+     <section class="panel"><div class="panel-header"><div><h3>访问转化</h3><p class="muted">每一步都按访问次数计</p></div><a href="${viewHref('visits')}">明细 ↗</a></div><div class="panel-body">${[
+       ['访问 H5', m.visits],
+       ['提交出生信息', m.submitted],
+@@ -1678,7 +1802,7 @@
+       )
+       .join(
+         '',
+-      )}<p class="funnel-note">每次访问在各阶段最多计一次，保留最近 30 天。</p></div></section></div>
++      )}<p class="funnel-note">每次访问在各阶段最多计一次，保留最近 731 天。</p></div></section></div>
+     <div class="overview-grid"><section class="panel table-panel"><div class="panel-header"><div><h3>流量从哪里来</h3><p class="muted">渠道与活动标签 · ${channels.length ? '按访问人数排序' : '等待访问记录'}</p></div><a href="${viewHref('visits')}">全部访问 →</a></div>${
+       channels.length
+         ? table(
+@@ -1696,12 +1820,12 @@
+     <section class="panel table-panel"><div class="panel-header"><div><h3>最近创建的报告</h3><p class="muted">查看状态，进入详情追踪来源与处理记录</p></div><a href="${viewHref('reports')}">全部报告 →</a></div>${reportTable(reports)}</section>`;
+ }
+ const notes = {
+-  visits: '每行是一次访问，保留最近 30 天。停留只累计页面在前台可见的时间。最后记录以服务器收到的上报为准。',
++  visits: '每行是一次访问，保留最近 731 天。首次来源按浏览器记录，本次来源取这次进入链接的标签。停留只累计页面在前台可见的时间。最后记录以服务器收到的上报为准。',
+   reports: '按报告创建时间筛选。首次来源、活动和地区取创建时保存的值。',
+   orders:
+     '按建单时间筛选。历史缺少建单时间时使用报告创建时间。来源筛选使用建单来源。',
+   calls: '按调用时间筛选；只展示 H5 关联调用。历史未记录的原因、耗时显示未知。',
+-  issues: '报告/订单按创建时间、模型尝试按调用时间筛选；“异常记录”与“异常报告数”是不同口径。',
++  issues: '报告与订单按创建时间筛选，模型尝试按调用时间筛选。同次提交的相同失败合并显示次数，按最后一次失败时间筛选。“异常记录”与“异常报告数”是不同口径。',
+   audit: '按管理员操作时间筛选；“已处理”仅表示内部跟进进度，不代表付款或生成成功。',
+ };
+ const recordUnits = {
+@@ -1730,7 +1854,7 @@
+   const selectedSource = state.source === '__untagged' ? '' : state.source;
+   if (state.source && !sources.includes(selectedSource)) sources.push(selectedSource);
+   const headers = {
+-    visits: ['访客与访问时间', '访问设备', '本次访问来源', '填写与转化', '前台停留', '最后记录', '关联报告'],
++    visits: ['访客与访问时间', '访问设备', '本次来源 / 首次来源', '填写与转化', '前台停留', '最后记录', '关联报告'],
+     orders: ['订单 / 报告', '报告首次来源', clicked ? '首次点击来源' : '建单来源', '金额', '环境', '支付状态',
+       ...(clicked ? ['首次点击支付时间'] : []), '建单时间', '核验时间'],
+     calls: ['请求 / 报告', '阶段 / 内容', '模型', '校验', 'Token 输入 / 输出', '耗时', '调用时间'],
+@@ -1746,7 +1870,7 @@
+       return `<tr>
+         <td><div class="visit-record-id"><span class="mono">${esc(row.visitor_number || '暂无编号')}</span><small>访问时间 ${date(row.created)}</small>${visitLink(row.id)}</div>${row.dropped_events ? `<small>轨迹缺失 ${number(row.dropped_events)} 条</small>` : ''}</td>
+         <td>${esc(deviceLabel(row.device_type))}</td>
+-        <td>${sourceCell(row)}</td>
++        <td>${sourceCell(row)}<small>首次 ${esc(row.first_source || '未标记')} · ${esc(row.first_campaign || '无活动标签')}</small></td>
+         <td>${badge(row.status)}${progress ? `<small class="visit-form-status">${esc(progress)}</small>` : ''}</td>
+         <td>${duration(row.visible_ms)}</td>
+         <td class="visit-last-record">
+@@ -1914,6 +2038,8 @@
+         <section class="detail-section"><h3>本次访问</h3><div class="detail-fields">
+           ${field('访问时间', fullDate(v.created), '')}
+           ${field('访问设备', deviceLabel(v.device_type), '')}
++          ${field('本次来源 / 活动', v.source || '未标记', v.campaign || '无活动标签')}
++          ${field('首次来源 / 活动', v.first_source || '未标记', v.first_campaign || '无活动标签')}
+           ${field('前台停留总时长', duration(v.visible_ms), '')}
+           ${field('填写进度', formProgress[v.form_progress] || '未采集', '')}
+           ${field('资料提交', v.submitted_at ? '已提交' : '暂无提交记录', v.submitted_at ? fullDate(v.submitted_at) : '')}
+@@ -2100,25 +2226,62 @@
+     button.disabled = false;
+   }
+ });
+-$('#days').addEventListener('change', () => {
+-  state.days = Number($('#days').value);
++function setCalendar(range) {
++  state.calendar = range;
++  state.lineRange = {preset:range ? 'calendar' : 'today'};
+   state.page = 1;
+   loadView();
++}
++$('#days').addEventListener('change', () => {
++  const period = $('#days').value;
++  if (/^\d+$/.test(period)) {
++    state.days = Number(period);
++    setCalendar(null);
++    return;
++  }
++  const today = dateKey(beijingDay());
++  const anchor = state.calendar?.anchor || state.calendar?.end_date || today;
++  const bounds = state.calendar ? calendarBounds(state.calendar) : {start_date:shiftDay(today,-29),end_date:today};
++  setCalendar(period === 'custom' ? {period,...bounds} : {period,anchor});
+ });
++$('#period-from').addEventListener('change', () => { $('#period-to').min = $('#period-from').value; });
++$('#ad-exclude').addEventListener('change', () => { state.excludeTest = $('#ad-exclude').checked; loadView(); });
++$('#calendar-range').addEventListener('submit', event => {
++  event.preventDefault();
++  const period = $('#days').value;
++  if (period !== 'custom') return setCalendar({period,anchor:$('#period-anchor').value});
++  const start_date = $('#period-from').value, end_date = $('#period-to').value;
++  if (Date.parse(end_date)-Date.parse(start_date) >= 366*86400000) return showPageError(new Error('自定义日期最多可选 366 天。'));
++  setCalendar({period,start_date,end_date});
++});
++$('#visit-period').addEventListener('change', () => visitPresetFields(true));
+ $('#visit-funnel-range').addEventListener('submit', (event) => {
+   event.preventDefault();
+-  const start = $('#visit-range-start').value;
+-  const end = $('#visit-range-end').value;
+-  if (start > end) {
++  const visit = state.view === 'visit-funnel';
++  const period = $('#visit-period').value;
++  const anchor = $('#visit-anchor').value;
++  const selected = calendarBounds({period,anchor,start_date:$('#visit-range-start').value,end_date:$('#visit-range-end').value});
++  if (selected.start_date > selected.end_date) {
+     const error = $('#visit-range-error');
+     error.textContent = '开始日期不能晚于结束日期。';
+     error.hidden = false;
+     return;
+   }
+-  state[state.view === 'report-buttons' ? 'buttonRange' : 'visitRange'] = { start_date: start, end_date: end };
++  if (visit) {
++    state.visitPreset = period;
++    state.visitAnchor = anchor;
++    state.excludeTest = $('#visit-exclude').checked;
++    if (selected.start_date < visitFunnelStartDate) selected.start_date = visitFunnelStartDate;
++  }
++  state[visit ? 'visitRange' : 'buttonRange'] = selected;
+   loadView();
+ });
+ $('#visit-range-reset').addEventListener('click', () => {
++  if (state.view === 'visit-funnel') {
++    state.visitPreset='custom';
++    state.visitAnchor='';
++    state.excludeTest=true;
++  }
+   state[state.view === 'report-buttons' ? 'buttonRange' : 'visitRange'] = null;
+   loadView();
+ });
+diff --git a/TH/h5_admin/web/admin.css b/TH/h5_admin/web/admin.css
+--- a/TH/h5_admin/web/admin.css
++++ b/TH/h5_admin/web/admin.css
+@@ -276,6 +276,8 @@
+   background: var(--purple-soft);
+   font-weight: 600;
+ }
++.admin-user strong { overflow-wrap: anywhere; }
++.admin-user > div { min-width: 0; }
+ .nav-project > summary {
+   cursor: pointer;
+   list-style: none;
+@@ -1852,3 +1854,12 @@
+     gap: 10px;
+   }
+ }
++
++#calendar-range { padding: 12px 16px; gap: 12px; margin-bottom: 16px; }
++#calendar-range .stat-hint { align-self: center; margin: 0; }
++.date-range-form .test-filter { display: flex; align-items: center; gap: 6px; min-height: 34px; }
++.test-filter input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
++.date-range-form :is(input[type=date],select) { max-width: 100%; min-height: 36px; }
++.overview-grid > section { min-width: 0; }
++.bar-chart { gap: clamp(1px, 0.5vw, 6px); overflow-x: auto; }
++.bar-chart .chart-day { min-width: 7px; gap: 1px; }

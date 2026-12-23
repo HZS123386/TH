@@ -1,0 +1,42 @@
+{
+  "name": "wenshan-lots",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.19.0",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build:admin": "tsc --noEmit && vite build --config admin/vite.config.ts",
+    "deploy:admin": "pnpm run deploy:fateastra",
+    "dev:https": "vite --host 0.0.0.0 --mode lan",
+    "build": "vitest run && tsc --noEmit && vite build && vite build --ssr server/main.ts --outDir dist-server && vite build --config admin/vite.config.ts",
+    "start:api": "pnpm pay:start",
+    "pay:check": "node --env-file=deploy/.env.production dist-server/main.js --check-production",
+    "pay:start": "node --env-file=deploy/.env.production dist-server/main.js --production",
+    "deploy:fateastra": "pnpm build && py -3.12 -X utf8 admin/deploy.py --local && python -X utf8 deploy/fateastra/publish.py",
+    "check:fateastra": "python -X utf8 deploy/fateastra/publish.py --check",
+    "stats": "node scripts/order-stats.mjs",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@fontsource-variable/noto-sans-thai": "5.3.1",
+    "@fontsource-variable/noto-serif-thai": "5.3.1",
+    "lucide-react": "^0.516.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-basic-ssl": "^2.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "jsdom": "26.1.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.0",
+    "vite": "^7.3.0",
+    "vitest": "^3.2.0"
+  }
+}

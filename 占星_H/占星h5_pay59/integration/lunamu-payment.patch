@@ -1,0 +1,628 @@
+diff --git a/TH/backend/app/life_card_payments.py b/TH/backend/app/life_card_payments.py
+index 1592319..31c1a6b 100644
+--- a/TH/backend/app/life_card_payments.py
++++ b/TH/backend/app/life_card_payments.py
+@@ -1,10 +1,13 @@
+ """Life-report checkout, Sunlands order creation, and payment verification."""
+ import asyncio
+ import base64
++from contextlib import asynccontextmanager
++from .lunamu_product import AMOUNT_MINOR as LUNAMU_SUNLANDS_AMOUNT, with_product
+ from decimal import Decimal, InvalidOperation
+ from email.utils import formatdate
+ import hashlib
+ import hmac
++from http.cookiejar import CookieJar, DefaultCookiePolicy
+ import json
+ import logging
+ from posixpath import normpath
+@@ -26,11 +29,17 @@ CHECKOUT_URL = "https://www.thaiepay.com/epaylink/payment.aspx"
+ INQUIRY_URL = "https://apis.paysolutions.asia/order/orderdetailpost"
+ SIMULATED_MERCHANT = "local_demo"
+ SUNLANDS_AMOUNT = 1000
++SUNLANDS_LIVE_GATEWAY = "https://api-prod.sunlands.com"
+ SUNLANDS_CREATE_ORDER = "/tradeApi/trade/externalCreateOrder"
+ SUNLANDS_QUERY_ORDER = "/tradeApi/trade/queryOrderDetailInfo"
+ 
+ SUNLANDS_LOAD_CHECKOUT = "/tradeApi/trade/loadCheckout"
+ SUNLANDS_PAY_SINGLE = "/tradeApi/trade/paySingle"
++SUNLANDS_TRUEMONEY = "FM_ANTOM_TRUEMONEY"
++SUNLANDS_QUOTE_TTL = 60
++LUNAMU_DIRECT_SECONDS = 180  # Short local reuse window, independent of the provider's order expiry.
++SUNLANDS_READ_TIMEOUT = httpx.Timeout(8, connect=4, pool=2)
++SUNLANDS_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+ SUNLANDS_METHODS = (
+     "FM_ANTOM_LINEPAY", "FM_PAYPAL", "FM_ANTOM_TRUEMONEY",
+     "FM_ANTOM_PIX", "FM_ANTOM_PAGALEVE", "FM_ANTOM_MERCADOPAGO_BR",
+@@ -55,6 +64,16 @@ SUNLANDS_CASHIER_PATHS = {path.lower() for _, path in SUNLANDS_CHECKOUT_REDIRECT
+ PAYMENT_LOG = logging.getLogger("uvicorn.error").getChild("sunlands_payment")
+ 
+ 
++def sunlands_device_type(headers):
++    platform = headers.get("sec-ch-ua-platform", "").strip(' "').lower()
++    agent = headers.get("user-agent", "").lower()
++    if platform in {"ios", "ipados"} or any(device in agent for device in ("iphone", "ipad", "ipod")):
++        return "iOS"
++    if platform == "android" or "android" in agent:
++        return "Android"
++    return "other"
++
++
+ def _platform_number(value):
+     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) else None
+ 
+@@ -105,7 +124,8 @@ def _valid_sunlands_return_page(value, app_env):
+         url = urlsplit(value)
+         local_preview = app_env == "development" and url.scheme == "http" and url.hostname in {"127.0.0.1", "localhost"}
+         return (bool(url.hostname) and (url.scheme == "https" or local_preview) and url.username is None
+-                and url.port != 0 and re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*report\.html", url.path) is not None)
++                and url.port != 0 and (url.path in {"", "/", "/zx/"}
++                    or re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)*report\.html", url.path) is not None))
+     except ValueError:
+         return False
+ 
+@@ -114,6 +134,8 @@ class LifeCardPayments:
+         self.store = store
+         self.settings = settings
+         self.order_only = settings.sunlands_order_only
++        self._sunlands_client = None
++        self._checkout_quotes = {}
+         if settings.sunlands_payment_required:
+             if settings.app_env != "production":
+                 raise RuntimeError("Paid H5 requires APP_ENV=production")
+@@ -121,7 +143,7 @@ class LifeCardPayments:
+                 raise RuntimeError("Paid H5 requires SUNLANDS_ORDER_ONLY=true")
+         if settings.sunlands_merchant_notify_uri and not re.fullmatch(r"/[A-Za-z0-9/_-]{1,255}", settings.sunlands_merchant_notify_uri):
+             raise RuntimeError("SUNLANDS_MERCHANT_NOTIFY_URI must be the registered API gateway URI")
+-        sunlands_gateways = {"https://api-prod.sunlands.com"}
++        sunlands_gateways = {SUNLANDS_LIVE_GATEWAY}
+         if settings.app_env == "development":
+             sunlands_gateways.add("https://api-test.sunlands.com")
+         # Production can use the live gateway, while test payments stay in development.
+@@ -132,7 +154,7 @@ class LifeCardPayments:
+                 raise RuntimeError("Incomplete Sunlands payment configuration for production")
+             if (settings.sunlands_payment_required or settings.sunlands_h5_return_url) and not _valid_sunlands_return_page(
+                     settings.sunlands_h5_return_url, settings.app_env):
+-                raise RuntimeError("SUNLANDS_H5_RETURN_URL must point to the H5 report.html page")
++                raise RuntimeError("SUNLANDS_H5_RETURN_URL must point to an H5 report page or the ZX landing")
+         self.merchant = settings.payso_test_merchant_id
+         self.api_key = settings.payso_test_api_key
+         self.secret_key = settings.payso_test_secret_key
+@@ -157,7 +179,34 @@ class LifeCardPayments:
+         return bool(re.fullmatch(r"[0-9]{6,14}", mobile) and re.fullmatch(r"[1-9][0-9]{0,2}", nation)
+                     and len(nation + mobile) <= 15)
+ 
+-    async def _sunlands_post(self, path, body, content_type, *, language=None):
++    @property
++    def lunamu_checkout_ready(self):
++        return bool(self.settings.sunlands_h5_return_url and self.sunlands_ready and self._shared_contact_ready())
++
++    @asynccontextmanager
++    async def _sunlands_connection(self, timeout):
++        if self._sunlands_client is not None:
++            yield self._sunlands_client
++        else:
++            cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
++            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, cookies=cookies) as client:
++                yield client
++
++    @asynccontextmanager
++    async def sunlands_worker(self):
++        if not self.order_only:
++            yield
++            return
++        limits = httpx.Limits(max_connections=30, max_keepalive_connections=12, keepalive_expiry=30)
++        cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=()))
++        async with httpx.AsyncClient(limits=limits, timeout=20, follow_redirects=False, cookies=cookies) as client:
++            self._sunlands_client = client
++            try:
++                yield
++            finally:
++                self._sunlands_client = None
++
++    async def _sunlands_post(self, path, body, content_type, *, language=None, retry_read=False):
+         if not self.order_only or path not in {
+             SUNLANDS_CREATE_ORDER, SUNLANDS_QUERY_ORDER, SUNLANDS_LOAD_CHECKOUT, SUNLANDS_PAY_SINGLE,
+             "/product/api/item/by/page",
+@@ -173,9 +222,15 @@ class LifeCardPayments:
+                    f'algorithm="hmac-sha256", headers="x-date digest", signature="{signature}"'}
+         if language:
+             headers["Accept-Language"] = language
+-        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+-            response = await client.post(self.settings.sunlands_base_url + path, content=body, headers=headers)
+-        return response
++        url = self.settings.sunlands_base_url + path
++        async with self._sunlands_connection(timeout=20) as client:
++            if path == SUNLANDS_LOAD_CHECKOUT or (path == SUNLANDS_QUERY_ORDER and retry_read):
++                # A quote or status lookup can be retried without starting another payment.
++                try:
++                    return await client.post(url, content=body, headers=headers, timeout=SUNLANDS_READ_TIMEOUT)
++                except (*SUNLANDS_NOT_SENT, httpx.ReadTimeout, httpx.ReadError):
++                    return await client.post(url, content=body, headers=headers, timeout=SUNLANDS_READ_TIMEOUT)
++            return await client.post(url, content=body, headers=headers)
+ 
+     def _sunlands_diagnostic(self, value, response=None, *, mobile=""):
+         if not isinstance(value, (str, int, float, bool, Decimal, type(None))):
+@@ -221,6 +276,8 @@ class LifeCardPayments:
+ 
+     def _sunlands_view(self, order):
+         details = json.loads(order["sunlands_order"])
++        if self.lunamu_creation_pending(details):
++            raise HTTPException(409, "life_checkout_start_busy")
+         if details.get("state") == "ACCESS_DENIED":
+             if (details.get("orderNumber") or details.get("payNumber")
+                     or order["sunlands_order_number"] or order["sunlands_pay_number"]):
+@@ -247,7 +304,9 @@ class LifeCardPayments:
+     def existing_sunlands(self, report_id):
+         if not self.order_only:
+             raise HTTPException(409, "life_payment_unavailable")
+-        order = self.order_for(report_id)
++        return self._existing_sunlands(self.order_for(report_id))
++
++    def _existing_sunlands(self, order):
+         if not order:
+             return None
+         details = json.loads(order["sunlands_order"])
+@@ -262,7 +321,7 @@ class LifeCardPayments:
+             raise HTTPException(503, "life_checkout_unavailable")
+         # Follow only official redirects for the saved order to obtain its issued signature.
+         try:
+-            async with asyncio.timeout(12), httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
++            async with asyncio.timeout(12), self._sunlands_connection(timeout=8) as client:
+                 for _ in range(4):
+                     url = urlsplit(location)
+                     endpoint = (url.netloc, url.path)
+@@ -288,12 +347,15 @@ class LifeCardPayments:
+ 
+     async def _sunlands_checkout_post(self, path, form, language, error_code):
+         http_status = gateway_flag = business_code = error_type = None
++        cause = None
++        error_message = "-"
+         try:
+             response = await self._sunlands_post(path, urlencode(form).encode(), "application/x-www-form-urlencoded",
+                                                  language=language)
+             http_status = response.status_code
+             response.raise_for_status()
+             envelope = response.json(parse_float=Decimal)
++            message = envelope.get("errorMsg") if isinstance(envelope, dict) else None
+             if isinstance(envelope, dict) and "flag" in envelope:
+                 gateway_flag = envelope["flag"]
+                 envelope = envelope.get("data") if envelope["flag"] in (1, "1") else None
+@@ -301,19 +363,31 @@ class LifeCardPayments:
+                 business_code = envelope.get("code")
+                 if business_code in (1, "1") and isinstance(envelope.get("data"), dict):
+                     return envelope["data"]
++                message = envelope.get("errorMsg") or message
++            if path == SUNLANDS_PAY_SINGLE and self.settings.app_env == "development" and isinstance(message, str):
++                message = self._sunlands_diagnostic(message, response)
++                for value in (form.get("sign"), form.get("orderNumber"), self.settings.sunlands_app_key):
++                    if value:
++                        message = message.replace(value, "[redacted]")
++                message = re.sub(r"https?://[^\s<>]+|[\w.+-]+@[\w.-]+\.[\w-]+|(?:\+?\d[\d -]{6,}\d)|[A-Za-z0-9_+/=-]{24,}",
++                                 "[redacted]", message)
++                printable = "".join(char if char.isprintable() else " " for char in message)
++                error_message = " ".join(printable.split())[:240] or "-"
+         except (httpx.HTTPError, ValueError) as error:
+             error_type = type(error).__name__
+-        # Record only the gateway's short result codes, never the payload or a signed URL.
++            cause = error
+         flag, code = (str(v) if isinstance(v, (int, str)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", str(v)) else "-"
+                       for v in (gateway_flag, business_code))
+-        PAYMENT_LOG.warning("Sunlands checkout failed endpoint=%s order_last4=%s method=%s http=%s flag=%s code=%s error=%s",
++        PAYMENT_LOG.warning("Sunlands checkout failed endpoint=%s order_last4=%s method=%s http=%s flag=%s code=%s error=%s error_msg=%s",
+                             path.rsplit("/", 1)[-1], form["orderNumber"][-4:], form.get("payMethodCode", "-"),
+-                            http_status, flag, code, error_type or "upstream_result")
+-        raise HTTPException(503, error_code)
++                            http_status, flag, code, error_type or "upstream_result", error_message)
++        raise HTTPException(503, error_code) from cause
+ 
+-    async def _sunlands_checkout(self, order, language):
++    async def _sunlands_checkout(self, order, language, *, lunamu=False, retrying=False, device_type=None):
+         sign = await self._sunlands_checkout_sign(order, language)
+         form = {"orderNumber": order["order_number"], "termType": "mobile", "sign": sign}
++        if device_type is not None:
++            form["deviceType"] = device_type
+         data = await self._sunlands_checkout_post(SUNLANDS_LOAD_CHECKOUT, form, language, "life_checkout_unavailable")
+         amount = Decimal(order["amount"]) / 100
+         due = _sunlands_money(data.get("waitPaidAmount"))
+@@ -322,6 +396,9 @@ class LifeCardPayments:
+             raise HTTPException(409, "life_checkout_unavailable")
+         if due == 0:
+             return form, [], True
++        status = data.get("paymentStatus")
++        if lunamu and (status in ("PAID", "UNKNOWN", "CHECK_FAILED") or (status == "CANCELLED" and not retrying)):
++            raise HTTPException(409, "life_checkout_unavailable")
+         banks = data.get("payBankList")
+         if not isinstance(banks, list):
+             raise HTTPException(503, "life_checkout_unavailable")
+@@ -343,15 +420,76 @@ class LifeCardPayments:
+         _, methods, check_payment = await self._sunlands_checkout(order, language)
+         return {"methods": methods, "check_payment": check_payment}
+ 
+-    def report_return_url(self, report_id, language, origin):
++    def report_return_url(self, report_id, language, origin, *, lunamu=False):
+         page = self.settings.sunlands_h5_return_url
++        # Local Vite and the API serve the same site but have separate browser storage.
++        if (lunamu and page == "http://127.0.0.1:8059/zx/" and self.settings.app_env == "development"
++                and origin in {"http://127.0.0.1:5159", "http://127.0.0.1:4159", "http://localhost:8059",
++                               "http://localhost:5159", "http://localhost:4159"}):
++            page = origin + "/zx/"
+         # The browser can reopen its report only on the origin that holds its report key.
+         if not page or (origin is not None and origin != str(httpx.URL(page).copy_with(path=""))):
+             return None
++        if lunamu and page.endswith("/report.html"):
++            page = str(httpx.URL(page).copy_with(path="/zx/"))
+         query = urlencode({"id": report_id, "lang": language.split("-", 1)[0], "payment_return": "1"})
+         return f"{page}?{query}"
+ 
+-    async def start_sunlands_payment(self, report_id, method, language, *, origin=None):
++    @staticmethod
++    def verified_sunlands_order(order):
++        if (not order or not order["merchant"].startswith("sunlands:")
++                or not order["sunlands_gateway"] or not order["sunlands_order_number"]):
++            return False
++        return (order["provider_order"] == order["sunlands_gateway"] + "/" + order["sunlands_order_number"]
++                and json.loads(order["sunlands_order"]).get("paymentStatus") == "PAID")
++
++    @staticmethod
++    def _quote_key(order, language, device_type):
++        return (order["reference"], order["order_number"], order["amount"], language, device_type)
++
++    @staticmethod
++    def lunamu_creation_pending(details):
++        return ("lunamuWallet" in details and details.get("state") == "CREATING"
++                and time.time() - details.get("attemptStartedAt", 0) < 60)
++
++    @staticmethod
++    def can_retry_sunlands_creation(order):
++        details = json.loads(order["sunlands_order"])
++        return (details.get("state") in {"ACCESS_DENIED", "NOT_SENT"} and not any((details.get("orderNumber"),
++                details.get("payNumber"), order["sunlands_order_number"], order["sunlands_pay_number"])))
++
++    @staticmethod
++    def recoverable_lunamu_order(order, details):
++        return (details.get("delivery") == "line" and details.get("state") == "UNKNOWN"
++                and not details.get("associationConflict") and bool(order["sunlands_order_number"])
++                and details.get("orderNumber") == order["sunlands_order_number"]
++                and details.get("payNumber") == order["sunlands_pay_number"]
++                and details.get("gateway") == order["sunlands_gateway"])
++
++    async def prepare_lunamu_checkout(self, order, language, device_type):
++        key = self._quote_key(order, language, device_type)
++        cached = self._checkout_quotes.get(key)
++        if cached and cached[0] > time.monotonic():
++            return
++        quote = await self._sunlands_checkout(order, language, lunamu=True, device_type=device_type)
++        if not quote[2] and SUNLANDS_TRUEMONEY in quote[1]:
++            if len(self._checkout_quotes) >= 256:
++                self._checkout_quotes.pop(next(iter(self._checkout_quotes)))
++            self._checkout_quotes[key] = (time.monotonic() + SUNLANDS_QUOTE_TTL, quote)
++
++    def _save_lunamu_wallet(self, reference, previous, wallet):
++        # Reserve or update only the same attempt, and never replace a settled payment.
++        with self.store.connect() as db:
++            return db.execute("""
++                UPDATE life_card_payments SET sunlands_order=jsonb_set(
++                    sunlands_order::jsonb, '{lunamuWallet}', %s::jsonb)::text
++                WHERE reference=%s AND provider_order IS NULL
++                AND COALESCE(sunlands_order::jsonb->>'paymentStatus','') NOT IN ('CHECK_FAILED','REVOKED')
++                AND sunlands_order::jsonb->'lunamuWallet'=%s::jsonb
++            """, (json.dumps(wallet), reference, json.dumps(previous))).rowcount == 1
++
++    async def start_sunlands_payment(self, report_id, method, language, *, origin=None, lunamu=False, device_type=None,
++                                     preparing=False):
+         if method not in SUNLANDS_METHODS:
+             raise HTTPException(409, "life_checkout_method_unavailable")
+         # Serialize payment launches for the same report across tabs and workers.
+@@ -360,10 +498,47 @@ class LifeCardPayments:
+                               ("sunlands-pay:" + report_id,)).fetchone()
+             if not lock["acquired"]:
+                 raise HTTPException(409, "life_checkout_start_busy")
+-            order = self.existing_sunlands(report_id)
++            row = db.execute("SELECT * FROM life_card_payments WHERE report_id=%s", (report_id,)).fetchone()
++            order = self._existing_sunlands(row)
+             if order is None:
+                 raise HTTPException(409, "life_payment_required")
+-            form, methods, check_payment = await self._sunlands_checkout(order, language)
++            wallet = None
++            quote = None
++            if lunamu:
++                details = json.loads(row["sunlands_order"])
++                if row["provider_order"] is not None:
++                    return {"redirect_url": None}
++                if details.get("paymentStatus") == "REVOKED":
++                    return {"redirect_url": None, "wallet_state": "expired"}
++                if "lunamuWallet" not in details or details["lunamuWallet"] is not None:
++                    if preparing:
++                        # A second preview cannot consume a new wallet transaction or revive a closed one.
++                        prior = details.get("lunamuWallet") or {}
++                        remaining = prior.get("readyAt", 0) + LUNAMU_DIRECT_SECONDS - time.time()
++                        if (prior.get("prepared") and prior.get("method") == method and remaining > 0
++                                and details.get("paymentStatus") in ("NOT_CHECKED", "PENDING")
++                                and prior.get("redirectUrl") and not prior.get("closedBankOrders")):
++                            return {"redirect_url": _sunlands_payment_redirect(prior["redirectUrl"]),
++                                    "reuse_seconds": int(remaining)}
++                        return {"redirect_url": None}
++                    if await self.confirm_sunlands(row):
++                        return {"redirect_url": None}
++                    current = self.order_for(report_id)
++                    if current["provider_order"] is not None:
++                        return {"redirect_url": None}
++                    details = json.loads(current["sunlands_order"])
++                    if details.get("paymentStatus") == "REVOKED":
++                        return {"redirect_url": None, "wallet_state": "expired"}
++                    wallet = details.get("lunamuWallet") or {}
++                    if not wallet.get("closedBankOrders"):
++                        target = _sunlands_payment_redirect(wallet.get("redirectUrl")) if wallet.get("method") == method else None
++                        return {"redirect_url": target} if target else {"redirect_url": None, "wallet_state": "check_only"}
++                else:
++                    cached = self._checkout_quotes.pop(self._quote_key(order, language, device_type), None)
++                    if cached and cached[0] > time.monotonic() and details.get("paymentStatus") == "NOT_CHECKED":
++                        quote = cached[1]
++            form, methods, check_payment = quote or await self._sunlands_checkout(
++                order, language, lunamu=lunamu, retrying=bool(wallet), device_type=device_type)
+             if check_payment:
+                 return {"redirect_url": None}
+             if method not in methods:
+@@ -374,7 +549,20 @@ class LifeCardPayments:
+                 if not return_url:
+                     raise HTTPException(503, "life_checkout_return_unavailable")
+                 form["payBizContent"] = json.dumps({"versionCode": "NEW", "successRedirectUrl": return_url})
+-            data = await self._sunlands_checkout_post(SUNLANDS_PAY_SINGLE, form, language, "life_checkout_start_failed")
++            attempt = {"method": method, "startedAt": time.time()}
++            if lunamu:
++                if preparing:
++                    attempt["prepared"] = True
++                if wallet:
++                    attempt["previousBankOrders"] = wallet["closedBankOrders"]
++                if not self._save_lunamu_wallet(row["reference"], wallet, attempt):
++                    return {"redirect_url": None}
++            try:
++                data = await self._sunlands_checkout_post(SUNLANDS_PAY_SINGLE, form, language, "life_checkout_start_failed")
++            except HTTPException as error:
++                if lunamu and isinstance(error.__cause__, SUNLANDS_NOT_SENT):
++                    self._save_lunamu_wallet(row["reference"], attempt, wallet)
++                raise
+             if (data.get("orderNumber", order["order_number"]) != order["order_number"]
+                     or data.get("payMethodCode", data.get("payMthodCode", method)) != method):
+                 raise HTTPException(503, "life_checkout_start_failed")
+@@ -386,6 +574,9 @@ class LifeCardPayments:
+                 # Use only the selected channel's navigable link.
+                 if (target and target != data.get("cashierUrl")
+                         and isinstance(redirect_method, str) and redirect_method.lower() == "get"):
++                    if lunamu and not self._save_lunamu_wallet(
++                            row["reference"], attempt, {**attempt, "redirectUrl": target, "readyAt": time.time()}):
++                        return {"redirect_url": None}
+                     host = urlsplit(target).hostname
+                     action = "-"
+                     if method == "FM_PAYPAL" and (host == "paypal.com" or host.endswith(".paypal.com")):
+@@ -393,15 +584,18 @@ class LifeCardPayments:
+                         action = value if value in {"CONTINUE", "COMMIT", "PAY_NOW"} else "unspecified"
+                     PAYMENT_LOG.info("Sunlands paySingle method=%s redirect_host=%s order_last4=%s wallet_action=%s",
+                                      method, host, order["order_number"][-4:], action)
++                    if preparing:
++                        return {"redirect_url": target, "reuse_seconds": LUNAMU_DIRECT_SECONDS}
+                     return {"redirect_url": target}
+                 PAYMENT_LOG.info("Sunlands paySingle method=%s has no direct channel link", method)
+                 raise HTTPException(503, "life_checkout_channel_link_missing")
+             raise HTTPException(503, "life_checkout_start_failed")
+ 
+-    async def create_sunlands(self, report_id, network, mobile=None, nation_code=None, *, visit_id=None, return_url=None):
++    async def create_sunlands(self, report_id, network, mobile=None, nation_code=None, *, visit_id=None, return_url=None,
++                              lunamu=False):
+         if not self.order_only or not self.sunlands_ready:
+             raise HTTPException(503, "life_order_configuration_required")
+-        s = self.settings
++        s = with_product(self.settings) if lunamu else self.settings
+         mobile = s.sunlands_order_mobile if mobile is None else mobile
+         nation_code = s.sunlands_order_nation_code if nation_code is None else nation_code
+         mobile = re.sub(r"[ \t()-]", "", mobile.strip())
+@@ -418,17 +612,19 @@ class LifeCardPayments:
+                    "provinceId": s.sunlands_province_id,
+                    "currency": "THB", "paymentStatus": "NOT_CHECKED",
+                    "attemptCount": 1, "attemptStartedAt": time.time(), "attempts": []}
++        if lunamu:
++            details.update(delivery="line", lunamuWallet=None)
+         with self.store.connect() as db:
+             db.execute("LOCK TABLE life_card_payments IN SHARE ROW EXCLUSIVE MODE")
+             order = db.execute("SELECT * FROM life_card_payments WHERE report_id=%s", (report_id,)).fetchone()
+-            order_amount = order["amount"] if order else SUNLANDS_AMOUNT
++            new_amount = LUNAMU_SUNLANDS_AMOUNT if lunamu else SUNLANDS_AMOUNT
++            order_amount = order["amount"] if order else new_amount
+             if order:
+                 saved = json.loads(order["sunlands_order"])
+                 if order["merchant"] != merchant or saved.get("gateway") != s.sunlands_base_url:
+                     raise HTTPException(409, "life_payment_unavailable")
+-                # Only an explicit gateway denial is safe to retry with the same local reference.
+-                if (saved.get("state") != "ACCESS_DENIED" or saved.get("orderNumber") or saved.get("payNumber")
+-                        or order["sunlands_order_number"] or order["sunlands_pay_number"]):
++                # Reuse the reserved order when the provider might have received the request.
++                if not self.can_retry_sunlands_creation(order):
+                     return self._sunlands_view(order)
+             if (s.sunlands_payment_required or s.sunlands_h5_return_url) and not return_url:
+                 raise HTTPException(503, "life_checkout_return_unavailable")
+@@ -539,6 +735,8 @@ class LifeCardPayments:
+                 if isinstance(lines, list):
+                     details["subOrderNumbers"] = [line["subSerialNo"] for line in lines if isinstance(line, dict)
+                                                   and _platform_number(line.get("subSerialNo"))]
++        except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as error:
++            details.update(state="NOT_SENT" if lunamu else "UNKNOWN", failureStage="transport", errorType=type(error).__name__)
+         except httpx.HTTPError as error:
+             details.update(state="UNKNOWN", failureStage="transport", errorType=type(error).__name__)
+         except asyncio.CancelledError as error:
+@@ -562,6 +760,26 @@ class LifeCardPayments:
+                               (number, self.settings.sunlands_base_url,
+                                "sunlands:" + self.settings.sunlands_app_key)).fetchone()
+ 
++    @staticmethod
++    def _closed_lunamu_banks(wallet, line, pay, amount):
++        if (not wallet or line.get("subOrderStatus") != "UNPAID" or pay.get("currency") != "THB"
++                or _sunlands_money(pay.get("paidAmount")) != 0 or _sunlands_money(pay.get("totalAmount")) != amount):
++            return None
++        attempts = pay.get("payDetails")
++        if not isinstance(attempts, list) or not attempts:
++            return None
++        previous = set(wallet.get("previousBankOrders", ()))
++        closed = set()
++        found_current = False
++        for attempt in attempts:
++            number = _platform_number(attempt.get("bankOrderNumber")) if isinstance(attempt, dict) else None
++            if not number or number in closed or attempt.get("payStatus") != "CANCELLED" or attempt.get("tradeStatus") != "fail":
++                return None
++            closed.add(number)
++            if number not in previous and attempt.get("methodCode") == wallet["method"] and _sunlands_money(attempt.get("amount")) == amount:
++                found_current = True
++        return sorted(previous | closed) if found_current else None
++
+     async def confirm_sunlands(self, order, notification=None):
+         if not order:
+             return False
+@@ -570,7 +788,10 @@ class LifeCardPayments:
+                 or order["merchant"] != "sunlands:" + self.settings.sunlands_app_key
+                 or order["sunlands_gateway"] != self.settings.sunlands_base_url):
+             raise HTTPException(503, "life_payment_unavailable")
+-        self._sunlands_view(order)
++        if notification is None and details.get("delivery") == "line" and self.can_retry_sunlands_creation(order):
++            return False
++        if not self.recoverable_lunamu_order(order, details):
++            self._sunlands_view(order)
+         number = order["sunlands_order_number"]
+         amount = Decimal(order["amount"]) / 100
+         provider_order = order["sunlands_gateway"] + "/" + number
+@@ -596,9 +817,12 @@ class LifeCardPayments:
+                  "endpoint": SUNLANDS_QUERY_ORDER, "requestSummary": form, "status": "CHECK_FAILED"}
+         error_code = "life_payment_check_unavailable"
+         paid = False
++        wallet = details.get("lunamuWallet")
++        closed_banks = None
++        received = None
+         try:
+             response = await self._sunlands_post(SUNLANDS_QUERY_ORDER, urlencode(form).encode(),
+-                                                 "application/x-www-form-urlencoded")
++                                                 "application/x-www-form-urlencoded", retry_read=details.get("delivery") == "line")
+             check.update(httpStatus=response.status_code, responseHash=hashlib.sha256(response.content).hexdigest())
+             if response.status_code in (401, 403):
+                 error_code = "life_payment_check_access_denied"
+@@ -657,6 +881,11 @@ class LifeCardPayments:
+                         checks["pay." + key] = Decimal(str(pay.get(key))) == amount
+                     except InvalidOperation:
+                         checks["pay." + key] = False
++            elif result.get("orderStatus") == "REVOKED" and details.get("delivery") == "line":
++                checks.update(revokedBalance=received == 0 and remaining == amount,
++                              revokedItem=line.get("subOrderStatus") == "REVOKED")
++                if result.get("revokedReason") == "AUTO" or line.get("revokedReason") == "AUTO":
++                    check["responseSummary"]["revokedReason"] = "AUTO"
+             elif result.get("orderStatus") != "UNPAID":
+                 checks["orderStatus"] = False
+             check["validationErrors"] = [key for key, valid in checks.items() if not valid]
+@@ -664,7 +893,9 @@ class LifeCardPayments:
+                 error_code = "life_payment_verification_failed"
+             else:
+                 paid = result["orderStatus"] == "PAID"
+-                check["status"] = "PAID" if paid else "PENDING"
++                check["status"] = "PAID" if paid else ("REVOKED" if result["orderStatus"] == "REVOKED" else "PENDING")
++                if not paid and received == 0:
++                    closed_banks = self._closed_lunamu_banks(wallet, line, pay, amount)
+         except (httpx.HTTPError, ValueError) as error:
+             check["errorType"] = type(error).__name__
+         if check["status"] == "CHECK_FAILED":
+@@ -678,11 +909,23 @@ class LifeCardPayments:
+                     "report_id", "merchant", "amount", "sunlands_gateway", "sunlands_order_number", "sunlands_pay_number")):
+                 raise HTTPException(409, "life_payment_verification_failed")
+             saved = json.loads(current["sunlands_order"])
+-            self._sunlands_view(current)
++            recovering = self.recoverable_lunamu_order(current, saved)
++            if not recovering:
++                self._sunlands_view(current)
+             if saved.get("paymentStatus") == "PAID" and current["provider_order"] == provider_order:
+                 return True
++            if saved.get("paymentStatus") == "REVOKED" and not paid:
++                return False
+             saved["paymentChecks"] = [*saved.get("paymentChecks", [])[-9:], check]
+             saved["paymentStatus"] = check["status"]
++            if check["status"] == "REVOKED":
++                saved.pop("lunamuTransfer", None)
++                if saved.get("lunamuWallet") and saved["lunamuWallet"].pop("redirectUrl", None):
++                    saved["lunamuWallet"].setdefault("readyAt", saved["lunamuWallet"]["startedAt"])
++                saved["revokedAt"] = check["checkedAt"]
++            if closed_banks and saved.get("lunamuWallet") == wallet:
++                saved["lunamuWallet"] = {key: value for key, value in wallet.items() if key != "redirectUrl"}
++                saved["lunamuWallet"]["closedBankOrders"] = closed_banks
+             if paid:
+                 if not self._assign_receipt(db, order, provider_order):
+                     paid = False
+@@ -693,12 +936,59 @@ class LifeCardPayments:
+                     saved["paidAt"] = time.time()
+                     saved["verifiedSubOrderNumber"] = check["subOrderNumber"]
+                     self._unlock_and_queue(db, order["report_id"])
++            if recovering and (paid or (check["status"] == "PENDING" and received == 0 and _sunlands_checkout_url(saved))):
++                saved["state"] = "CREATED"
+             db.execute("UPDATE life_card_payments SET sunlands_order=%s WHERE reference=%s",
+                        (json.dumps(saved, ensure_ascii=False), order["reference"]))
+         if check["status"] == "CHECK_FAILED":
+             raise HTTPException(503 if error_code != "life_payment_verification_failed" else 409, error_code)
+         return paid
+ 
++    def _claim_lunamu_reconciliation(self):
++        now = time.time()
++        with self.store.connect() as db:
++            # Claim a small batch before inquiry so concurrent workers share the same schedule.
++            return db.execute("""
++                WITH candidates AS (
++                    SELECT p.reference, (p.sunlands_order::jsonb #>> '{lunamuWallet,startedAt}')::double precision AS started,
++                        (p.sunlands_order::jsonb #>> '{lunamuWallet,prepared}' = 'true'
++                         AND NOT EXISTS (SELECT 1 FROM lunamu_payment_clicks c WHERE c.report_id=p.report_id)) AS unclicked
++                    FROM life_card_payments p WHERE merchant=%s AND sunlands_gateway=%s
++                    AND provider_order IS NULL AND sunlands_order_number IS NOT NULL
++                    AND sunlands_order::jsonb->>'state'='CREATED'
++                    AND sunlands_order::jsonb->>'paymentStatus' IS DISTINCT FROM 'REVOKED'
++                    AND (sunlands_order::jsonb #>> '{lunamuWallet,startedAt}')::double precision >= %s
++                    AND COALESCE((sunlands_order::jsonb->>'lunamuReconcileAfter')::double precision,
++                        (sunlands_order::jsonb #>> '{lunamuWallet,startedAt}')::double precision + 45) <= %s
++                    ORDER BY (sunlands_order::jsonb->>'lunamuReconcileAfter')::double precision NULLS FIRST,
++                             started,reference LIMIT 6 FOR UPDATE SKIP LOCKED
++                )
++                UPDATE life_card_payments p SET sunlands_order=jsonb_set(p.sunlands_order::jsonb,
++                    '{lunamuReconcileAfter}', to_jsonb(%s::double precision + CASE
++                    WHEN candidates.started < %s THEN 21600
++                    WHEN candidates.unclicked THEN 3600
++                    WHEN candidates.started >= %s THEN 120 ELSE 1800 END))::text
++                FROM candidates WHERE p.reference=candidates.reference AND p.provider_order IS NULL
++                RETURNING p.*
++            """, ("sunlands:" + self.settings.sunlands_app_key, self.settings.sunlands_base_url,
++                  now - 3 * 86400, now, now, now - 86400, now - 3600)).fetchall()
++
++    async def recover_lunamu_payments(self, stop, wake_dispatcher):
++        while not stop.is_set():
++            try:
++                orders = await asyncio.to_thread(self._claim_lunamu_reconciliation)
++                results = await asyncio.gather(*(self.confirm_sunlands(order) for order in orders), return_exceptions=True)
++                if True in results:
++                    wake_dispatcher()
++                for failure in (result for result in results if isinstance(result, Exception)):
++                    PAYMENT_LOG.warning("ZX payment reconciliation deferred: %s", type(failure).__name__)
++            except psycopg.Error:
++                PAYMENT_LOG.exception("ZX payment reconciliation scan failed")
++            try:
++                await asyncio.wait_for(stop.wait(), 15)
++            except TimeoutError:
++                pass
++
+     def order_for(self, report_id):
+         with self.store.connect() as db:
+             return db.execute("SELECT * FROM life_card_payments WHERE report_id=%s", (report_id,)).fetchone()
+diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
+index d738032..b562185 100644
+--- a/TH/h5_admin/service.py
++++ b/TH/h5_admin/service.py
+@@ -692,6 +692,10 @@ class H5Admin:
+                 if action == "confirm":
+                     if confirmed:
+                         return {"full_state": state}
++                    if self.reports.lunamu_payment_required(json.loads(row["input"])):
++                        order = db.execute("SELECT * FROM life_card_payments WHERE report_id=%s", (report_id,)).fetchone()
++                        if not self.reports.card_payments.verified_sunlands_order(order):
++                            raise HTTPException(409, "admin_delivery_payment_required")
+                     # Manual claims may arrive without an H5 contact event.
+                     db.execute(
+                         "UPDATE life_reports SET line_contact_at=COALESCE(line_contact_at, %s), "

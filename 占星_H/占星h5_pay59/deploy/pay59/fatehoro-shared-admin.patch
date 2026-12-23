@@ -1,0 +1,696 @@
+diff --git a/TH/backend/app/config.py b/TH/backend/app/config.py
+--- a/TH/backend/app/config.py
++++ b/TH/backend/app/config.py
+@@ -99,6 +99,7 @@
+     tarot_sunlands_amount: int = 0
+     support_email: str = ""
+     admin_zx_host: str = ""
++    admin_zx_pay_host: str = ""
+     admin_username: str = ""
+     admin_password_hash: str = field(default="", repr=False)
+     admin_natal_database_url: str = field(default="", repr=False)
+@@ -241,6 +242,7 @@
+             tarot_sunlands_amount=int(os.getenv("TAROT_SUNLANDS_AMOUNT", "0")),
+             support_email=os.getenv("FATE_SUPPORT_EMAIL", ""),
+             admin_zx_host=os.getenv("ADMIN_ZX_HOST", "").strip().lower(),
++            admin_zx_pay_host=os.getenv("ADMIN_ZX_PAY_HOST", "").strip().lower(),
+             admin_username=os.getenv("ADMIN_USERNAME", ""),
+             admin_password_hash=os.getenv("ADMIN_PASSWORD_HASH", ""),
+             admin_natal_database_url=os.getenv("ADMIN_NATAL_DATABASE_URL", ""),
+diff --git a/TH/backend/app/main.py b/TH/backend/app/main.py
+--- a/TH/backend/app/main.py
++++ b/TH/backend/app/main.py
+@@ -296,7 +296,7 @@
+                 # A report now confirms each of its three picks on the same endpoint.
+                 limit *= 3
+             # Each ZX admin request verifies its existing central session over the private network.
+-            if settings.admin_zx_host and request.method == "GET" and request.url.path == "/api/admin/session":
++            if (settings.admin_zx_host or settings.admin_zx_pay_host) and request.method == "GET" and request.url.path == "/api/admin/session":
+                 limit = 240
+             if len(bucket) >= limit:
+                 response = error_response("too_many_requests", 429, request)
+diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
+--- a/TH/h5_admin/service.py
++++ b/TH/h5_admin/service.py
+@@ -1121,6 +1121,8 @@
+             projects["natal_project"] = request.url.hostname == natal_host
+         if service.settings.admin_zx_host:
+             projects["zx_project"] = request.url.hostname == service.settings.admin_zx_host
++        if service.settings.admin_zx_pay_host:
++            projects["zxpay_project"] = request.url.hostname == service.settings.admin_zx_pay_host
+         return {**current, **projects}
+ 
+     @router.post("/login")
+diff --git a/TH/h5_admin/web/admin.js b/TH/h5_admin/web/admin.js
+--- a/TH/h5_admin/web/admin.js
++++ b/TH/h5_admin/web/admin.js
+@@ -95,12 +95,16 @@
+   disposeLots?.();
+   disposeLots = null;
+ }
++const zxViews = astrologyViews.flatMap(view => view === 'visit-funnel' ? [view,'line-friend'] : [view]);
+ const projects = {
+   natal: { name: '占星（免）', views: astrologyViews.flatMap((view) => view === 'visit-funnel' ? [view, 'line-friends'] : [view]) },
+-  zx: { name: '占星2.0', views: astrologyViews.flatMap(view => view === 'visit-funnel' ? [view,'line-friend'] : [view]) },
++  zx: { name: '占星2.0', views: zxViews },
++  zxpay: { name: '占星2.0（Pay）', views: zxViews.flatMap(view => view === 'line-friend' ? ['h5-payment', view] : [view]) },
+   lots: { name: '抽签', views: Object.keys(lotViews) },
+ };
+-views['line-friend'] = ['LINE 好友添加', '查看占星 2.0 访客从填写问卷、查看免费报告到点击 LINE 的过程。'];
++const isZx = project => project === 'zx' || project === 'zxpay';
++views['line-friend'] = ['LINE 好友添加', '查看访客从填写问卷、查看免费报告到点击 LINE 的过程。'];
++views['h5-payment'] = ['H5 直接支付', '查看问卷、报告预览、TrueMoney 支付和 LINE 领取各环节的数据。'];
+ const accountPaths = ['/login', '/session', '/logout'];
+ const visitPages = {
+   welcome: '欢迎页', birth_form: '资料填写页', consent: '数据使用确认', history: '历史报告列表',
+@@ -266,23 +270,25 @@
+   request_failed: '请求失败，请稍后重试。',
+ };
+ const verifiedOrdersRoute = 'orders?time_basis=verified';
++const clickedOrdersRoute = 'orders?time_basis=clicked';
+ const lineSentRoute = 'line-contacts?delivery=sent';
+ const firstReportsRoute = 'reports?report_scope=first';
+ const lineSentTitle = '已登记发送';
+ const visitFunnelStart = '2026-11-20 17:05';
+ const visitFunnelStartDate = visitFunnelStart.slice(0, 10);
+ const reportEditionNames = { preview: '免费报告', full: '完整报告' };
+-const loadReportRuntime = (project = '') => (project === 'zx'
+-  ? import('/zx/admin-runtime/report-pdf.js')
++const loadReportRuntime = (project = '') => (isZx(project) && !state.session?.standalone_project
++  ? import(`/${project}/admin-runtime/report-pdf.js`)
+   : import('/thai-landing/runtime/report-pdf.js')).catch(() => {
+   throw new Error('PDF_runtime_unavailable');
+ });
++const loadZxBook = project => import(`/${state.session?.standalone_project ? 'zx' : project}/report-export.js`);
+ const isZxBook = (project, report) =>
+-  project === 'zx' && report.access === 'full' && report.natal?.book?.edition === 'lunamu-relationship-1';
++  isZx(project) && report.access === 'full' && report.natal?.book?.edition === 'lunamu-relationship-1';
+ 
+ async function downloadReport(project, report, current) {
+   if (isZxBook(project, report)) {
+-    const { exportRelationshipPdf } = await import('/zx/report-export.js');
++    const { exportRelationshipPdf } = await loadZxBook(project);
+     if (current()) return exportRelationshipPdf(report);
+   } else {
+     const { exportDocument } = await loadReportRuntime(project);
+@@ -310,6 +316,7 @@
+   visitRange: null,
+   buttonRange: null,
+   tarotFilters: {},
++  zxJourneyFilters: {},
+   natalLineFilters: {},
+   funnelMeasure: 'people',
+   funnelMetrics: null,
+@@ -322,7 +329,10 @@
+   revision: 0,
+ };
+ const label = (value) => labels[value] || value || '—';
+-const orderStatusLabel = (value) => ({ unpaid: '未支付', pending: '待支付', paid: '已支付' }[value] || label(value));
++function orderStatusLabel(value) {
++  if (state.project === 'zxpay') return zxPayStates[value] || (value === 'pay_started' ? '待支付' : label(value));
++  return { unpaid: '未支付', pending: '待支付', paid: '已支付' }[value] || label(value);
++}
+ function errorReason(row) {
+   if (row.category === 'runtime') return runtimeReasons[row.code] || '未采到具体原因';
+   if (row.code === 'server_TimeoutError') return '服务端处理请求超时';
+@@ -346,7 +356,7 @@
+     ? 'success'
+     : ['failed', 'stalled', 'create_failed', 'check_failed', 'unavailable'].includes(value)
+       ? 'danger'
+-      : ['needs_review', 'pending', 'queued', 'limited', 'unconfigured', 'running', 'investigating'].includes(
++      : ['needs_review', 'pending', 'pay_started', 'queued', 'limited', 'unconfigured', 'running', 'investigating'].includes(
+             value,
+           )
+         ? 'warning'
+@@ -440,18 +450,23 @@
+     return;
+   }
+   let view = slash < 0 ? route : route.slice(slash + 1);
+-  state.timeBasis = view === verifiedOrdersRoute ? 'verified' : 'created';
+-  if (state.timeBasis === 'verified') view = 'orders';
++  const todayPay = project === 'zxpay' && /^h5-payment\?period=today(?:&source=ad)?$/.test(view);
++  if (todayPay) view = 'h5-payment';
++  state.timeBasis = view === verifiedOrdersRoute ? 'verified'
++    : project === 'zxpay' && view === clickedOrdersRoute ? 'clicked' : 'created';
++  if (state.timeBasis !== 'created') view = 'orders';
+   const showSent = view === lineSentRoute;
+   const firstReportsOnly = view === firstReportsRoute;
+   if (showSent) view = 'line-contacts';
+   if (firstReportsOnly) view = 'reports';
+   if (!Object.hasOwn(project === 'lots' ? lotViews : views, view)) view = 'overview';
+-  if (view === 'line-friend' && project !== 'zx') view = 'overview';
++  if (view === 'line-friend' && !isZx(project)) view = 'overview';
++  if (view === 'h5-payment' && project !== 'zxpay') view = 'overview';
+   if (!(project ? projects[project].views : mainViews).includes(view)) view = 'overview';
+   if (state.session.role === 'report_support') view = 'line-contacts';
+   if (project !== state.project) {
+     state.funnelMetrics = null;
++    state.zxJourneyFilters = {};
+     state.project = project;
+     state.overview = state.overviewDays = state.records = null;
+     state.detail = state.detailRequest = null;
+@@ -459,6 +474,9 @@
+     $('#action-dialog').close();
+     $('#database-name').textContent = '';
+     $('#updated-at').textContent = '';
++  }
++  if (todayPay && view === 'h5-payment') {
++    state.zxJourneyFilters[view] = {period:'today', source:route.endsWith('&source=ad') ? 'ad' : 'all', exclude_test:'true'};
+   }
+   if (project) state.openedProjects.add(project);
+   if (tarotMenuViews.includes(view)) state.openedProjects.add('tarot');
+@@ -554,15 +572,15 @@
+     : (state.project === 'lots' ? lotViews : views)[view];
+   $('#page-title').textContent = title;
+   $('#breadcrumb-title').textContent = state.project ? projects[state.project].name + ' / ' + title : title;
+-  $('#page-description').textContent = state.project === 'zx' && view === 'line-contacts'
+-    ? '按占星2.0领取编号查询报告，确认好友并登记发放。' : description;
++  $('#page-description').textContent = isZx(state.project) && view === 'line-contacts'
++    ? '按' + projects[state.project].name + '领取编号查询报告，确认好友并登记发放。' : description;
+   const isVisitFunnel = view === 'visit-funnel';
+   const isReportButtons = view === 'report-buttons';
+   const hasDateRange = isVisitFunnel || isReportButtons;
+   $('#visit-funnel-controls').hidden = !hasDateRange;
+   $('#visit-funnel-controls').setAttribute('aria-label', isReportButtons ? '报告按钮日期筛选' : '访问漏斗筛选');
+   $('.funnel-measures').hidden = !isVisitFunnel;
+-  $('#days').hidden = state.project === 'lots' || view === 'line-friend' || hasDateRange || view === 'line-friends' || Boolean(tarotViews[view]);
++  $('#days').hidden = state.project === 'lots' || isZxJourney(view) || hasDateRange || view === 'line-friends' || Boolean(tarotViews[view]);
+   let visitRange;
+   if (hasDateRange) {
+     const today = beijingDay().toISOString().slice(0, 10);
+@@ -644,7 +662,7 @@
+     } else if (visitRange) data = await api(`/${view}?` + new URLSearchParams(visitRange));
+     else if (view === 'line-friends') data = await api('/line-friends?' + natalLineParams());
+     else if (tarotViews[view]) data = await api('/tarot-journeys?' + tarotParams(tarotViews[view]));
+-    else if (view === 'line-friend') data = await api('/line-friends?' + zxLineParams());
++    else if (isZxJourney(view)) data = await api(zxJourneyPath(view) + '?' + zxJourneyParams(view));
+     else if (view === 'tarot-activity') data = await api('/tarot-activity?' + new URLSearchParams({days, page: state.page}));
+     else if (['ad-funnel', 'page-diagnostics'].includes(view)) data = await api(`/${view}?days=${days}`);
+     else if (view === 'sources') data = await api('/sources');
+@@ -679,7 +697,7 @@
+     else if (view === 'ad-funnel') renderAdFunnel(data);
+     else if (view === 'report-buttons') renderReportButtons(data);
+     else if (view === 'page-diagnostics') renderPageDiagnostics(data);
+-    else if (view === 'line-friend') renderZxLineFriends(data);
++    else if (isZxJourney(view)) renderZxJourney(data, view);
+     else if (view === 'line-friends') renderNatalLineFriends(data);
+     else if (tarotViews[view]) renderTarotActivity(data, tarotViews[view]);
+     else if (view === 'tarot-activity') renderTarotActivityTotals(data);
+@@ -894,7 +912,8 @@
+ 
+ function renderLineContacts(data) {
+   const occurred = data.activity_by_occurrence;
+-  const zx = state.project === 'zx';
++  const project = state.project;
++  const zx = isZx(project);
+   const generation = {
+     ready: '已生成', not_started: '未开始',
+     queued: '等待生成', pending: '等待生成', generating: '正在生成',
+@@ -970,7 +989,7 @@
+       ).join('')}
+     </div>
+     <form class="filters" id="line-search">
+-      <div class="search"><span aria-hidden="true">⌕</span><input id="line-report-id" aria-label="占星领取编号" placeholder="粘贴占星领取编号" maxlength="128" value="${esc(state.q)}"></div>
++      <div class="search"><span aria-hidden="true">⌕</span><input id="line-report-id" aria-label="占星领取编号" placeholder="${project === 'zxpay' ? '输入 ZX 领取码、旧版 Z 码或原数字码' : '粘贴占星领取编号'}" maxlength="128" value="${esc(state.q)}"></div>
+       <button class="button" type="submit">查询</button>
+     </form>
+     <div class="summary-line"><span>共 <strong id="line-total">${number(data.total)}</strong> 份</span></div>
+@@ -1019,7 +1038,7 @@
+     event.preventDefault();
+     const input = $('#line-report-id');
+     const query = input.value.trim();
+-    if (/^[A-Za-z0-9]{6}$/.test(query)) {
++    if (/^[A-Za-z0-9]{6}$/.test(query) && !(project === 'zxpay' && /^Z\d{5}$/i.test(query))) {
+       input.value = state.q;
+       lookupInput.value = query.toUpperCase();
+       lookupResult.textContent = '已移到「回查过期 App 登录码」，请点击「查用户和报告」。';
+@@ -1045,7 +1064,6 @@
+     const button = event.target.closest('[data-line-action]');
+     if (!button || button.disabled) return;
+     const session = state.session;
+-    const project = state.project;
+     const stillViewing = () => button.isConnected && state.session === session && state.project === project;
+     const action = button.dataset.lineAction;
+     const path = `/line-contacts/${encodeURIComponent(button.dataset.lineReport)}`;
+@@ -1087,7 +1105,7 @@
+     let delay = 8000;
+     if (canUpdate()) {
+       try {
+-        const next = await api('/line-contacts?' + query, {project: 'zx'});
++        const next = await api('/line-contacts?' + query, {project});
+         if (canUpdate()) {
+           if (state.page > next.last_page) {
+             state.page = next.last_page;
+@@ -1523,17 +1541,17 @@
+ };
+ const visibilityBadge = ({label, tone, detail}) =>
+   `<span class="badge ${tone}" title="${esc(detail)}">${esc(label)}</span>`;
+-const visitStateLabel = (value) => state.project === 'zx' && value === 'hidden' ? '上报时页面隐藏' : visitStates[value];
++const visitStateLabel = (value) => isZx(state.project) && value === 'hidden' ? '上报时页面隐藏' : visitStates[value];
+ 
+ function visitVisibility(visit, details = false) {
+-  if (state.project !== 'zx' || !visit.visibility_markers?.length) return '';
++  if (!isZx(state.project) || !visit.visibility_markers?.length) return '';
+   const markers = Object.entries(visibilityMarkers).filter(([key]) => visit.visibility_markers.includes(key));
+   if (!details) return markers.map(([, marker]) => visibilityBadge(marker)).join(' ');
+   return `<section class="detail-section"><h3>访问标识</h3>${markers.map(([, marker]) =>
+     `<p>${visibilityBadge(marker)} ${esc(marker.detail)}</p>`).join('')}</section>`;
+ }
+ function visibilitySummary(metrics) {
+-  if (state.project !== 'zx' || !metrics.visibility_markers) return '';
++  if (!isZx(state.project) || !metrics.visibility_markers) return '';
+   return `<section class="panel table-panel" aria-label="投放访问标识">
+     <div class="panel-header"><h3>投放访问标识</h3></div>
+     ${table(['标识', '访问人次', '判断依据'], Object.entries(visibilityMarkers).map(([key, marker]) =>
+@@ -1544,17 +1562,25 @@
+ const zxLineChannels = {facebook:'Facebook 广告', instagram:'Instagram 广告', other_ad:'其他投放', unattributed:'未归因'};
+ const zxLinePaths = {complete:'出生资料完整', partial:'已跳过时刻或地点', unsubmitted:'未关联提交'};
+ const zxLineSteps = {entry:'首屏或资料页可见', start:'开始占星问卷', submit:'完成问卷并提交', ready:'免费报告生成成功',
+-  view:'实际看到免费报告', line:'点击添加 LINE 好友'};
++  view:'实际看到免费报告', line:'点击添加 LINE 好友', pay:'点击支付', link:'获得支付链接', paid:'支付成功', full:'看到完整报告', full_line:'完整报告内点击 LINE'};
+ const zxLineGoals = {family:'家庭和睦',career:'事业发展',health:'身体健康',marriage:'步入婚姻',travel:'环游世界',education:'继续深造',friends:'结交新朋友',children:'养育孩子'};
+ const zxLineDevices = {mobile:'移动端（含平板）', desktop:'电脑', unknown:'未识别'};
+ const zxLineStates = {none:'未生成',generating:'生成中',ready:'成功',failed:'失败'};
+ const zxLineActions = {click_welcome_start:'选择性别并开始',select_birth_date:'确认生日',select_birth_time:'完成出生时刻步骤',
+   select_birthplace:'完成出生地步骤',click_generate_report:'提交问卷生成报告',generate:'进入生成页',retry_generation:'重试生成',
+-  generation_failed:'生成失败',report_ready:'报告展示',click_line:'点击添加 LINE 好友',line_qr_shown:'打开 LINE 二维码'};
+-const zxLineParams = () => new URLSearchParams({...state.zxLineFilters, page:state.page});
++  generation_failed:'生成失败',report_ready:'报告展示',click_line:'点击添加 LINE 好友',line_qr_shown:'打开 LINE 二维码',
++  open_payment:'点击支付',open_cashier:'发起 TrueMoney 跳转',cashier_failed:'打开收银台失败'};
++const zxPayStates = {none:'未下单',unpaid:'未支付',pending:'待支付',paid:'支付成功',prepare_failed:'预建异常（未点击）',failed:'支付失败',cancelled:'已关闭',review:'待核实'};
++const isZxJourney = view => view === 'line-friend' || view === 'h5-payment';
++const zxJourneyPath = view => view === 'h5-payment' ? '/h5-payment' : '/line-friends';
++const zxJourneyParams = view => new URLSearchParams({...state.zxJourneyFilters[view], page:state.page});
+ 
+-function renderZxLineFriends(data) {
+-  const f = state.zxLineFilters || {}, m = data.summary, today = beijingDay().toISOString().slice(0,10);
++function renderZxJourney(data, view) {
++  const pay = view === 'h5-payment';
++  const labels = data.activity_labels;
++  const pages = {...visitPages,...labels?.pages};
++  const actions = {...visitActions,...zxLineActions,...labels?.actions,...labels?.buttons};
++  const f = state.zxJourneyFilters[view] || {}, m = data.summary, today = beijingDay().toISOString().slice(0,10);
+   const pct = v => v == null ? '—' : (v*100).toFixed(1)+'%';
+   const ratio = (a,b) => pct(b ? a/b : null);
+   const ms = v => v == null ? '—' : duration(v);
+@@ -1564,59 +1590,157 @@
+     ((f[name]||defaultValue)===k?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>';
+   const period = f.period || '7';
+   const row = cols => '<tr><th scope="row">'+esc(cols[0])+'</th>'+cols.slice(1).map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>';
+-  const panel = (title,description,body) => '<section class="panel table-panel tarot-panel" aria-label="'+esc(title)+'">'+
++  const panel = (title,description,body) => '<section class="panel table-panel tarot-panel zx-journey" aria-label="'+esc(title)+'">'+
+     '<div class="panel-header"><div><h3>'+esc(title)+'</h3>'+(description?'<p class="muted">'+esc(description)+'</p>':'')+'</div></div>'+body+'</section>';
+-  const signal = '<p class="data-note">LINE 点击、打开二维码和客服确认分别统计。客服可凭领取码确认扫码添加的好友，所以确认人数并非点击漏斗的下一步。</p>';
++  const signal = pay
++    ? '<p class="data-note">每份报告首次点击支付计 1 单。仅预建、重复点击和再次打开同一份报告都不增加建单数。点击支付人数按浏览器去重。到账金额只统计服务端核实的正式订单。</p>'
++    : '<p class="data-note">LINE 点击、打开二维码和客服确认分别统计。客服可凭领取码确认扫码添加的好友，所以确认人数并非点击漏斗的下一步。</p>';
+   const cards = [['独立访问人数',number(m.visitors)],['访问次数',number(m.visits)],['开始问卷人数',number(m.started)],
+-    ['完成问卷人数',number(m.submitted)],['报告生成成功人数',number(m.generated)],['实际查看报告人数',number(m.viewed)],
+-    ['点击添加好友人数',number(m.line_people)],['未点击添加好友人数',number(m.visitors-m.line_people)],['添加好友点击次数',number(m.clicks)],
++    ['完成问卷人数',number(m.submitted)],['报告生成成功人数',number(m.generated)],['看到免费报告人数',number(m.viewed)]];
++  if (pay) cards.push(['点击支付人数',number(m.pay_people)],['未点击支付人数',number(m.no_pay_click_people)],
++    ['支付按钮点击率',ratio(m.pay_people,m.visitors)],['获得支付链接人数',number(m.link_people)],
++    ['支付成功人数',number(m.paid_people)],['支付转化率',ratio(m.paid_people,m.visitors)],
++    ['点击后支付成功率',ratio(m.clicked_paid_people,m.pay_people)],['建单数（首次点击支付）',number(m.orders)],
++    ['实收订单数',number(m.paid_orders)],['到账金额','฿'+money(m.paid_amount)],['预建异常（未点击）',number(m.prepare_issues)],
++    ['无可见记录的访问次数',number(m.unseen_visits)],['上报队列丢弃事件数',number(m.dropped_events)],
++    ['已付款完整报告生成份数',number(m.ready_paid)],['付费后查看同份报告人数（含跨访问）',number(m.paid_full_people)],
++    ['支付后完整报告到达率',ratio(m.paid_full_people,m.paid_people)],['支付后点击 LINE 人数',number(m.claim_people)],['平均报告生成耗时',ms(m.generation_ms)]);
++  else cards.push(['点击添加好友人数',number(m.line_people)],['未点击添加好友人数',number(m.visitors-m.line_people)],['添加好友点击次数',number(m.clicks)],
+     ['添加好友按钮点击率',ratio(m.line_people,m.visitors)],['客服已确认好友人数',number(m.confirmed)],
+-    ['平均报告生成耗时',ms(m.generation_ms)]];
++    ['平均报告生成耗时',ms(m.generation_ms)]);
++  if (labels) cards.push(['完整报告查看人数',number(m.full_people)],['完整报告查看次数',number(m.full_views)],
++    ['完整报告内点击 LINE 人数',number(m.full_line_people)],['完整报告内 LINE 点击次数',number(m.full_clicks)],
++    ['完整报告 LINE 点击率',ratio(m.full_line_people,m.full_people)],['返回挽留弹窗展示次数',number(m.offers)],['返回挽留弹窗展示人数',number(m.offer_people)],
++    ['返回挽留弹窗 LINE 点击次数',number(m.offer_clicks)],['返回挽留弹窗 LINE 点击人数',number(m.offer_line_people)],['返回挽留弹窗 LINE 点击率',ratio(m.offer_line_people,m.offer_people)],['支付成功弹窗展示次数',number(m.paid_gifts)],['支付成功弹窗展示人数',number(m.paid_gift_people)],['支付成功弹窗 LINE 点击次数',number(m.paid_gift_clicks)],['支付成功弹窗 LINE 点击人数',number(m.paid_gift_line_people)],['支付成功弹窗 LINE 点击率',ratio(m.paid_gift_line_people,m.paid_gift_people)],['手动打开二维码弹窗次数',number(m.manual_offers)]);
++  const paymentColumns = ['点击支付人数','建单数','支付按钮点击率','获得链接人数','支付成功人数','支付转化率','到账金额','点击 LINE 领取人数','完整报告查看人数','完整报告 LINE 人数'];
++  const paymentValues = r => [number(r.pay_people),number(r.orders),ratio(r.pay_people,r.visitors),number(r.link_people),
++    number(r.paid_people),ratio(r.paid_people,r.visitors),'฿'+money(r.paid_amount),number(r.claim_people),number(r.full_people),number(r.full_line_people)];
+   const channelRows = data.channels.map(r=>row([zxLineChannels[r.channel],counts(r.visits,r.visitors),counts(r.submit_count,r.submitted),
+-    counts(r.reports,r.generated),counts(r.view_count,r.viewed),counts(r.clicks,r.line_people),ratio(r.line_people,r.visitors),number(r.confirmed)]));
++    counts(r.reports,r.generated),counts(r.view_count,r.viewed),
++    ...(pay ? paymentValues(r) : [counts(r.clicks,r.line_people),ratio(r.line_people,r.visitors),number(r.confirmed)])]));
+   const pathRows = data.paths.map(r=>row([zxLinePaths[r.path],number(r.visitors),number(r.started),number(r.submitted),number(r.generated),
+-    number(r.viewed),number(r.line_people),ratio(r.line_people,r.visitors),ms(r.generation_ms),ms(r.p50_ms),ms(r.p95_ms),
++    number(r.viewed),...(pay ? paymentValues(r) : [number(r.line_people),ratio(r.line_people,r.visitors)]),ms(r.generation_ms),ms(r.p50_ms),ms(r.p95_ms),
+     ms(r.wait_ms),ms(r.reading_ms)]));
+-  const visits = data.items.map(r=>'<tr><td>'+esc(fullDate(r.visited_at))+'</td><td>'+esc(zxLineChannels[r.channel])+'</td><td>'+
+-    esc(zxLineDevices[r.device] || '未识别')+'</td><td>'+esc(zxLinePaths[r.path])+'</td><td>'+esc((r.goals||[]).map(key=>zxLineGoals[key]).filter(Boolean).join('、')||'—')+
+-    '</td><td>'+esc(zxLineStates[r.report_state])+'</td><td>'+ms(r.generation_ms)+'</td><td>'+ms(r.wait_ms)+'</td><td>'+ms(r.visible_ms)+
+-    '</td><td>'+number(r.clicks)+'</td><td>'+(r.last_line_at?esc(fullDate(r.last_line_at)):'—')+'</td><td>'+(r.confirmed?'已确认':'未确认')+
+-    '</td><td>'+visitLink(r.id)+'</td></tr>');
+-  const eventRows = data.logs.map(r=>row([r.kind==='page'?'页面':'操作', (r.kind==='page'?visitPages[r.key]:zxLineActions[r.key])||r.key,
++  const visitHeaders = ['访问时间','设备','测算路径','问卷目标','报告状态','报告耗时','页面停留',
++    ...(pay ? ['点击支付','建单数','支付状态','到账金额','获得支付链接','点击 LINE 领取','付款后查看同份报告（含跨访问）'] : ['LINE 点击次数','最后点击 LINE','客服确认']),
++    ...(labels?['完整报告查看','完整报告停留','完整报告 LINE 点击','返回挽留展示 / LINE 点击','支付成功弹窗展示 / LINE 点击','手动打开二维码弹窗']:[]),'访问来源','到查看用时','操作'];
++  const visits = data.items.map(r=>{
++    const goals = (r.goals||[]).map(key=>zxLineGoals[key]).filter(Boolean).join('、') || '—';
++    const cells = pay ? [r.pay_clicked?'是':'否',number(r.order_count),badge(r.pay_state==='review'?'needs_review':r.pay_state,zxPayStates[r.pay_state]),
++      r.paid_amount==null?'—':'฿'+money(r.paid_amount),r.linked_wallet?'是':'否',r.claim_clicked?'是':'否',
++      r.paid_orders ? (r.paid_viewed?'是':'否') : '—']
++      : [number(r.clicks),r.last_line_at?esc(fullDate(r.last_line_at)):'—',r.confirmed?'已确认':'未确认'];
++    if (labels) cells.push(number(r.full_views),ms(r.full_ms),number(r.full_clicks),counts(r.offers,r.offer_clicks),counts(r.paid_gifts,r.paid_gift_clicks),number(r.manual_offers));
++    const flags = (r.observed===false ? '<small>无可见记录</small>' : '') +
++      (r.dropped_events ? '<small>队列丢弃 '+number(r.dropped_events)+' 条</small>' : '');
++    return '<tr><td class="tarot-time">'+esc(fullDate(r.visited_at))+flags+'</td><td>'+esc(r.device==='mobile'?'移动端':zxLineDevices[r.device]||'未识别')+
++      '</td><td>'+esc(zxLinePaths[r.path])+'</td><td class="tarot-question"><span title="'+esc(goals)+'">'+esc(goals)+'</span></td><td>'+
++      badge(r.report_state,zxLineStates[r.report_state])+'</td><td>'+ms(r.generation_ms)+'</td><td>'+ms(r.visible_ms)+
++      '</td><td>'+cells.join('</td><td>')+'</td><td>'+esc(zxLineChannels[r.channel])+'</td><td>'+ms(r.wait_ms)+'</td><td>'+visitLink(r.id)+'</td></tr>';
++  });
++  const eventRows = data.logs.map(r=>row([r.kind==='page'?'页面':'操作', (r.kind==='page'?pages[r.key]:actions[r.key])||r.key,
+     number(r.people),number(r.events),ms(r.total_ms),ms(r.average_ms)]));
+   const headOrEmpty = (headers, rows) => rows.length ? table(headers,rows,true) : empty('当前筛选没有记录');
++  const pageLogs = new Map(data.logs.filter(r=>r.kind==='page').map(r=>[r.key,r]));
++  const interactions = data.interactions || [];
++  const controlRows = interactions.filter(r=>labels?.buttons[r.action] || r.action==='open_payment').map(r=>
++    row([pages[r.page]||r.page,actions[r.action]||r.action,number(r.people),number(r.events),ratio(r.people,pageLogs.get(r.page)?.people)]));
++  const pageRows = Object.keys(labels?.pages||{}).filter(k=>k!=='birth_form'||pageLogs.has(k)).map(k=>{
++    const r=pageLogs.get(k);
++    return row([pages[k],number(r?.people||0),number(r?.events||0),ms(r?.total_ms),ms(r?.average_ms),number(r?.exits||0)]);
++  });
++  const stepsTable = (entries,names) => table(['环节','到达人数','流失人数','环节转化率','整体转化率'],
++    entries.map(r=>row([names[r.step]||r.step,number(r.reached),r.lost==null?'—':number(r.lost),pct(r.rate),pct(r.overall)])),true);
++  const detailPanel = (title,description,head,rows) => '<details class="panel tarot-panel zx-journey"><summary class="panel-header">'+esc(title)+
++    '</summary><p class="data-note">'+esc(description)+'</p>'+headOrEmpty(head,rows)+'</details>';
++  const breakdown = groups => table(['页面','记录','人数','次数'],groups.flatMap(([page,keys])=>keys.map(key=>{
++    const r=interactions.find(entry=>entry.page===page && entry.action===key);
++    return row([pages[page],actions[key]||key,number(r?.people||0),number(r?.events||0)]);
++  })),true);
++  const survey = labels ? panel('问卷 8 步转化漏斗','同一次访问内按顺序到达，按浏览器去重。30 分钟无新活动才计入流失。旧版合并记录不拆分。',
++    data.survey[0].reached ? stepsTable(data.survey,pages) : empty('当前范围内没有分步记录')) : '';
++  const line = labels ? panel('LINE 入口对比','点击二维码图片和添加好友按钮分别统计。外部扫码或实际加好友需由客服确认。',
++    breakdown([
++      ['preview_report',['offer_seen','offer_manual_seen','offer_dismiss','btn_offer_line','btn_offer_toggle_qr','btn_offer_qr','btn_offer_pay','btn_offer_leave']],
++      ['generating_full',['line_card_seen','btn_line_add','btn_line_qr','btn_copy_code']],
++      ['full_report',['paid_gift_seen','btn_paid_gift_line','btn_paid_gift_toggle_qr','btn_paid_gift_qr','btn_paid_gift_copy','btn_paid_gift_view','paid_gift_dismiss','line_card_seen','btn_line_add','btn_line_qr','click_line','btn_copy_code','code_copied']]
++    ])) : '';
++  const browsers = pay && data.browsers ? panel('付款浏览器对比','每位访客按筛选范围内首次点击支付的访问归入一组。缺少浏览器记录时显示未识别。发起跳转不保证钱包已打开。',
++    headOrEmpty(['付款入口','点击人数','外部续付人数','发起跳转人数','跳转后回访','核实到账人数','支付率'],
++    data.browsers.map(b=>row([b.browser==='pay_browser_unknown'?'未识别（缺少记录）':actions[b.browser]||b.browser,number(b.people),number(b.continued),number(b.launches),
++      number(b.returned),number(b.paid),ratio(b.paid,b.people)])))) : '';
++  const timingNames = {prepare:'预取支付链接',request:'点击后请求链接',link:'点击支付 → 链接可用',launch:'点击支付 → 发起跳转',hidden:'发起跳转 → 原页转入后台'};
++  const paymentTiming = pay && data.wallet_timings ? panel('TrueMoney 跳转耗时',
++    '按同一页面内成对的操作计时，单位为毫秒。点击到跳转包含用户选择支付方式的时间。页面转入后台无法证明收银台已打开。',
++    headOrEmpty(['环节','样本数','中位数','第 90 百分位','最长耗时','≥ 3 秒次数'],
++      Object.entries(timingNames).flatMap(([key,title])=>{
++        const t=data.wallet_timings.find(item=>item.step===key);
++        return t ? [row([title,number(t.samples),number(t.p50_ms),number(t.p90_ms),number(t.max_ms),number(t.slow)])] : [];
++      }))) : '';
++  const paymentDetail = pay && labels ? panel('付款与回跳','预取不计入点击和建单。原页仍可见表示发起跳转 1.5 秒后页面还在前台，旧版为 2.5 秒。',
++    breakdown([
++      ['preview_report',['paywall_seen','wallet_prepare','wallet_prepared','wallet_prepare_failed','open_payment',
++        'wallet_hot','wallet_wait','wallet_request','wallet_link_ready','wallet_left_waiting','wallet_options','btn_open_browser','btn_copy_transfer',
++        'transfer_copied','btn_renew_transfer','btn_open_wallet','open_cashier','wallet_launch_hidden','wallet_still_visible','cashier_failed','wallet_expired',
++        'wallet_return','btn_check_payment','payment_unconfirmed','payment_check_failed']],
++      ['report_loading',['external_opened','wallet_return','return_load_failed','btn_retry_return']],
++      ['generating_full',['payment_result','full_failed','btn_retry_full']],
++      ['full_report',['payment_result','report_ready']]
++    ])) : '';
++  const activityPanels = labels ?
++    panel('出生城市选择','一次连续输入记一次搜索，仅记录动作和结果状态。',breakdown([
++      ['origin',['btn_city_field','city_search','btn_city_select','btn_next','btn_city_skip','city_error','btn_city_retry','city_empty','btn_city_more']]
++    ])) +
++    panel('各页面访问与停留','退出人数按 30 分钟无活动的访问中最后一个可见页面统计。',headOrEmpty(
++      ['页面','人数','访问次数','累计可见停留','平均可见停留','退出人数'],pageRows)) +
++    detailPanel('各按钮点击统计','按页面列出已触发的控件，点击率按点击人数除以本页可见人数计算。', ['页面','按钮','点击人数','点击次数','点击率'],controlRows) : '';
++  const conversion = pay ? {all:'全部',ordered:'已计入建单',clicked:'已点击支付',not_clicked:'未点击支付',linked:'已获得支付链接',
++    no_link:'点击后未获得链接',...zxPayStates,claim:'已点击 LINE 领取',full:'看到完整报告',
++    paid_not_viewed:'已付款未记录完整报告展示',full_line:'完整报告内点击 LINE',offer:'看到返回挽留弹窗',
++    offer_line:'返回挽留弹窗点击 LINE',paid_gift:'看到支付成功弹窗',paid_gift_line:'支付成功弹窗点击 LINE',city_error:'城市加载失败'} : {all:'全部',clicked:'已点击 LINE',not_clicked:'未点击 LINE'};
++  const funnel = panel(pay?'行为转化漏斗':'投放行为转化漏斗',
++    (pay?'按浏览器去重，取每位访客走得最远的一次访问。':'只统计同时带来源和活动标签的访问。')+
++    '同一次访问内按顺序统计，30 分钟无新活动且未到达下一步才计入流失。缺少可见首屏或资料页记录的访问不进入漏斗。',
++    data.funnel[0].reached ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'],
++      data.funnel.map(r=>row([zxLineSteps[r.step],number(r.reached),r.lost==null?'—':number(r.lost),pct(r.rate),pct(r.overall)])),true)
++      : empty(pay?'当前筛选没有可见的首屏或资料页访问':'当前筛选没有可见的投放访问'));
+   state.page = data.page;
+   $('#content').innerHTML =
+-    '<form id="zx-line-filters" class="panel tarot-filters" aria-label="占星 2.0 LINE 好友添加筛选">'+
++    '<form id="zx-line-filters" class="panel tarot-filters" aria-label="'+esc(projects[state.project].name+' '+views[view][0])+'筛选">'+
+     select('period','日期',[['today','今日'],['yesterday','昨日'],['7','最近 7 天'],['30','最近 30 天'],['custom','自定义日期']],'7')+
+     '<div id="zx-line-range" '+(period==='custom'?'':'hidden')+'><label>开始日期<input type="date" name="start_date" max="'+today+'" value="'+esc(f.start_date||today)+
+     '"></label><label>结束日期<input type="date" name="end_date" max="'+today+'" value="'+esc(f.end_date||today)+'"></label></div>'+
+     select('path','测算路径',{all:'全部资料路径',...zxLinePaths},'all')+select('device','设备',{all:'全部设备',...zxLineDevices},'all')+
+-    select('source','访问来源',{ad:'全部投放',facebook:'Facebook 广告',instagram:'Instagram 广告',other_ad:'其他投放',all:'全部线上访问',unattributed:'未归因访问'},'ad')+
+-    select('conversion','转化状态',{all:'全部',clicked:'已点击 LINE',not_clicked:'未点击 LINE'},'all')+
+-    select('sort','排序',{recent:'最新访问',oldest:'最早访问',report_time:'报告耗时',stay:'页面停留'},'recent')+
++    select('source','访问来源',{all:'全部来源',ad:'全部投放',...zxLineChannels},pay?'all':'ad')+
++    select('conversion','转化状态',conversion,'all')+
++    select('sort','排序',{recent:'最新访问',oldest:'最早访问',report_time:'报告耗时',stay:'页面停留',...(pay?{amount:'到账金额从高到低'}:{})},'recent')+
+     '<label class="tarot-exclude"><input type="checkbox" name="exclude_test" '+(f.exclude_test==='false'?'':'checked')+'> 排除已标记的内部测试</label>'+
+     '<button type="submit" class="primary">应用筛选</button></form>'+
+-    panel('核心数据','按北京时间的首次访问日期统计。人数按匿名浏览器去重，默认仅看投放。','<dl class="tarot-stat-grid">'+
++    panel('核心数据','按北京时间的访问日期统计，人数按浏览器去重。'+(pay?'默认包含全部来源。':'默认仅看投放。'),'<dl class="tarot-stat-grid">'+
+       cards.map(([k,v])=>'<div class="tarot-stat"><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')+'</dl>'+signal)+
++    (pay?funnel:'')+survey+browsers+paymentTiming+paymentDetail+line+
+     panel('渠道汇总','每组分别列出次数和去重人数，同一访客跨渠道可能重复出现。',headOrEmpty(
+-      ['来源','访问次数 / 人数','提交次数 / 人数','成功报告份数 / 人数','报告查看次数 / 人数','LINE 点击次数 / 人数','LINE 点击率','客服确认人数'],channelRows))+
+-    panel('投放行为转化漏斗','只统计同时带来源和活动标签的访问。在同一次访问内按顺序匹配，30 分钟无新活动才判定该步流失。未上报首屏或资料页可见的访问不进入漏斗。',
+-      data.funnel[0].reached ? table(['环节','到达人数','流失人数','环节转化率','整体转化率'],
+-        data.funnel.map(r=>row([zxLineSteps[r.step],number(r.reached),r.lost==null?'—':number(r.lost),pct(r.rate),pct(r.overall)])),true):empty('当前筛选没有可见的投放访问'))+
++      ['来源','访问次数 / 人数','提交次数 / 人数','成功报告份数 / 人数','报告查看次数 / 人数',
++       ...(pay?paymentColumns:['LINE 点击次数 / 人数','LINE 点击率','客服确认人数'])],channelRows))+
++    (pay?'':funnel)+
+     panel('测算路径对比','按本次访问关联的首份占星问卷区分出生资料完整、已跳过时刻或地点、未关联提交。',headOrEmpty(
+-      ['资料路径','访客','开始问卷','完成问卷','生成成功','实际查看','点击 LINE','LINE 点击率','平均生成','P50 生成','P95 生成','提交后到查看','平均报告阅读'], pathRows))+
+-    panel('访问明细','生成、查看与点击时间仅显示已采集记录。打开访问轨迹可核对具体事件。',
+-      '<p class="data-note"><a class="button" download href="/api/admin/zx/line-friends/export?'+esc(zxLineParams().toString())+'">导出 Excel</a></p>'+
+-      headOrEmpty(['访问时间','来源','设备','资料路径','问卷目标','报告状态','生成耗时','到查看用时','可见停留','LINE 点击次数','最后点击 LINE','客服确认','操作'],visits)+
++      ['资料路径','访客','开始问卷','完成问卷','生成成功','实际查看',...(pay?paymentColumns:['点击 LINE','LINE 点击率']),
++       '平均生成','P50 生成','P95 生成','提交后到查看','平均报告阅读'], pathRows))+
++    activityPanels+panel('访问明细',pay?'支付结果取自服务端。点击查看轨迹，可逐条核对页面、操作时间和前台可见停留。':'生成、查看与点击时间仅显示已采集记录。打开访问轨迹可核对具体事件。',
++      '<p class="data-note"><a class="button" download href="/api/admin/'+state.project+zxJourneyPath(view)+'/export?'+esc(zxJourneyParams(view).toString())+'">导出 Excel</a></p>'+
++      '<div class="zx-visit-table">'+headOrEmpty(visitHeaders,visits)+'</div>'+
+       '<div class="pagination"><button type="button" class="button" id="zx-line-prev" '+(data.page<=1?'disabled':'')+'>上一页</button><span>'+
+       number(data.page)+' / '+number(data.last_page)+' 页 · 共 '+number(data.total)+' 次访问</span><button type="button" class="button" id="zx-line-next" '+
+       (data.page>=data.last_page?'disabled':'')+'>下一页</button></div>')+
+     '<details class="panel tarot-panel"><summary class="panel-header">页面、操作与按钮统计</summary>'+
+       headOrEmpty(['类型','记录','人数','次数','累计可见停留','平均可见停留'],eventRows)+'</details>'+
+     '<details class="panel tarot-panel"><summary class="panel-header">数据来源与统计口径</summary><div class="panel-body">'+
+-    '<p>数据只来自占星 2.0 线上库。来源和活动标签同时存在才计入投放。没有完整归因时，历史记录无法区分直接访问和自然访问。设备沿用已有采集口径，平板计入移动端。</p>'+
+-    '<p>访问和可见停留来自站内事件。报告生成成功、客服确认好友来自同一访客关联的占星 2.0 报告。人数按浏览器去重，成功报告按报告编号去重。点击率为点击人数除以所选范围内的独立访客数。</p>'+
++    '<p>数据来自'+esc(projects[state.project].name)+'的项目库。来源和活动标签同时存在才计入投放。没有完整归因时，历史记录无法区分直接访问和自然访问。设备沿用已有采集口径，平板计入移动端。</p>'+
++    '<p>访问和可见停留来自站内事件。报告生成成功、客服确认好友来自同一访客关联的本项目报告。先按访问筛选，再按浏览器去重。成功报告按报告编号去重。点击率为点击人数除以所选范围内的独立访客数。</p>'+
++    (pay?'<p>独立访客需要页面可见记录。访问次数保留未展示的请求，方便排查。未点击支付按当前范围内从未点击的浏览器统计。队列丢弃数仅涵盖已上报的本地溢出。</p>'+
++      '<p>建单数归到每份报告首次点击支付所属的访问，实收归到订单关联的访问。预建异常单独展示。仅旧版点击后发起的钱包交易可补记缺失的点击。获得链接只表示已拿到跳转地址。</p>'+
++      '<p>付款后查看按同一访客和报告匹配，可包含保留期内的后续访问。历史记录只匹配能唯一确认的报告。行为漏斗仍要求同次访问依次完成。</p>'+
++      '<p>到账按订单去重并汇总泰铢金额，日期按关联访问计算。支付后点击 LINE 领取按已核实订单关联的报告记录统计。扫码、挽留弹窗和客服发放不计入此环节。</p>':'')+
+     '<p>生成耗时从服务端免费报告写作日志的首次请求开始，到最后成功写作调用完成，不含排队。到查看用时从生成页发起生成或重试，到报告实际可见，包含用户等待点击的时间。缺少观测时显示「—」。</p>'+
+     '<p>排除内部测试只识别来源或活动标签里独立的 test、qa、internal、smoke、e2e 标记。访问明细受 30 天保留期限限制。</p></div></details>';
+   const form=$('#zx-line-filters'), range=$('#zx-line-range');
+@@ -1624,8 +1748,9 @@
+     for(const name of ['start_date','end_date']){form.elements[name].disabled=!custom;form.elements[name].required=custom;}
+     form.elements.end_date.min=custom?form.elements.start_date.value:'';};
+   updateRange(); form.elements.period.onchange=updateRange;form.elements.start_date.onchange=updateRange;
+-  form.onsubmit=e=>{e.preventDefault();state.zxLineFilters=Object.fromEntries(new FormData(form));
+-    state.zxLineFilters.exclude_test=String(form.elements.exclude_test.checked);state.page=1;void loadView();};
++  form.onsubmit=e=>{e.preventDefault();state.zxJourneyFilters[view]=Object.fromEntries(new FormData(form));
++    if (location.hash.startsWith('#zxpay/h5-payment?')) history.replaceState(history.state, '', '#zxpay/h5-payment');
++    state.zxJourneyFilters[view].exclude_test=String(form.elements.exclude_test.checked);state.page=1;void loadView();};
+   $('#zx-line-prev').onclick=()=>{state.page--;void loadView();};$('#zx-line-next').onclick=()=>{state.page++;void loadView();};
+ }
+ 
+@@ -1688,7 +1813,8 @@
+   const cards = [
+     [
+       'visits', '访问人数', number(m.visitors), '人',
+-      '范围内每个浏览器计一次', `访问次数 ${number(m.visits)} 次`, 'visits',
++      state.project === 'zxpay' ? '有页面可见记录的浏览器去重' : '范围内每个浏览器计一次',
++      `访问次数 ${number(m.visits)} 次` + (state.project === 'zxpay' ? `，其中 ${number(m.unseen_visits)} 次无可见记录` : ''), 'visits',
+     ],
+     [
+       'visits', '次日回访人数', m.next_day_return_visitors == null ? null : number(m.next_day_return_visitors), '人',
+@@ -1706,6 +1832,10 @@
+       'reports', lineSentTitle, number(m.line_sent), '份',
+       '按发送登记时间筛选，每份报告计一次', '查看 LINE 发放明细', lineSentRoute,
+     ],
++    ...(state.project === 'zxpay' ? [[
++      'orders', '建单数', number(m.orders), '单',
++      '按报告首次点击支付的时间统计', `未点击预建异常 ${number(m.prepare_issues)} 笔，不计入建单`, clickedOrdersRoute,
++    ]] : []),
+     [
+       'orders', '核验实收', money(m.revenue), '泰铢',
+       '按服务端核验通过时间统计正式到账', `已到账订单 ${number(m.paid)} 笔`, verifiedOrdersRoute,
+@@ -1776,12 +1906,18 @@
+   const kind = state.view;
+   const statusLabel = kind === 'orders' ? orderStatusLabel : label;
+   const verified = kind === 'orders' && state.timeBasis === 'verified';
+-  const note = verified
+-    ? '只查看正式渠道核验到账的订单，按核验时间筛选。历史缺核验时间的订单可在全部记录中查看。'
+-    : notes[kind];
++  const clicked = kind === 'orders' && state.timeBasis === 'clicked';
++  let note = notes[kind];
++  if (clicked) note = '建单明细按报告首次点击支付的时间筛选，每份报告计 1 单。点击后未创建支付记录的报告也计入建单，金额留空。';
++  else if (verified) note = '只查看正式渠道核验到账的订单，按核验时间筛选。历史缺核验时间的订单可在全部记录中查看。';
++  else if (kind === 'orders' && state.project === 'zxpay') note = '这里保留全部支付记录，包含未点击的预建单，按订单创建时间筛选。统计建单数时，每份报告只计首次点击支付。';
+   let recordsViewLink = '';
+   if (state.firstReportsOnly) {
+     recordsViewLink = `<a href="${viewHref('reports')}">查看全部报告 ↗</a> `;
++  } else if (kind === 'orders' && state.project === 'zxpay') {
++    const bases = [['created', 'orders', '全部支付记录'], ['clicked', clickedOrdersRoute, '首次点击建单'], ['verified', verifiedOrdersRoute, '核验实收']];
++    recordsViewLink = bases.filter(([basis]) => basis !== state.timeBasis)
++      .map(([,route,title]) => `<a href="${viewHref(route)}">${title} ↗</a> `).join('');
+   } else if (kind === 'orders') {
+     recordsViewLink = `<a href="${viewHref(verified ? 'orders' : verifiedOrdersRoute)}">${verified ? '按建单时间' : '按核验时间'} ↗</a> `;
+   }
+@@ -1790,7 +1926,8 @@
+   if (state.source && !sources.includes(selectedSource)) sources.push(selectedSource);
+   const headers = {
+     visits: ['访客与访问时间', '访问设备', '本次访问来源', '填写与转化', '前台停留', '最后记录', '关联报告'],
+-    orders: ['订单 / 报告', '报告首次来源', '建单来源', '金额', '环境', '支付状态', '建单时间', '核验时间'],
++    orders: ['订单 / 报告', '报告首次来源', clicked ? '首次点击来源' : '建单来源', '金额', '环境', '支付状态',
++      ...(clicked ? ['首次点击支付时间'] : []), '建单时间', '核验时间'],
+     calls: ['请求 / 报告', '阶段 / 内容', '模型', '校验', 'Token 输入 / 输出', '耗时', '调用时间'],
+     issues: ['异常分类', '关联报告', '来源渠道', '状态 / 原因', '记录时间'],
+     audit: ['操作 / 管理员', '关联报告', '结果', '处理原因', '操作时间'],
+@@ -1822,7 +1959,11 @@
+         source: row.report_source, campaign: row.report_campaign,
+         region_code: row.report_region_code, attribution: row.report_attribution,
+       });
+-      return `<tr><td><strong class="mono">${esc(row.id)}</strong>${reportLink(row)}${visitorId(row)}<small>${esc(row.order_number || '尚无平台单号')}</small></td><td>${firstSource}</td><td>${sourceCell(row)}</td><td><strong>฿ ${money(row.amount)}</strong></td><td>${badge(row.environment)}</td><td>${badge(row.status, orderStatusLabel(row.status))}</td><td>${date(row.created)}</td><td>${date(row.paid_at)}</td></tr>`;
++      const amount = row.amount == null ? '—' : '฿ ' + money(row.amount);
++      const firstClick = clicked ? `<td>${fullDate(row.first_click_at)}</td>` : '';
++      return `<tr><td><strong class="mono">${esc(row.id || '暂无支付记录')}</strong>${reportLink(row)}${visitorId(row)}<small>${esc(row.order_number || '尚无平台单号')}</small></td>
++        <td>${firstSource}</td><td>${sourceCell(row)}</td><td><strong>${amount}</strong></td><td>${row.environment ? badge(row.environment) : '—'}</td>
++        <td>${badge(row.status, orderStatusLabel(row.status))}</td>${firstClick}<td>${date(row.created)}</td><td>${date(row.paid_at)}</td></tr>`;
+     }
+     if (kind === 'calls')
+       return `<tr><td><span class="mono" title="${esc(row.request_id)}">${esc(short(row.request_id) || '未返回请求号')}</span>${reportLink(row)}${visitorId(row)}</td><td>${esc(label(row.phase))}<small>${esc(row.reading)}</small></td><td>${esc(row.provider)}<small>${esc(row.model)}</small></td><td>${badge(row.status)}<small title="${esc(row.code)}">${esc(label(row.code))}</small></td><td>${row.usage_received ? number(row.prompt_tokens) + ' / ' + number(row.completion_tokens) : '未返回用量'}<small>缓存命中 ${number(row.cached_tokens)}</small></td><td>${row.duration_ms == null ? '历史未记录' : (row.duration_ms / 1000).toFixed(1) + ' 秒'}</td><td>${date(row.created)}</td></tr>`;
+@@ -1915,6 +2056,7 @@
+     currency: '币种',
+     environment: '支付环境',
+     order_number: '平台单号',
++    first_click_at: '首次点击支付时间(Unix秒)',
+     paid_at: '核验到账时间(Unix秒)',
+     duration_ms: '耗时(毫秒)',
+     code: '结果或错误码',
+@@ -1958,6 +2100,8 @@
+     const data = await api('/visits/' + encodeURIComponent(id) + '?page=' + page);
+     if (state.detailRequest !== request || !state.session) return;
+     const v = data.visit, pages = Math.max(1, Math.ceil(data.total / data.page_size));
++    const pageNames = {...visitPages,...data.activity_labels?.pages};
++    const actionNames = {...visitActions,...(data.activity_labels ? zxLineActions : {}),...data.activity_labels?.actions,...data.activity_labels?.buttons};
+     const hasLastRecord = v.last_page || v.last_action || v.last_state || v.last_activity_at;
+     const profiles = data.submitted_profiles || [];
+     $('#detail-title').textContent = (v.visitor_number || '暂无编号') + ' · 访问轨迹';
+@@ -1971,8 +2115,8 @@
+           ${field('资料提交', v.submitted_at ? '已提交' : '暂无提交记录', v.submitted_at ? fullDate(v.submitted_at) : '')}
+         </div></section>
+         <section class="detail-section"><h3>最后记录</h3>${hasLastRecord ? `<div class="detail-fields">
+-          ${field('最后页面', visitPages[v.last_page] || '未采集', '')}
+-          ${field('最后操作', visitActions[v.last_action] || '未采集', '')}
++          ${field('最后页面', pageNames[v.last_page] || '未采集', '')}
++          ${field('最后操作', actionNames[v.last_action] || '未采集', '')}
+           ${field('当时页面状态', visitStateLabel(v.last_state) || '未采集', '')}
+           ${field('服务器接收时间', v.last_activity_at ? fullDate(v.last_activity_at) : '未采集', '')}
+         </div>` : '<p class="visit-detail-note muted">这条访问没有采到最后的页面和操作。</p>'}</section>
+@@ -1981,7 +2125,7 @@
+       ${v.dropped_events ? `<p class="error-banner">该访问有 ${number(v.dropped_events)} 条事件因浏览器待发队列溢出而未保留，轨迹不完整。</p>` : ''}
+       <section class="detail-section visit-data-section">
+         <header class="visit-section-heading"><h3>页面停留时间</h3><p>只累计页面在前台可见的时间。同一页面多次进入会合计。</p></header>
+-        ${data.pages.length ? table(['页面', '进入次数', '前台停留时间'], data.pages.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}</td><td>${number(row.entries)} 次</td><td>${duration(row.visible_ms)}</td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到页面停留时间。</p>'}
++        ${data.pages.length ? table(['页面', '进入次数', '前台停留时间'], data.pages.map(row => `<tr><td>${esc(pageNames[row.page] || row.page)}</td><td>${number(row.entries)} 次</td><td>${duration(row.visible_ms)}</td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到页面停留时间。</p>'}
+       </section>
+       <section class="detail-section"><h3>已提交的出生资料</h3>${profiles.length
+         ? table(['出生日期', '出生时间', '出生地点', '关联报告'], profiles.map(row =>
+@@ -1991,7 +2135,7 @@
+       </section>
+       <section class="detail-section visit-data-section">
+         <header class="visit-section-heading"><h3>操作轨迹 · ${number(data.total)} 条记录</h3><p>操作时间来自浏览器，接收时间是服务器收到上报的时间。</p></header>
+-        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(visitPages[row.page] || row.page)}<small>${esc(visitActions[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small>${row.button_id ? `<code>${esc(row.button_id)}</code>` : ''}</td><td>${esc(visitStateLabel(row.state) || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
++        ${data.events.length ? table(['页面与操作', '当时页面状态', '本次进入累计停留', '操作与接收时间'], data.events.map(row => `<tr><td>${esc(pageNames[row.page] || row.page)}<small>${esc(actionNames[row.action] || row.action)}${row.kind === 'state' ? ' · 页面状态变化' : ''}</small>${row.button_id ? `<code>${esc(row.button_id)}</code>` : ''}</td><td>${esc(visitStateLabel(row.state) || row.state)}</td><td>${duration(row.visible_ms)}</td><td>操作 ${fullDate(row.occurred_at)}<small>接收 ${fullDate(row.received_at)}</small></td></tr>`), true) : '<p class="visit-detail-note muted">这条访问没有采到操作轨迹。</p>'}
+         ${pages > 1 || page > 1 ? `<div class="pagination visit-detail-pagination"><button class="button" data-visit="${esc(id)}" data-visit-page="${page - 1}" ${page <= 1 ? 'disabled' : ''}>上一页</button><span>${page} / ${pages}</span><button class="button" data-visit="${esc(id)}" data-visit-page="${page + 1}" ${page >= pages ? 'disabled' : ''}>下一页</button></div>` : ''}
+       </section>
+       <section class="detail-section"><h3>关联失败 · 最近 ${data.failures.length} 条</h3>${data.failures.length ? table(['出错环节', '原因', '记录时间'], data.failures.map(row => `<tr><td>${esc(issueLocation(row))}<small>${row.category === 'runtime' ? '前端程序错误' : row.http_status === 0 ? '客户端异常' : 'HTTP ' + row.http_status}</small></td><td>${esc(errorReason(row))}<small class="mono">${esc(row.code)}</small></td><td>${fullDate(row.created)}</td></tr>`), true) : '<p class="visit-detail-note muted">暂无已记录的关联失败，不代表从未发生错误。</p>'}</section>`;
+@@ -2056,7 +2200,7 @@
+       }[result];
+     } else {
+       const html = isZxBook(project, report)
+-        ? await (await import('/zx/report-export.js')).renderRelationshipPreview(report)
++        ? await (await loadZxBook(project)).renderRelationshipPreview(report)
+         : (await loadReportRuntime(project)).renderReportHtml(JSON.stringify(report));
+       if (!current()) return;
+       frame.title = reportEditionNames[edition] + '正文';
+@@ -2088,7 +2232,7 @@
+       `<tr><td>${esc(label(row.phase))}<small>${esc(row.reading)}</small></td><td>${badge(row.status)}<small>${esc(label(row.code))}</small></td><td>${row.duration_ms == null ? '未记录' : (row.duration_ms / 1000).toFixed(1) + ' 秒'}</td><td>${date(row.created)}</td></tr>`,
+   );
+   $('#detail-content').innerHTML =
+-    `<p class="detail-id mono">${esc(r.id)}</p><div class="detail-actions">${state.project ? '' : `<button class="button" data-action="check_payment" ${order && order.environment !== 'simulation' ? '' : 'disabled'}>核对到账</button>`}<button class="button" data-action="retry_report" ${canRetry ? '' : 'disabled'} title="已解锁的失败报告可重试；未解锁只可重试免费预览">重试失败报告</button><button class="primary" data-action="note">添加处理记录</button><button class="button" data-report="${esc(r.id)}">↻ 刷新详情</button></div>
++    `<p class="detail-id mono">${esc(r.id)}</p><div class="detail-actions">${state.project && state.project !== 'zxpay' ? '' : `<button class="button" data-action="check_payment" ${order && order.environment !== 'simulation' ? '' : 'disabled'}>核对到账</button>`}<button class="button" data-action="retry_report" ${canRetry ? '' : 'disabled'} title="已解锁的失败报告可重试；未解锁只可重试免费预览">重试失败报告</button><button class="primary" data-action="note">添加处理记录</button><button class="button" data-report="${esc(r.id)}">↻ 刷新详情</button></div>
+     ${reportDocumentSection(data.content_editions)}
+     <section class="detail-section"><h3>报告状态与来源 ${badge(r.status)}</h3><div class="detail-fields">${field('预览状态', label(r.preview_state), 'life_reports.preview_state')}${field('完整报告', label(r.full_state), 'life_reports.full_state')}${field('权限', r.unlocked ? '已解锁（不等同于实收）' : '未解锁', 'life_reports.unlocked')}${field('访客编号', r.visitor_number || '暂无编号', 'landing_visitors.visitor_number')}${field('创建时间', fullDate(r.created), 'life_reports.created')}${field('首次来源', sourceName(r), '报告创建时记录')}${field('首次活动', r.campaign || '未记录', '报告创建时记录')}${field('首次投放地区', r.region_code || '未知', '首次链接的地区标签')}${field('已完成内容', `${data.completed_chapters.length} 个章节${data.has_plan ? ' + 行动计划' : ''}`, 'life_reports.chapters / plan')}${field('内部跟进', label(data.case.status), 'admin_cases.status')}</div><details><summary>查看当前生成进度记录</summary><pre>${esc(JSON.stringify(data.progress, null, 2))}</pre></details></section>
+     <section class="detail-section"><h3>用户提交信息</h3><div class="detail-fields">${field('姓名', p.display_name || '未填写', 'input.profile.display_name')}${field('报告语言', label(p.language), 'input.profile.language')}${field('出生日期', p.birth_date || '未记录', 'input.profile.birth_date')}${field('出生时间', p.birth_time || '未知', 'input.profile.birth_time')}${field('出生地', p.birthplace || '未记录', 'input.profile.birthplace')}${field('时区', p.timezone || '未记录', 'input.profile.timezone')}</div></section>
+diff --git a/TH/h5_admin/web/admin.css b/TH/h5_admin/web/admin.css
+--- a/TH/h5_admin/web/admin.css
++++ b/TH/h5_admin/web/admin.css
+@@ -320,6 +320,33 @@
+ .tarot-filters :is(select, input[type="date"], button) { min-height: 38px; }
+ .tarot-filters label.tarot-exclude { display: flex; align-items: center; min-height: 38px; }
+ #tarot-custom-range:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; }
++#zx-line-range:not([hidden]) { display: flex; flex-wrap: wrap; gap: 10px; }
++.zx-journey { container-type: inline-size; }
++.zx-journey .data-note { margin: 0 20px 16px; color: #626a7a; }
++.zx-journey .pagination { padding: 12px 20px; }
++.zx-journey .tarot-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++.zx-journey .tarot-stat dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
++@container (min-width: 520px) {
++  .zx-journey .tarot-stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
++}
++@container (min-width: 920px) {
++  .zx-journey .tarot-stat-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
++}
++.zx-visit-table .compact :is(td, th) { padding-inline: 9px; }
++.zx-visit-table .compact tr > :first-child { padding-left: 16px; }
++.zx-visit-table .compact tr > :last-child {
++  position: sticky;
++  right: 0;
++  background: #fff;
++  box-shadow: -1px 0 var(--line);
++}
++.zx-visit-table .compact tr > th:last-child { background: #fafbfc; }
++.zx-visit-table .compact tr:hover > td:last-child { background: #fcfcfe; }
++@media (max-width: 640px) {
++  .zx-visit-table .compact tr > :last-child { position: static; }
++  #zx-line-filters label:not(.tarot-exclude) { flex: 1 1 140px; min-width: 0; }
++  #zx-line-filters :is(select, input[type="date"]) { width: 100%; min-width: 0; }
++}
+ 
+ .tarot-stat-grid {
+   display: grid;
+@@ -1667,6 +1694,11 @@
+     font-size: 9px;
+     white-space: nowrap;
+   }
++  .nav-project[data-project-menu="zxpay"] > summary .nav-text {
++    white-space: normal;
++    text-wrap: balance;
++    line-height: 1.4;
++  }
+   .nav-chevron {
+     margin-inline-start: 0;
+   }
+diff --git a/Caddyfile.fatehoro b/Caddyfile.fatehoro
+--- a/Caddyfile.fatehoro
++++ b/Caddyfile.fatehoro
+@@ -9,6 +9,20 @@
+         }
+         @zxAdmin path /api/admin/zx/* /zx/report-export.js /zx/assets/report-*.js /zx/report-fonts/*
+         reverse_proxy @zxAdmin fateluma-zx:8000
++
++        @zxPayRuntime path_regexp zxPayRuntime ^/zxpay/admin-runtime/([A-Za-z0-9_-]+[.]js)$
++        handle @zxPayRuntime {
++            rewrite * /thai-landing/runtime/{re.zxPayRuntime.1}
++            reverse_proxy lunamu-zx-pay59:8000
++        }
++        @zxPayFonts path_regexp zxPayFonts ^/zxpay/fonts/pdf/(NotoSans[A-Za-z]+-Regular[.]ttf)$
++        redir @zxPayFonts /thai-landing/fonts/pdf/{re.zxPayFonts.1} 302
++        @zxPayPdf path_regexp zxPayPdf ^/zxpay/(report-export[.]js|assets/report-[A-Za-z0-9_-]+[.]js|report-fonts/NotoSans[A-Za-z]+-Bold[.]ttf)$
++        handle @zxPayPdf {
++            rewrite * /zx/{re.zxPayPdf.1}
++            reverse_proxy lunamu-zx-pay59:8000
++        }
++        reverse_proxy /api/admin/zxpay/* lunamu-zx-pay59:8000
+ 
+         @fate_admin path /admin/* /api/admin /api/admin/*
+         reverse_proxy @fate_admin astro-life-report:8000

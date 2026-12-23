@@ -1,0 +1,91 @@
+:root {
+  --line:#e4e6ee;
+  font:14px/1.55 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  color:#222637;
+  background:#f6f7fb;
+  -webkit-text-size-adjust:100%;
+}
+*, *::before, *::after { box-sizing:border-box }
+body, h1, h2, h3, p { margin:0 }
+a { color:#5e50ca; text-decoration:none }
+button { border:0; color:inherit; background:transparent; font:inherit; cursor:pointer; padding:0; touch-action:manipulation }
+button:disabled { cursor:wait; opacity:.58 }
+input, select { font:inherit; border:1px solid #dce0eb; border-radius:7px; background:#fff; max-width:100% }
+:focus-visible { outline:3px solid #7869e088; outline-offset:2px }
+svg { flex-shrink:0; vertical-align:middle }
+table { width:100%; border-spacing:0; font-size:13px; white-space:nowrap }
+td,th { border-bottom:1px solid #eef0f6 }
+th { font-weight:600 }
+.entrance {
+  min-height:100vh; min-height:100dvh; padding:24px 16px;
+  background:radial-gradient(ellipse at 30% 32%,#f0e3d2 0,transparent 64%),#f5f3f0;
+}
+.passage { width:min(100%,858px); grid-template-columns: .93fr 1.07fr; background:#fff; border-radius:22px; overflow:hidden; box-shadow:0 26px 82px #3d200e20 }
+.brand strong, .brand small { display:block; white-space:nowrap }
+.brand strong { font:700 19px/1.3 "Songti SC","SimSun",serif; letter-spacing:.08em }
+.brand small { font-size:11px; margin-top:3px; opacity:.76; letter-spacing:.14em }
+.scene { position:relative; isolation:isolate; padding:36px; color:#ffeac4; background:#381914 center/cover }
+.scene::before { content:""; position:absolute; inset:0; background:linear-gradient(#1f0a06d9, #431c1244 55%, #180909ba); z-index:-1 }
+.vessel { position:absolute; bottom:10%; left:10%; width:80%; height:65%; object-fit:contain; filter:drop-shadow(0 13px 14px #19070099) }
+.login-form { padding:64px 54px; min-width:0 }
+.login-form h1 { font-size:26px; color:#371e1a }
+.login-form p { color:#846e65; margin:7px 0 32px }
+.login-form label { display:block; margin:19px 0 7px; font-weight:600; font-size:13px; color:#513d38 }
+.field { display:flex; align-items:center; gap:10px; padding:0 14px; min-height:46px; border:1px solid #ded6d1; border-radius:9px; color:#927b71 }
+.field:focus-within { border-color:#b25837; box-shadow:0 0 0 3px #b2583715 }
+.field input { color:#2a1d18; border:0; outline:none; width:100%; min-width:0; height:44px; font-size:16px }
+.field input::placeholder { font-size:14px; color:#a8a3a2 }
+.field button, .who button { min-width:32px; min-height:40px }
+.login-error { min-height:38px; padding:8px 0; color:#ab3125; font-size:13px }
+.enter { min-height:47px; border-radius:9px; background:#9f3828; color:white; font-weight:600; width:100% }
+.enter:hover { background:#842e21 }
+.workbench { grid-template-columns:220px minmax(0,1fr); min-height:100vh }
+.rail { position:sticky; top:0; height:100vh; height:100dvh; padding:29px 18px 18px; border-right:1px solid var(--line); background:#fff; overflow-y:auto; z-index:3 }
+.rail .brand { padding:0 11px 26px; border-bottom:1px solid var(--line) }
+.rail-label { font-weight:600; color:#8a90a3; font-size:12px; padding:27px 14px 12px }
+.rail-label[aria-expanded=false] svg { transform:rotate(-90deg) }
+@media (min-width:881px) {
+ .rail-label[aria-expanded=false] + nav { display:none }
+}
+.rail nav a { padding:12px 15px; color:#60697e; border-radius:8px; margin-bottom:6px; white-space:nowrap }
+.rail nav a:hover { background:#f6f6fc }
+.rail nav a[aria-current] { color:#594bca; background:#f0eefd; font-weight:600 }
+.who { padding:16px 10px 0; margin-top:auto; border-top:1px solid var(--line); color:#646b80 }
+.who span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; color:#303649 }
+.who button { margin-left:auto }
+.workspace { width:100%; max-width:1720px; margin:0 auto; padding:32px clamp(24px,3vw,56px) 54px; min-width:0 }
+.workspace header { margin:0 0 22px }
+.workspace header h1 { font-weight:700; font-size:26px; color:#202436 }
+.workspace header p { font-size:12px; color:#727b90; margin-top:4px }
+.refresh { flex:none; background:#fff; border:1px solid var(--line); border-radius:8px; padding:9px 15px; font-size:13px }
+.refresh:hover, .who button:hover { color:#594bca }
+.claim-lookup { margin-bottom:16px; padding:15px 20px; border:1px solid var(--line); border-radius:12px; background:#fff }
+.claim-lookup label { font-weight:600; color:#303648 }
+.claim-lookup input { flex:0 1 180px; min-width:0; padding:8px 12px; letter-spacing:.04em; font-size:14px }
+.claim-lookup button { border-radius:7px; padding:8px 15px; color:#584bca; background:#f0eefd; font-weight:600 }
+.claim-lookup p { margin-top:10px; color:#596176; font-size:13px }
+.claim-lookup b { color:#127763 }
+@media (max-width:880px) {
+ .workbench { display:block }
+ .workspace { padding:18px 14px 40px }
+ .rail { padding:12px 14px 0; height:auto; border:0; border-bottom:1px solid var(--line) }
+ .rail .brand { padding:0; border:0 }
+ .rail .brand img { width:33px; height:33px }
+ .rail .brand strong { font-size:16px }
+ .rail .brand small { margin:0; font-size:10px }
+ .who { position:absolute; top:12px; right:10px; padding:0; border:0; max-width:44% }
+ .who>svg,.rail-label { display:none }
+ .rail nav { display:flex; gap:3px; margin-top:12px; overflow-x:auto; scrollbar-width:none }
+ .rail nav a { padding:9px 12px; font-size:13px; gap:6px }
+ .rail nav svg { width:16px }
+ .workspace header { margin-bottom:14px }
+ .workspace header h1 { font-size:22px }
+}
+@media (max-width:680px) {
+ .passage { grid-template-columns:minmax(0,1fr); max-width:425px }
+ .scene { padding:28px 24px; background-position:center 39% }
+ .vessel { width:88px; height:90%; left:auto; right:14px; bottom:3% }
+ .login-form { padding:28px 24px 32px }
+ .login-form h1 { font-size:22px }
+ .login-form p { margin-bottom:21px }
+}

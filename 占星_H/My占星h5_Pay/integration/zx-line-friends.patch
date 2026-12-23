@@ -1,0 +1,14 @@
+diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
+--- a/TH/h5_admin/service.py
++++ b/TH/h5_admin/service.py
+@@ -1015,6 +1015,10 @@
+     def overview(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+         return service.overview(days)
+ 
++    if shared:
++        from .lunamu_line_stats import add_line_routes
++        add_line_routes(router, service.store, only_admin)
++
+     @router.get("/visit-funnel")
+     def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
+                      end_date: date | None = None, current=Depends(only_admin)):

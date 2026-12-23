@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="same-origin" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#170f11" />
+    <meta name="description" content="ตั้งคำถามในใจ แตะกระบอกหรือเขย่าโทรศัพท์เพื่อเสี่ยงเซียมซีหว่องไทซิน พร้อมอ่านคำทำนายทั้ง 100 ใบ" />
+    <link rel="preload" as="image" href="/assets/red-moon-mobile.webp" media="(max-width: 899.98px)" fetchpriority="high" />
+    <link rel="preload" as="image" href="/assets/red-moon.webp" media="(min-width: 900px)" fetchpriority="high" />
+    <link rel="preload" as="image" href="/assets/lot-vessel.webp" fetchpriority="high" />
+    <link rel="icon" href="/assets/fortune-seal.svg" type="image/svg+xml" />
+    <title>เซียมซีหว่องไทซิน</title>
+    <style>
+      .book-start{box-sizing:border-box;display:grid;justify-items:center;align-content:center;gap:14px;min-height:90vh;padding:24px;text-align:center;background:#170f11;color:#f9e5c6;font:16px/1.7 system-ui,sans-serif}
+      body:has(.book-start){background:#170f11;margin:0}
+      .book-start button{border:1px solid #cb9655;border-radius:10px;padding:10px 22px;cursor:pointer;background:#963324;color:#fff1d6}
+      .book-start button:first-of-type{animation:show-retry .1s 2s both}
+      @keyframes show-retry{from{visibility:hidden}to{visibility:visible}}
+    </style>
+  </head>
+  <body>
+    <div id="root">
+      <div class="book-start" role="status">
+        <p>กำลังโหลดใบเซียมซี…<br>正在加载签文 · Loading fortunes</p>
+        <button type="button" onclick="location.reload()">ลองอีกครั้ง · 重新加载 · Reload</button>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

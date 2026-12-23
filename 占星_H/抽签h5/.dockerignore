@@ -1,0 +1,9 @@
+**
+!package.json
+!dist-server/
+!dist-server/main.js
+!scripts/
+!scripts/order-stats.mjs
+!deploy/
+!deploy/Dockerfile
+deploy/.env*

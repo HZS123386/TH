@@ -1,0 +1,22 @@
+{$H5_DOMAIN} {
+	header {
+		Referrer-Policy "same-origin"
+		X-Content-Type-Options "nosniff"
+	}
+	route {
+		respond /api/orders/demo-confirm 404
+		handle /api/* {
+			reverse_proxy 127.0.0.1:8787 {
+				header_up X-Real-IP {remote_host}
+				flush_interval -1
+			}
+		}
+		handle {
+			root * /srv/lingqian
+			encode zstd gzip
+			header / Cache-Control "no-cache"
+			header /index.html Cache-Control "no-cache"
+			file_server
+		}
+	}
+}

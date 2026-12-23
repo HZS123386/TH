@@ -1,0 +1,228 @@
+@reference "../index.css";
+
+.report-reveal {
+  max-width: 27.5rem;
+  padding: clamp(.7rem, 2.6vh, 1.6rem) 0 1.75rem;
+  --folio-light: color-mix(in srgb, var(--folio-tint) 41%, #f7dac3);
+}
+
+.folio-card {
+  background-color: #21162c;
+  padding: clamp(1rem, 3.8vw, 1.65rem);
+  border: 1px solid #ae88ad70;
+  border-radius: 1.45rem;
+  background:
+    radial-gradient(ellipse at 50% 35%, color-mix(in srgb, var(--folio-tint) 14%, transparent), transparent 51%),
+    linear-gradient(152deg, #2a1a37, #161327 55%, #21162c);
+  box-shadow: 0 14px 40px #0d07183d;
+}
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .report-reveal { --folio-light: #eedacb; }
+}
+.folio-card::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: .38rem;
+  border: 1px solid #d9b8c524;
+  border-radius: 1.12rem;
+  background:
+    radial-gradient(1.4px 1.4px at 17% 14%, #f4d9b3 80%, transparent),
+    radial-gradient(1px 1px at 79% 11%, #e3b3eb 80%, transparent),
+    radial-gradient(1.3px 1.3px at 87% 38%, #cabde9 80%, transparent),
+    radial-gradient(1px 1px at 9% 49%, #c3b2fb 80%, transparent),
+    radial-gradient(1px 1px at 68% 54%, #f4d4ba 80%, transparent);
+}
+.folio-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.38rem, 5.9vw, 1.9rem);
+  font-weight: 710;
+  line-height: 1.32;
+  color: var(--color-cream);
+}
+.folio-title:focus { outline: none; }
+.folio-identity { margin-top: .22rem; color: #d7c9d8; font-size: .87rem; }
+
+.folio-sky {
+  @apply relative isolate grid items-center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr) minmax(0, 1fr);
+  margin: .4rem 0 .7rem;
+}
+.folio-sky::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 50% 15% auto;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, #bd95ba6b 19%, #dcc0a494 50%, #bd95ba6b 81%, transparent);
+}
+.folio-trait {
+  @apply relative flex min-w-0 flex-col items-center text-center;
+  color: var(--folio-light);
+}
+.folio-trait strong { margin-top: .27rem; color: #f5e9df; font-size: .94rem; line-height: 1.45; }
+.folio-trait small, .folio-placement-label { color: #c1b4c9; font-size: .75rem; line-height: 1.45; }
+.folio-portrait {
+  position: relative;
+  justify-self: center;
+  width: min(100%, 10.2rem);
+  aspect-ratio: 1;
+  isolation: isolate;
+}
+.folio-portrait::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: -12%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--folio-tint), transparent 67%);
+  opacity: .55;
+}
+.folio-dial { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--folio-light); stroke: currentColor; }
+.folio-dial-orbit { stroke-dasharray: 503; stroke-opacity: .66; }
+.folio-orbit-light { opacity: 0; transform-origin: 90px 90px; transition: opacity .4s; }
+.folio-zodiac {
+  position: absolute;
+  inset: 12%;
+  overflow: hidden;
+  border-radius: 50%;
+  background: radial-gradient(circle at 45% 29%, #3d2949, #161123 75%);
+  box-shadow: 0 0 1rem #110b204f;
+}
+.folio-zodiac .zodiac-emblem {
+  animation: none;
+  transform: scale(1.02);
+  mix-blend-mode: screen;
+}
+.folio-birthlight {
+  position: absolute;
+  inset: 17%;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff3ce, transparent 61%);
+  transform: scale(.3);
+  opacity: 0;
+}
+@keyframes folio-trace { from { stroke-dashoffset: 503; } to { stroke-dashoffset: 0; } }
+@keyframes folio-flash { 23% { transform: scale(.7); opacity: .85; } to { transform: scale(1.15); opacity: 0; } }
+@keyframes folio-orbit { to { transform: rotate(360deg); } }
+@keyframes folio-zodiac-in { from { opacity: 0; transform: scale(.83); } to { opacity: 1; transform: scale(1.02); } }
+
+.folio-file {
+  border-block: 1px solid #b298c13d;
+  background: #17102075;
+}
+.folio-file-toggle { min-height: 2.75rem; padding: .47rem .65rem; color: #dfd3e5; font-size: .86rem; font-weight: 650; }
+.folio-file-toggle > svg { color: var(--folio-light); }
+.folio-file-toggle:disabled { cursor: default; }
+.folio-file-toggle:not(:disabled):hover { background: #ceb0e10d; }
+.folio-chevron { transition: transform .32s; }
+.folio-file-toggle[aria-expanded="true"] .folio-chevron { transform: rotate(180deg); }
+.folio-file-toggle:disabled .folio-chevron { visibility: hidden; }
+.folio-file-body, .folio-stage-slot { grid-template-rows: 0fr; transition: grid-template-rows .38s cubic-bezier(.26,.68,.27,1); }
+.folio-file-body[data-open="true"], .folio-stage-slot[data-open="true"] { grid-template-rows: 1fr; }
+.folio-facts { padding: 0 .65rem .32rem; }
+.folio-fact {
+  @apply grid items-baseline;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .65rem;
+  border-top: 1px solid #ac91b521;
+  padding: .37rem 0;
+  font-size: .8rem;
+  line-height: 1.48;
+}
+.folio-fact dt { color: #c7b9d1; }
+.folio-fact dt svg { flex-shrink: 0; color: var(--folio-light); }
+.folio-fact dd { text-align: right; color: #f7eff1; overflow-wrap: anywhere; }
+.folio-placements {
+  padding: .82rem 0 .15rem;
+}
+.folio-placement { --sign-ink: #ccbaff; text-align: center; }
+.folio-placement[data-kind="sun"] { --sign-ink: #f5c985; border-inline: 1px solid #b695b637; }
+.folio-placement[data-kind="ascendant"] { --sign-ink: #9bd8e5; }
+.folio-placement-label { order: 1; margin-top: auto; padding-top: .14rem; }
+.folio-glyph {
+  display: grid;
+  place-items: center;
+  height: 2.45rem;
+  color: var(--sign-ink);
+  font: 1.95rem/1 "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols", sans-serif;
+  text-shadow: 0 0 15px color-mix(in srgb, var(--sign-ink) 40%, transparent);
+}
+.folio-sign-name { font-size: .92rem; line-height: 1.45; font-weight: 660; }
+.folio-approx { margin-top: .75rem; color: #c6b8cb; font-size: .74rem; line-height: 1.55; text-align: center; text-wrap: pretty; }
+
+.folio-guide { margin: 0 .35rem .7rem; }
+.folio-guide-avatar {
+  position: relative;
+  width: 2.8rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid #d4b3b0b3;
+  box-shadow: 0 0 1rem #a480e030;
+  background: #241634;
+}
+.folio-guide-avatar img { position: absolute; width: 201%; max-width: none; left: -50.5%; top: -7%; }
+.folio-guide-bubble {
+  position: relative;
+  border: 1px solid #8f729d70;
+  border-radius: .9rem .9rem .9rem .2rem;
+  padding: .52rem .82rem .6rem;
+  background: linear-gradient(110deg, #352340, #231a31);
+  color: #f6eaf1;
+  font-size: .88rem;
+  line-height: 1.5;
+}
+.folio-guide-name { color: #f3c897; font-size: .69rem; font-weight: 700; margin-bottom: .06rem; }
+.folio-action { gap: .85rem; min-height: 3.25rem; margin-top: 1rem; }
+.report-reveal[data-phase="ready"] .folio-action {
+  @apply sticky z-10 pointer-events-none;
+  bottom: calc(.75rem + env(safe-area-inset-bottom, 0px));
+}
+.folio-status { @apply flex items-center gap-2; color: #d7c9d8; font-size: .86rem; }
+.folio-status svg { flex-shrink: 0; color: var(--folio-light); }
+.folio-continue { @apply pointer-events-auto; width: min(100%, 21rem); }
+.folio-meter { @apply relative h-1.5 w-full rounded-full; background: #4a364e; }
+.folio-meter-fill {
+  @apply relative block h-full rounded-full;
+  background: linear-gradient(90deg, #a78ad4, var(--folio-light));
+  box-shadow: 0 0 .55rem #d4b3d14d;
+}
+.folio-meter:not([aria-valuenow="0"]) .folio-meter-fill::after {
+  content: "✦"; position: absolute; right: 0; top: 50%; transform: translate(50%, -50%);
+  font-size: .82rem; line-height: 1; color: #fff1d6; text-shadow: 0 0 .45rem #f9dcab;
+}
+@keyframes folio-appear { from { opacity: 0; transform: translateY(.4rem); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: no-preference) {
+  .folio-meter-fill { transition: width .5s ease-out; }
+  .report-reveal .folio-dial-orbit { animation: folio-trace 1.5s ease-out both; }
+  .report-reveal .folio-zodiac .zodiac-emblem { animation: folio-zodiac-in 1s ease-out both; }
+  .report-reveal .folio-birthlight { animation: folio-flash .88s ease-out both; }
+  .folio-orbit-light { animation: folio-orbit 5s linear infinite paused; }
+  .report-reveal[data-phase="loading"] .folio-orbit-light { opacity: 1; animation-play-state: running; }
+  .report-reveal[data-phase="loading"] .folio-fact,
+  .report-reveal .folio-placement { animation: folio-appear .55s ease-out var(--folio-delay) both; }
+  .report-reveal .folio-guide,
+  .report-reveal .folio-continue { animation: folio-appear .42s ease-out both; }
+}
+
+@media (max-height: 730px) and (max-width: 40rem) {
+  .report-reveal { padding-top: .62rem; }
+  .folio-card { padding: .72rem .9rem; }
+  .folio-portrait { max-width: 7rem; }
+  .folio-sky { margin-block: .18rem .4rem; }
+  .folio-placements { padding: .45rem 0 .1rem; }
+  .folio-glyph { height: 1.92rem; font-size: 1.63rem; }
+  .folio-sign-name { font-size: .86rem; }
+  .folio-guide { margin-bottom: .48rem; gap: .54rem; }
+  .folio-guide-avatar { width: 2.45rem; }
+  .folio-guide-bubble { padding: .36rem .66rem .42rem; font-size: .83rem; }
+}
+@media (min-width: 40.01rem) and (max-height: 900px) {
+  .report-reveal { padding-top: .85rem; }
+  .folio-card { padding: .95rem 1.3rem; }
+  .folio-sky { margin-block: .18rem .5rem; }
+  .folio-portrait { max-width: 8.3rem; }
+}

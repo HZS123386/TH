@@ -1,0 +1,66 @@
+name: lunamu-zx-pay59
+services:
+  pay59-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    env_file:
+      - path: /opt/lunamu-zx-pay59/shared/postgres.env
+        format: raw
+    networks: [data]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  web:
+    image: lunamu-zx-pay59:${PAY59_RELEASE:?set PAY59_RELEASE}
+    container_name: lunamu-zx-pay59
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: /opt/lunamu-zx-pay59/shared/runtime.env
+        format: raw
+    environment:
+      APP_ENV: production
+      PAY59_OPERATORS: "1"
+      PAY59_META_DIR: /var/lib/pay59-meta
+      H5_CHECKOUT_ENABLED: "true"
+      H5_PAYMENT_PREPARE_ENABLED: "true"
+      SUNLANDS_ORDER_ONLY: "true"
+      SUNLANDS_PAYMENT_REQUIRED: "true"
+    depends_on:
+      pay59-db:
+        condition: service_healthy
+    command: ["python", "-m", "uvicorn", "backend.app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "${PAY59_GATEWAY_IP:?set PAY59_GATEWAY_IP}"]
+    networks: [ingress, data]
+    volumes:
+      - meta-config:/var/lib/pay59-meta
+      - type: bind
+        source: /opt/astro-life-report/shared/data/birth-locations.sqlite3
+        target: /srv/fateluma/TH/data/birth-locations.sqlite3
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1024m
+    stop_grace_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+networks:
+  data:
+    internal: true
+  ingress:
+    external: true
+    name: ipplay_default
+volumes:
+  postgres:
+  meta-config:

@@ -1,0 +1,34 @@
+@import "tailwindcss" source(none);
+@source "./";
+
+@layer base {
+  :host { display:block; min-width:0; font:13px/1.55 Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif; color:#222638; }
+  button,select,summary { cursor:pointer }
+  button:disabled { cursor:default; opacity:.45 }
+  :focus-visible { outline:3px solid #bbb4ff; outline-offset:2px }
+  input,select,textarea { @apply min-w-0 rounded-lg border border-slate-200 bg-white px-3 py-2 text-slate-700; }
+  input[type=checkbox] { @apply size-4 accent-indigo-600; }
+  h2 { @apply text-base font-semibold tracking-tight; }
+  small { @apply text-xs leading-5 text-slate-500; }
+  th,td { @apply px-4 py-3 text-right whitespace-nowrap border-b border-slate-100; }
+  th { @apply bg-slate-50 text-xs font-medium text-slate-500; }
+  th:first-child,td:first-child { @apply text-left sticky left-0 bg-inherit; }
+  tr { @apply bg-white hover:bg-indigo-50/50; }
+  thead tr { @apply bg-slate-50; }
+  tbody tr:last-child td { @apply border-b-0; }
+}
+@layer components {
+  .panel { @apply min-w-0 rounded-xl bg-white border border-slate-200/85; }
+  .bar { @apply flex flex-wrap items-center gap-2; }
+  .action { @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 bg-white text-slate-700 border border-slate-200 hover:bg-slate-50 font-medium; }
+  .primary { @apply bg-[#6054d9] border-[#6054d9] hover:bg-indigo-700 text-white; }
+  .switch { @apply rounded-md px-3 py-1.5 text-slate-600 font-medium hover:text-indigo-700; }
+  .switch[aria-pressed=true] { @apply text-indigo-700 bg-white shadow-sm; }
+  .subnav { @apply flex items-center gap-2 border-b-2 border-transparent py-3 px-1 font-medium whitespace-nowrap text-slate-500 hover:text-indigo-700; }
+  .subnav[aria-pressed=true] { @apply border-[#6155d9] text-[#594bce] font-semibold; }
+  .label { @apply flex flex-col gap-1 text-xs text-slate-600; }
+  .textlink { @apply text-indigo-700 hover:underline font-medium; }
+  .scroll { scrollbar-width:thin; @apply max-w-full overflow-x-auto; }
+  .note { @apply text-xs leading-5 text-slate-500; }
+  .eyebrow { @apply text-[11px] font-semibold tracking-wide text-slate-500; }
+}

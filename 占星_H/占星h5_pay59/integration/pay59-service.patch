@@ -1,0 +1,709 @@
+diff --git a/TH/backend/app/landing_features.py b/TH/backend/app/landing_features.py
+--- a/TH/backend/app/landing_features.py
++++ b/TH/backend/app/landing_features.py
+@@ -14,7 +14,7 @@
+ from .lunamu_handoff import scoped_owner
+ 
+ NOTICE_VERSION = "h5-data-use-3"
+-VISIT_RETENTION_SECONDS = 30 * 86400
++VISIT_RETENTION_SECONDS = 731 * 86400
+ ASTRO_META_PIXEL_ID = "2150104392567893"
+ ASTRO_META_CLICK_PATH = "/pixel/add-to-cart"
+ ASTRO_META_RETRY_SECONDS = 48 * 3600
+@@ -69,8 +69,25 @@
+     sequence: int = Field(strict=True, ge=1, le=9007199254740991)
+ 
+ 
++CampaignTag = Annotated[str, Field(max_length=64, pattern=r"^[\p{L}\p{M}\p{N}_.~ -]*$")]
++
++
++class TrafficTags(Input):
++    medium: CampaignTag = ""
++    content: CampaignTag = ""
++    term: CampaignTag = ""
++    id: CampaignTag = ""
++    adset_id: CampaignTag = ""
++    ad_id: CampaignTag = ""
++    referrer: str = Field(default="", max_length=160, pattern=r"^[a-z0-9.-]*$")
++    browser: Literal["facebook","instagram","line","webview","safari","chrome","other"] | None = None
++    entry: Literal["facebook","instagram","meta","other","unknown"] | None = None
++    basis: Literal["utm","referrer","browser","meta_link","unknown"] | None = None
++
++
+ class VisitInput(Input):
+     id: UUID
++    traffic: TrafficTags | None = None
+     source: str = Field(default="", max_length=64, pattern=r"^[\p{L}\p{M}\p{N}_.~ -]*$")
+     campaign: str = Field(default="", max_length=64, pattern=r"^[\p{L}\p{M}\p{N}_.~ -]*$")
+     region: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+@@ -123,12 +140,13 @@
+     db.execute("DELETE FROM landing_visits WHERE visited_at < %s", (cutoff,))
+     db.execute("DELETE FROM landing_visitors WHERE last_visited_at < %s", (cutoff,))
+     db.execute("""
+-        INSERT INTO landing_visits(id,owner,source,campaign,visited_at,region_code,device_type)
+-        VALUES(%s,%s,%s,%s,%s,%s,%s)
++        INSERT INTO landing_visits(id,owner,source,campaign,visited_at,region_code,device_type,traffic)
++        VALUES(%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+         ON CONFLICT(id) DO UPDATE SET device_type=EXCLUDED.device_type
+         WHERE landing_visits.owner=EXCLUDED.owner AND landing_visits.device_type IS NULL
+           AND EXCLUDED.device_type IS NOT NULL
+-    """, (str(body.id), owner, body.source, body.campaign, now, body.region, device_type))
++    """, (str(body.id), owner, body.source, body.campaign, now, body.region, device_type,
++          body.traffic.model_dump_json(exclude_defaults=True) if body.traffic else "{}"))
+     row = db.execute("SELECT owner,visited_at,source,campaign,region_code FROM landing_visits WHERE id=%s FOR UPDATE",
+                      (str(body.id),)).fetchone()
+     if row is None or row["owner"] != owner:
+@@ -178,7 +193,7 @@
+                     VALUES(%s,%s,%s,0,%s,0,'',%s,%s)""",
+                     (now, activity.failure_method, activity.failure_path, "client_" + activity.failure_code, owner, str(body.id)))
+     if any(item.failure_code for item in body.events):
+-        db.execute("DELETE FROM h5_request_failures WHERE created<%s", (cutoff,))
++        db.execute("DELETE FROM h5_request_failures WHERE created<%s", (now - 30 * 86400,))
+         db.execute("DELETE FROM h5_request_failures WHERE id IN (SELECT id FROM h5_request_failures ORDER BY created DESC OFFSET 20000)")
+     if activities:
+         activity = max(activities, key=lambda item: item.sequence)
+diff --git a/TH/backend/app/main.py b/TH/backend/app/main.py
+--- a/TH/backend/app/main.py
++++ b/TH/backend/app/main.py
+@@ -80,12 +80,14 @@
+     @asynccontextmanager
+     async def lifespan(_app):
+         stop = asyncio.Event()
++        from h5_admin.pay59_media import sync_scheduler
+         cleanup = asyncio.create_task(prune_h5_login_codes(store, stop))
++        ads = asyncio.create_task(sync_scheduler(store, stop))
+         try:
+             yield
+         finally:
+             stop.set()
+-            await cleanup
++            await asyncio.gather(cleanup, ads)
+ 
+     app = FastAPI(title="Sabai API", version="0.1.0", lifespan=lifespan)
+     models = CompanionModels(registry)
+@@ -184,7 +186,8 @@
+         h5_request = request.url.path in ("/api/life-reports", "/api/thai-locations") or request.url.path.startswith(("/api/life-reports/", "/api/landing/"))
+         if request.url.path.startswith("/api/"):
+             # Read a bounded body before validation, including chunked requests.
+-            body_limit = 8 * 1024 * 1024 if request.url.path == "/api/admin/studio/recognize" else 65536
++            body_limit = {"/api/admin/studio/recognize": 8 * 1024 * 1024,
++                          "/api/admin/zxpay/monitor/media": 128 * 1024}.get(request.url.path, 65536)
+             body = bytearray()
+             async for chunk in request.stream():
+                 body.extend(chunk)
+diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
+--- a/TH/h5_admin/service.py
++++ b/TH/h5_admin/service.py
+@@ -20,7 +20,10 @@
+ from pydantic import Field
+ 
+ from .lunamu_admin import SharedAdminSession
+-from .lunamu_line_stats import CLICKED_ORDERS, FIRST_CLICKS, SUNLANDS_STATUS, VISIBLE_VISIT
++from .lunamu_line_stats import (
++    CLICKED_ORDERS, FIRST_CLICKS, SUNLANDS_STATUS, VISIBLE_VISIT, PAGE_DURATION, PAGE_DISPLAY,
++    TEST_PATTERN, LineFilters,
++)
+ 
+ from backend.app.accounts import DUMMY_PASSWORD_HASH, password_matches
+ from backend.app.i18n import MESSAGES
+@@ -36,7 +39,7 @@
+ FAILURES = "('unavailable','unconfigured','limited')"
+ VERIFIED_LIVE = "environment='live' AND status='paid'"
+ ORDER_ISSUES = "('check_failed','create_failed','needs_review','failed')"
+-LINE_SENT_REPORTS = "preview IS NOT NULL AND line_sent_at >= %s"
++LINE_SENT_REPORTS = "preview IS NOT NULL AND line_sent_at >= %s AND line_sent_at < %s"
+ # Keep the indexed five-digit code. Only verified Pay59 payments use the ZX prefix.
+ ZX_CLAIM = """CASE WHEN jsonb_typeof({report}.input::jsonb->'lunamu')='object' AND EXISTS (
+     SELECT 1 FROM life_card_payments payment WHERE payment.report_id={report}.id
+@@ -83,7 +86,7 @@
+  SELECT v.*,{VISIBLE_VISIT} AS observed FROM landing_visits v
+  WHERE visited_at>=EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::double precision-{VISIT_RETENTION_SECONDS}
+ ), active_visitors AS (
+- SELECT owner,visitor_number,region_code,first_visit_date FROM landing_visitors
++ SELECT owner,visitor_number,region_code,first_visit_date,first_source,first_campaign FROM landing_visitors
+  WHERE last_visited_at>=EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::double precision-{VISIT_RETENTION_SECONDS}
+ ), first_reports AS (
+  SELECT DISTINCT ON (owner) id,created FROM life_reports ORDER BY owner,created,id
+@@ -135,11 +138,11 @@
+  r.status report_status,r.case_status,r.attribution
+  FROM report_model_usage u JOIN reports r ON r.id=u.report_id
+ ), page_stays AS NOT MATERIALIZED (
+- SELECT visit_id,page_view_id,page,MAX(visible_ms) visible_ms FROM landing_visit_activity
+- GROUP BY visit_id,page_view_id,page
++ SELECT visit_id,page_view_id,page,{PAGE_DURATION} visible_ms FROM landing_visit_activity
++ GROUP BY visit_id,page_view_id,page HAVING {PAGE_DISPLAY}
+ ), visits AS (
+  SELECT v.id,v.visited_at created,substr(v.owner,6,12) visitor,v.source,v.campaign,v.region_code entry_region,
+- v.device_type,n.visitor_number,n.region_code,n.first_visit_date,
++ v.device_type,n.visitor_number,n.region_code,n.first_visit_date,n.first_source,n.first_campaign,
+  v.submitted_at,v.seen_at,links.reports,links.report_ids,form.action form_progress,
+  v.last_page,v.last_action,v.last_activity_at,v.last_state,v.dropped_events,dwell.visible_ms,
+  {VISIBILITY_MARKERS} AS visibility_markers,
+@@ -159,21 +162,21 @@
+    SELECT SUM(t.visible_ms) visible_ms FROM page_stays t WHERE t.visit_id=v.id
+  ) dwell ON TRUE
+ ), issues AS (
+- SELECT 'report:'||id id,report_id,created,name,source,campaign,'report' category,status,code,case_status,'' path,NULL::bigint http_status,NULL::bigint duration_ms,attribution,visitor_number,NULL::text visit_id
++ SELECT 'report:'||id id,report_id,created,name,source,campaign,'report' category,status,code,case_status,'' path,NULL::bigint http_status,NULL::bigint duration_ms,attribution,visitor_number,NULL::text visit_id,1 AS attempts
+  FROM reports WHERE status IN ('failed','stalled')
+- UNION ALL SELECT 'order:'||id,report_id,created,name,source,campaign,'payment',status,code,case_status,'',NULL,NULL,attribution,visitor_number,NULL FROM orders WHERE status IN {ORDER_ISSUES}
+- UNION ALL SELECT 'call:'||id,report_id,created,name,source,campaign,'model','failed',code,case_status,'',NULL,duration_ms,attribution,visitor_number,NULL FROM calls WHERE status='failed'
++ UNION ALL SELECT 'order:'||id,report_id,created,name,source,campaign,'payment',status,code,case_status,'',NULL,NULL,attribution,visitor_number,NULL,1 FROM orders WHERE status IN {ORDER_ISSUES}
++ UNION ALL SELECT 'call:'||id,report_id,created,name,source,campaign,'model','failed',code,case_status,'',NULL,duration_ms,attribution,visitor_number,NULL,1 FROM calls WHERE status='failed'
+  UNION ALL SELECT 'request:'||f.id,r.id,f.created,COALESCE(r.name,''),COALESCE(v.source,r.source,''),COALESCE(v.campaign,r.campaign,''),
+  'request','failed',f.code,COALESCE(r.case_status,''),f.method||' '||f.path,f.http_status,f.duration_ms,
+  CASE WHEN v.id IS NOT NULL THEN CASE WHEN v.source='' THEN 'untagged' ELSE 'tagged' END ELSE COALESCE(r.attribution,'unattributed') END,
+- COALESCE(n.visitor_number,r.visitor_number),v.id
++ COALESCE(n.visitor_number,r.visitor_number),v.id,f.attempts
+  FROM h5_request_failures f LEFT JOIN reports r ON r.id=f.report_id
+  LEFT JOIN active_visits v ON v.id=f.visit_id AND v.owner=f.owner
+  LEFT JOIN active_visitors n ON n.owner=f.owner
+  WHERE f.recovery_key IS NULL OR f.report_id IS NULL
+  UNION ALL SELECT 'runtime:'||v.id||':'||a.sequence,NULL,a.received_at,'',v.source,v.campaign,
+  'runtime','failed',a.action,'',a.page,NULL,NULL,CASE WHEN v.source='' THEN 'untagged' ELSE 'tagged' END,
+- n.visitor_number,v.id
++ n.visitor_number,v.id,1
+  FROM landing_visit_activity a JOIN active_visits v ON v.id=a.visit_id
+  LEFT JOIN active_visitors n ON n.owner=v.owner
+  WHERE a.kind='action' AND starts_with(a.action,'runtime_')
+@@ -188,23 +191,25 @@
+      "rule": "按服务器首次收到记录的时间筛选。每行人数按匿名浏览器去重，次数按每次进入或操作累计。"
+              "同一次进入只累计前台可见时长，重复上报不累加。旧数据没有回填。"},
+     {"name": "访问与渠道", "table": "landing_visits / landing_visitors / landing_visit_reports", "origin": "H5 资料填写页访问埋点及提交、查看预览事件",
+-     "rule": "进入填写页时开始上报。重新打开入口按本次链接标签记为新访问，刷新和返回恢复原访问。访客按匿名浏览器去重，首次日期按北京时间。访问记录保留最近 30 天，编号在 30 天未访问后过期。"},
++     "rule": "进入填写页时开始上报。重新打开入口按本次链接标签记为新访问，刷新和返回恢复原访问。访客按匿名浏览器去重，首次日期按北京时间。访问记录保留最近 731 天，编号在 731 天未访问后过期。"},
+     {"name": "H5 访问漏斗", "table": "landing_visits / landing_visit_activity", "origin": "欢迎页、资料填写页及报告按钮的 H5 事件",
+-     "rule": "仅统计同时带有来源和活动标签的投放访问。从欢迎页或填写页可见的访问开始，按北京时间的访问开始日期筛选，包含起止当天，最多保留 30 天。"
++     "rule": "仅统计同时带有来源和活动标签的投放访问。从欢迎页或填写页可见的访问开始，按北京时间的访问开始日期筛选，包含起止当天，最多保留 731 天。"
+              "本漏斗统计起点为北京时间 2026 年 11 月 20 日 17:05。报告生成页按可见的打开记录计次，免费报告按页面记录的就绪事件计次。"
+              "每一步的人数按匿名浏览器去重，人次按访问编号去重，次数按页面打开或按钮点击累计。"
+              "进入 H5 按访问编号计次，填写页按同一次访问中的页面打开计次，生成报告和 LINE 按按钮事件计次。生成报告按钮包含表单校验未通过的点击。按钮埋点启用前的点击无法回溯。"
+              "生成到 LINE 的转化按同一次访问中先点击生成、后点击 LINE 的人次计算。"
+              "设备统计使用浏览器请求中的设备提示，按打开资料填写页的访问分组。手机包含可识别的平板，缺少设备信息的访问归为未识别。"},
+     {"name": "广告转化", "table": "landing_visits / landing_visit_activity", "origin": "带来源和活动标签的 H5 访问及同一次访问的操作事件",
+-     "rule": "按访问开始时间筛选，最多保留最近 30 天。同一步按浏览器去重。新访问从填写页开始，历史欢迎页访问和按钮点击仍可回看。广告平台链接点击数尚未接入。"},
++     "rule": "按访问开始时间筛选，最多保留最近 731 天。同一步按浏览器去重。新访问从填写页开始，历史欢迎页访问和按钮点击仍可回看。广告平台指标可手工录入或经授权后按广告系列同步，按北京时间归日。"},
++    {"name": "Meta 广告日报", "table": "pay59_media_daily / pay59_media_history", "origin": "Meta Ads Insights 或人工录入",
++     "rule": "按北京时间日期、来源和活动标签匹配站内归因实收。花费单位为泰铢，点击采用链接点击。手工录入优先，未授权时不自动同步。未分设备或地区的花费不做拆分。"},
+     {"name": "次日回访人数", "table": "landing_visits / landing_visit_activity", "origin": "新访问、打开页面或恢复前台的记录",
+      "rule": "按北京时间自然日计算。同一浏览器连续两天有访问记录，第二天算回访。按回访日期筛选，范围内每个浏览器计一次。"
+              "轨迹按发生时间归日，历史无轨迹使用访问记录时间。"},
+     {"name": "最后页面与操作", "table": "landing_visits.last_page / last_action / last_activity_at / last_state", "origin": "H5 页面、操作及浏览器前后台/离开事件的最后一次成功上报",
+      "rule": "时间为服务器收到最新事件的时间。前台表示上报时可见，不保证当前在线；切到后台不等于离开。离开事件不能区分关闭、刷新或跳转。外部收银台内部页面不可观测，支付结果以服务端核验为准。历史缺失显示未采集，隐私设置、断网或浏览器关闭可能造成漏报；不据此推断放弃或离开原因。"},
+     {"name": "操作轨迹与停留", "table": "landing_visit_activity", "origin": "H5 原页面和操作埋点、可见状态变化及每 15 秒的时长检查点",
+-     "rule": "只累计前台可见时间，不等于阅读时间。每次进入页面按累计最大时长去重，再求和；补发不会重复计时。操作时间来自浏览器，接收时间来自服务器。保留 30 天，旧记录不回填；浏览器关闭可能缺最后一段。待发队列最多 500 条，溢出数量单独标记。"},
++     "rule": "只累计前台可见时间，不等于阅读时间。每次进入页面按累计最大时长去重，再求和；补发不会重复计时。操作时间来自浏览器，接收时间来自服务器。保留 731 天，旧记录不回填；浏览器关闭可能缺最后一段。待发队列最多 100 条，溢出数量单独标记。"},
+     {"name": "程序错误原因", "table": "landing_visit_activity / h5_request_failures / report_model_usage",
+      "origin": "浏览器异常、Flutter 启动及框架错误、接口失败和模型调用失败",
+      "rule": "前端按服务器收到事件的时间展示，同一次页面打开只上报同类异常的首次记录。仅上传预定义错误类别。服务端未捕获的异常只记录异常类型。历史缺少的原因无法回填。"},
+@@ -227,9 +232,9 @@
+     {"name": "LINE 联系与报告发放", "table": "landing_visit_activity / life_reports / admin_audit", "origin": "H5 添加好友按钮、二维码显示事件和客服确认",
+      "rule": "按北京时间筛选报告的首次领取记录。系统收到领取入口操作时登记，缺记录时以客服首次确认时间补记。每份报告计一次，展示当前发放状态。"
+              "总览和销售端的已登记发送量均按发送登记时间筛选。待发报告和待确认好友展示全部待办。"
+-             "领取入口操作按匿名浏览器去重。二维码展示和入口操作分别显示区间内收到的记录，以及其中在区间内发生的记录。发生时间取浏览器记录，最晚按服务器接收时间计算。最多保留 30 天。"},
++             "领取入口操作按匿名浏览器去重。二维码展示和入口操作分别显示区间内收到的记录，以及其中在区间内发生的记录。发生时间取浏览器记录，最晚按服务器接收时间计算。最多保留 731 天。"},
+     {"name": "接口失败", "table": "h5_request_failures", "origin": "现有 H5 API 请求边界中的非成功响应",
+-     "rule": "保留最近 30 天且最多 20000 条。同一设备的同一次提交被受理后，刷新恢复时产生的查询 404 从接口失败统计中排除。记录接口模板、HTTP 状态、错误码、耗时、匿名访客哈希和访问编号；按所有权核对关联。包含地点查询和报告创建前的失败；客户端网络或响应解析异常单独标注，不当作服务端 HTTP 失败。不保存请求体、手机号、访问密钥、IP 或查询参数。"},
++     "rule": "保留最近 30 天且最多 20000 条。同一次提交的相同失败合并，记录累计次数和最近一次时间。同一设备的同一次提交被受理后，刷新恢复时产生的查询 404 从接口失败统计中排除。记录接口模板、HTTP 状态、错误码、耗时、匿名访客哈希和访问编号；按所有权核对关联。包含地点查询和报告创建前的失败；客户端网络或响应解析异常单独标注，不当作服务端 HTTP 失败。不保存请求体、手机号、访问密钥、IP 或查询参数。"},
+ ]
+ 
+ 
+@@ -285,9 +290,19 @@
+                     receipt = db.execute("SELECT report_id FROM life_report_submissions WHERE owner=%s AND submission_id=%s",
+                                          (key_owner, submission_id)).fetchone()
+                     report_id = receipt["report_id"] if receipt else None
+-                db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,report_id,owner,visit_id,recovery_key)
+-                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+-                           (time.time(), request.method, path, status, code, duration_ms, report_id, owner, visit_id, recovery_key))
++                # Scope retries to one browser, one visit and one submission. Keep the raw key out of logs.
++                submission = request.headers.get("Idempotency-Key", "")
++                retry_key = None
++                if visit_id and request.method == "POST" and path == "/api/life-reports" and submission:
++                    retry_key = digest(json.dumps([owner, visit_id, submission, status, code]))
++                db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,
++                              report_id,owner,visit_id,recovery_key,retry_key)
++                              VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
++                              ON CONFLICT (retry_key) WHERE retry_key IS NOT NULL DO UPDATE SET
++                                 attempts=h5_request_failures.attempts+1,
++                                 created=excluded.created, duration_ms=excluded.duration_ms""",
++                           (time.time(), request.method, path, status, code, duration_ms, report_id,
++                            owner, visit_id, recovery_key, retry_key))
+                 db.execute("DELETE FROM h5_request_failures WHERE created<%s", (time.time() - 30 * 86400,))
+                 db.execute("DELETE FROM h5_request_failures WHERE id IN (SELECT id FROM h5_request_failures ORDER BY created DESC OFFSET 20000)")
+         except psycopg.Error:
+@@ -303,6 +318,10 @@
+         if (settings.report_support_username and settings.report_support_password_hash
+                 and settings.report_support_username != settings.admin_username):
+             accounts[settings.report_support_username] = ("report_support", settings.report_support_password_hash)
++        if os.getenv("PAY59_OPERATORS") == "1":
++            with self.store.connect() as db:
++                for operator in db.execute("SELECT username,password_hash FROM pay59_operators"):
++                    accounts.setdefault(operator["username"], ("admin", operator["password_hash"]))
+         return accounts
+ 
+     @staticmethod
+@@ -372,24 +391,26 @@
+ 
+     def rows(self, sql, params=()):
+         with self.store.connect() as db:
++            db.execute("SET LOCAL jit = off")
+             return [dict(row) for row in db.execute(BASE + sql, params)]
+ 
+     @staticmethod
+     def cutoff(days):
+         return time.time() - days * 86400 if days else 0
+ 
+-    def page_diagnostics(self, days):
+-        since = max(self.cutoff(days), time.time() - VISIT_RETENTION_SECONDS)
++    def page_diagnostics(self, days, window=None):
++        since, until = window or (self.cutoff(days), float("inf"))
++        since = max(since, time.time() - VISIT_RETENTION_SECONDS)
+         pages = self.rows("""
+             SELECT s.page,COUNT(*) entries,SUM(s.visible_ms) visible_ms,ROUND(AVG(s.visible_ms)) average_ms
+             FROM page_stays s JOIN active_visits v ON v.id=s.visit_id
+-            WHERE v.visited_at>=%s GROUP BY s.page ORDER BY SUM(s.visible_ms) DESC,s.page
+-        """, (since,))
++            WHERE v.visited_at>=%s AND v.visited_at<%s GROUP BY s.page ORDER BY SUM(s.visible_ms) DESC,s.page
++        """, (since,until))
+         errors = self.rows("""
+-            SELECT category,code,path,http_status,created,visit_id,visitor_number,report_id
+-            FROM issues WHERE category IN ('runtime','request','model') AND created>=%s
++            SELECT category,code,path,http_status,created,visit_id,visitor_number,report_id,attempts
++            FROM issues WHERE category IN ('runtime','request','model') AND created>=%s AND created<%s
+             ORDER BY created DESC,id DESC LIMIT 25
+-        """, (since,))
++        """, (since,until))
+         for error in errors:
+             if error["category"] == "request" and error["code"] in MESSAGES:
+                 error["description"] = MESSAGES[error["code"]][0]
+@@ -400,6 +421,7 @@
+         page_size = 50
+         with self.store.connect() as db:
+             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
++            db.execute("SET LOCAL jit = off")
+             rows = db.execute("""
+                 SELECT event, COUNT(DISTINCT visitor_hash) AS people, COUNT(*) AS times,
+                     SUM(visible_ms) AS total_ms, ROUND(AVG(visible_ms))::bigint AS average_ms
+@@ -425,7 +447,7 @@
+             "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
+         }
+ 
+-    def visit_funnel(self, days, *, ad_summary=False, visit_range=None, include_visibility=False):
++    def visit_funnel(self, days, *, ad_summary=False, visit_range=None, include_visibility=False, exclude_test=False):
+         start, end = visit_range if visit_range else (self.cutoff(days), None)
+         if not ad_summary:
+             start = max(start, VISIT_FUNNEL_START.timestamp())
+@@ -440,6 +462,7 @@
+                 SELECT * FROM active_visits v
+                 WHERE v.visited_at>=%s AND (%s::double precision IS NULL OR v.visited_at<%s)
+                   AND v.source<>'' AND v.campaign<>''
++                  AND (NOT %s OR NOT (v.source ~* %s OR v.campaign ~* %s))
+             ), funnel_visits AS (
+                 SELECT v.id, v.owner, v.device_type,
+                     BOOL_OR(a.page='welcome' AND a.action='view' AND a.state='visible') AS welcome,
+@@ -451,7 +474,7 @@
+                     COUNT(*) FILTER (
+                         WHERE a.page IN ('futureGoals','sky','birth_form') AND a.kind='action' AND a.action='click_generate_report'
+                     ) AS generate_clicks,
+-                    COUNT(*) FILTER (WHERE a.page IN ('preview_report','generating_full','full_report') AND a.kind='action' AND a.action='click_line') AS line_clicks,
++                    COUNT(*) FILTER (WHERE a.page IN ('preview_report','generating_full','paid_gift','full_report') AND a.kind='action' AND a.action='click_line') AS line_clicks,
+                     COUNT(DISTINCT a.page_view_id) FILTER (
+                         WHERE a.page='generating_preview' AND a.state='visible'
+                           AND (a.action IN ('view','generate','retry_generation')
+@@ -464,7 +487,7 @@
+                         WHERE a.page IN ('futureGoals','sky','birth_form') AND a.kind='action' AND a.action='click_generate_report'
+                     ) AS first_generate_click,
+                     MAX(a.sequence) FILTER (
+-                        WHERE a.page IN ('preview_report','generating_full','full_report') AND a.kind='action' AND a.action='click_line'
++                        WHERE a.page IN ('preview_report','generating_full','paid_gift','full_report') AND a.kind='action' AND a.action='click_line'
+                     ) AS last_line_click
+                 FROM tagged_visits v JOIN landing_visit_activity a ON a.visit_id=v.id
+                 WHERE a.kind IN ('action','state')
+@@ -508,7 +531,7 @@
+                 (SELECT COALESCE(jsonb_object_agg(device, to_jsonb(device_counts) - 'device'), '{}'::jsonb)
+                  FROM device_counts) AS devices
+             """ + marker_counts + """ FROM funnel_visits WHERE welcome OR birth_form_views > 0
+-        """, (start, end, end, ad_summary))[0]
++        """, (start, end, end, exclude_test, TEST_PATTERN, TEST_PATTERN, ad_summary))[0]
+         if ad_summary:
+             del metrics["birth_form_views"], metrics["generate_clicks"], metrics["line_clicks"]
+             del metrics["birth_form_visits"], metrics["generate_click_visits"], metrics["line_click_visits"]
+@@ -517,15 +540,15 @@
+             del metrics["welcome_click_people"]
+         return metrics
+ 
+-    def line_contacts(self, days, report_id, delivery, page, report_range=None):
+-        since = self.cutoff(days)
++    def line_contacts(self, days, report_id, delivery, page, report_range=None, window=None):
++        since, until = window or (self.cutoff(days), float("inf"))
+         unconfirmed = "line_confirmed_at IS NULL"
+         pending = "line_confirmed_at IS NOT NULL AND line_sent_at IS NULL"
+         filters = {
+             "unconfirmed": (f"preview IS NOT NULL AND line_contact_at IS NOT NULL AND {unconfirmed}",
+                             "line_contact_at DESC", ()),
+             "pending": (f"preview IS NOT NULL AND {pending}", "line_confirmed_at", ()),
+-            "sent": (LINE_SENT_REPORTS, "line_sent_at DESC", (since,)),
++            "sent": (LINE_SENT_REPORTS, "line_sent_at DESC", (since,until)),
+         }
+         match, order, params = filters[delivery]
+         code = re.fullmatch(r"(ZX?)?([1-9][0-9]{4})", report_id.strip(), re.IGNORECASE)
+@@ -536,11 +559,15 @@
+                 params += ("ZX" + code[2],)
+         elif report_id:
+             match, params = "preview IS NOT NULL AND id=%s", (report_id,)
++        elif window and delivery != "sent":
++            match += " AND line_contact_at >= %s AND line_contact_at < %s"
++            params += (since, until)
+         retention = time.time() - VISIT_RETENTION_SECONDS
+         activity_since = max(retention, since)
+         with self.store.connect() as db:
+             # The count and page must see the same records while agents mark reports sent.
+             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
++            db.execute("SET LOCAL jit = off")
+             total = db.execute(f"SELECT COUNT(*) AS total FROM life_reports WHERE {match}", params).fetchone()["total"]
+             items = db.execute(f"""
+                 SELECT id, {LINE_CLAIM} AS claim_code, line_contact_at, line_confirmed_at, line_sent_at, full_state
+@@ -550,15 +577,15 @@
+             metrics = db.execute(f"""
+                 SELECT COUNT(*) FILTER (WHERE a.action='line_qr_shown') AS qr_popups,
+                        COUNT(DISTINCT v.owner) FILTER (WHERE a.action IN ('open_line_contact','click_line')) AS click_visitors,
+-                       COUNT(*) FILTER (WHERE a.action='line_qr_shown' AND a.occurred_at >= %s) AS occurred_popups,
++                       COUNT(*) FILTER (WHERE a.action='line_qr_shown' AND a.occurred_at >= %s AND a.occurred_at < %s) AS occurred_popups,
+                        COUNT(DISTINCT v.owner) FILTER (WHERE a.action IN ('open_line_contact','click_line')
+-                                                      AND a.occurred_at >= %s) AS occurred_visitors,
++                                                      AND a.occurred_at >= %s AND a.occurred_at < %s) AS occurred_visitors,
+                        (SELECT COUNT(*) FROM life_reports WHERE {LINE_SENT_REPORTS}) AS line_sent
+                 FROM landing_visit_activity a JOIN landing_visits v ON v.id=a.visit_id
+-                WHERE v.visited_at >= %s AND a.received_at >= %s
+-                AND a.page IN ('preview_report','generating_full','full_report') AND a.kind='action'
++                WHERE v.visited_at >= %s AND a.received_at >= %s AND a.received_at < %s
++                AND a.page IN ('preview_report','generating_full','paid_gift','full_report') AND a.kind='action'
+                   AND a.action IN ('open_line_contact','click_line','line_qr_shown')
+-            """, (activity_since, activity_since, since, retention, activity_since)).fetchone()
++            """, (activity_since, until, activity_since, until, since, until, retention, activity_since, until)).fetchone()
+             occurred = {"qr_popups": metrics.pop("occurred_popups"), "click_visitors": metrics.pop("occurred_visitors")}
+             last_page = max(1, (total + LINE_PAGE_SIZE - 1) // LINE_PAGE_SIZE)
+             result = {"items": items, "total": total, "last_page": last_page, "has_more": page < last_page, "metrics": metrics}
+@@ -726,21 +753,24 @@
+             self.reports.wake_dispatcher()
+         return {"full_state": state}
+ 
+-    def overview(self, days):
++    def overview(self, days, window=None):
+         # Read the cards and charts on one snapshot even if a payment is confirmed mid-request.
+         with self.store.connect() as db:
+             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+-            return self._overview(db, days)
+-
+-    def _overview(self, db, days):
++            db.execute("SET LOCAL jit = off")
++            return self._overview(db, days, window)
++
++    def _overview(self, db, days, window):
+         def rows(statement, params):
+             return db.execute(BASE + statement, params).fetchall()
+ 
+-        since = self.cutoff(days)
++        since, until = window or (self.cutoff(days), float("inf"))
++        first_day = datetime.fromtimestamp(since,BEIJING).date() if window else datetime.now(BEIJING).date()-timedelta(days=days-1 if days else 731)
++        last_day = datetime.fromtimestamp(until,BEIJING).date() if window else datetime.now(BEIJING).date()+timedelta(days=1)
+         metrics = rows("""SELECT COUNT(*) visits,COUNT(DISTINCT owner) FILTER (WHERE observed) visitors,
+                                COUNT(*) FILTER (WHERE NOT observed) unseen_visits,
+                                COUNT(submitted_at) submitted,COUNT(seen_at) seen
+-                               FROM active_visits WHERE visited_at>=%s""", (since,))[0]
++                               FROM active_visits WHERE visited_at>=%s AND visited_at<%s""", (since,until))[0]
+         # Use the original start time when the first upload of a visit is delayed.
+         metrics["next_day_return_visitors"] = rows("""
+             , observed_visits AS (
+@@ -765,39 +795,40 @@
+             SELECT COUNT(DISTINCT returned.owner) AS value
+             FROM visit_days returned JOIN visit_days prior
+                 ON prior.owner=returned.owner AND prior.visit_day=returned.visit_day-1
+-            WHERE %s=0 OR returned.visit_day>(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date-%s
+-        """, (VISIT_RETENTION_SECONDS, days, days))[0]["value"]
++            WHERE returned.visit_day>=%s AND returned.visit_day<%s
++        """, (VISIT_RETENTION_SECONDS, first_day, last_day))[0]["value"]
+         metrics.update(rows(f"""
+             SELECT COUNT(*) FILTER (WHERE verified) AS paid, COALESCE(SUM(amount) FILTER (WHERE verified),0) AS revenue,
+-                   COUNT(*) FILTER (WHERE created>=%s AND status IN {ORDER_ISSUES}) AS order_issues,
+-                   COUNT(*) FILTER (WHERE created>=%s AND status='prepare_failed') AS prepare_issues
+-            FROM (SELECT *, {VERIFIED_LIVE} AND (%s=0 OR paid_at>=%s) AS verified FROM orders) o
+-        """, (since, since, days, since))[0])
++                   COUNT(*) FILTER (WHERE created>=%s AND created<%s AND status IN {ORDER_ISSUES}) AS order_issues,
++                   COUNT(*) FILTER (WHERE created>=%s AND created<%s AND status='prepare_failed') AS prepare_issues
++            FROM (SELECT *, {VERIFIED_LIVE} AND (%s OR (paid_at>=%s AND paid_at<%s)) AS verified FROM orders) o
++        """, (since, until, since, until, not days and not window, since, until))[0])
+         # The count and its detail list apply the range after finding each visitor's first report.
+         metrics.update(rows(f"""
+             SELECT COUNT(*) AS reports, COUNT(*) FILTER (WHERE unlocked=1) AS unlocked,
+                    COUNT(*) FILTER (WHERE status IN ('failed','stalled')) AS report_failures,
+-                   (SELECT COUNT(*) FROM first_reports WHERE created>=%s) AS first_report_creators,
++                   (SELECT COUNT(*) FROM first_reports WHERE created>=%s AND created<%s) AS first_report_creators,
+                    (SELECT COUNT(*) FROM life_reports WHERE {LINE_SENT_REPORTS}) AS line_sent,
+-                   (SELECT COUNT(*) FROM first_clicks WHERE clicked_at>=%s) AS orders
+-            FROM reports WHERE created>=%s
+-        """, (since, since, since, since))[0])
++                   (SELECT COUNT(*) FROM first_clicks WHERE clicked_at>=%s AND clicked_at<%s) AS orders
++            FROM reports WHERE created>=%s AND created<%s
++        """, (since, until)*4)[0])
+         metrics.update(rows("""
+             SELECT COUNT(*) AS calls, COUNT(*) FILTER (WHERE status='failed') AS failed_calls,
+                    COUNT(*) FILTER (WHERE usage_received=0) AS missing_usage,
+-                   COALESCE(SUM(prompt_tokens+completion_tokens),0) AS tokens FROM calls WHERE created>=%s
+-        """, (since,))[0])
++                   COALESCE(SUM(prompt_tokens+completion_tokens),0) AS tokens FROM calls WHERE created>=%s AND created<%s
++        """, (since,until))[0])
+         channels = rows("SELECT source,campaign,COUNT(*) visits,COUNT(DISTINCT owner) FILTER (WHERE observed) visitors,"
+-                             "COUNT(submitted_at) submitted,COUNT(seen_at) seen FROM active_visits WHERE visited_at>=%s "
+-                             "GROUP BY source,campaign ORDER BY visitors DESC,visits DESC,source,campaign LIMIT 20", (since,))
++                             "COUNT(submitted_at) submitted,COUNT(seen_at) seen FROM active_visits WHERE visited_at>=%s AND visited_at<%s "
++                             "GROUP BY source,campaign ORDER BY visitors DESC,visits DESC,source,campaign LIMIT 20", (since,until))
+         trend = rows("SELECT to_char(to_timestamp(created) AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS day,COUNT(*) reports,"
+                           "COUNT(*) FILTER (WHERE status IN ('failed','stalled')) failed "
+-                          "FROM reports WHERE created>=%s GROUP BY day ORDER BY day", (max(since, time.time() - 30 * 86400),))
++                          "FROM reports WHERE created>=%s AND created<%s GROUP BY day ORDER BY day",
++                     (since if window else max(since, time.time() - 30 * 86400), until))
+         return {"metrics": metrics, "channels": channels, "trend": trend, "generated_at": time.time(),
+                 "environment": self.settings.app_env, "database": self.store.database_name, "timezone": "Asia/Shanghai"}
+ 
+     def records(self, kind, days, q, status, source, page, page_size,
+-                category="", case_status="", time_basis="created", report_scope="all", *, astrology_only=False):
++                category="", case_status="", time_basis="created", report_scope="all", *, astrology_only=False, window=None):
+         columns = {
+             "reports": "id,name,visitor_number,visitor,code", "orders": "id,report_id,visitor_number,name,order_number,code,landing_visit_id",
+             "visits": "id,visitor,visitor_number,campaign", "calls": "id,report_id,visitor_number,request_id,code,model,reading",
+@@ -805,16 +836,16 @@
+         }
+         if kind not in columns:
+             raise HTTPException(404, "admin_category_not_found")
+-        since = self.cutoff(days)
++        since, until = window or (self.cutoff(days),float("inf"))
+         verified = kind == "orders" and time_basis == "verified"
+         clicked = kind == "orders" and time_basis == "clicked"
+         time_column = "paid_at" if verified else "first_click_at" if clicked else "created"
+-        time_filter = f"{VERIFIED_LIVE} AND (%s=0 OR paid_at>=%s)" if verified else f"{time_column}>=%s"
++        time_filter = f"{VERIFIED_LIVE} AND (%s OR (paid_at>=%s AND paid_at<%s))" if verified else f"{time_column}>=%s AND {time_column}<%s"
+         if kind == "reports" and report_scope == "first":
+             time_filter += " AND id IN (SELECT id FROM first_reports)"
+         if astrology_only and kind == "audit":
+             time_filter += " AND NOT starts_with(action,'tarot_')"
+-        time_params = [days, since] if verified else [since]
++        time_params = [not days and not window, since, until] if verified else [since, until]
+         where, params = [time_filter], [*time_params]
+         if category and kind == "issues":
+             where.append("category=%s")
+@@ -835,6 +866,7 @@
+         with self.store.connect() as db:
+             # Keep the page and its counts on the same snapshot while reports are added or deleted.
+             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
++            db.execute("SET LOCAL jit = off")
+             facets = db.execute(base + f"SELECT status,COUNT(*) count FROM {relation} WHERE {clause} GROUP BY status",
+                                 params).fetchall()
+             total = sum(row["count"] for row in facets if not status or row["status"] == status)
+@@ -856,6 +888,7 @@
+         if not visits:
+             raise HTTPException(404, "landing_visit_not_found")
+         with self.store.connect() as db:
++            db.execute("SET LOCAL jit = off")
+             events = db.execute("SELECT sequence,page,action,state,kind,occurred_at,received_at,visible_ms "
+                                 "FROM landing_visit_activity WHERE visit_id=%s AND kind<>'dwell' "
+                                 "ORDER BY sequence LIMIT 50 OFFSET %s", (visit_id, (page - 1) * 50)).fetchall()
+@@ -1043,37 +1076,60 @@
+         if current["role"] != "admin":
+             raise HTTPException(403, "admin_permission_denied")
+ 
++    def calendar_range(period: Literal["day","week","month","year","custom"] | None = None,
++                       anchor: date | None = None, start_date: date | None = None, end_date: date | None = None):
++        if not period and start_date is None and end_date is None:
++            return None
++        return LineFilters(period=period or "custom", anchor=anchor,
++                           start_date=start_date, end_date=end_date).bounds()
++
+     @router.get("/overview")
+-    def overview(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+-        return service.overview(days)
++    def overview(days: int = Query(30, ge=0, le=365), current=Depends(only_admin), window=Depends(calendar_range)):
++        return service.overview(days, window)
+ 
+     if shared:
+         from .lunamu_line_stats import add_line_routes
+         add_line_routes(router, service.store, only_admin)
++        if not os.getenv("ADMIN_ZX_PAY_HOST"):
++            from .pay59_monitor import add_monitor_routes
++            add_monitor_routes(router, service.store, only_admin, auth)
+ 
+     @router.get("/visit-funnel")
+     def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
+-                     end_date: date | None = None, current=Depends(only_admin)):
++                     end_date: date | None = None, exclude_test: bool = shared, current=Depends(only_admin)):
+         if start_date is None and end_date is None:
+-            return service.visit_funnel(days, include_visibility=shared)
++            return service.visit_funnel(days, include_visibility=shared, exclude_test=exclude_test)
+         if start_date is None or end_date is None or not start_date <= end_date <= datetime.now(BEIJING).date():
+             raise HTTPException(422, "admin_visit_range_invalid")
+         midnight = datetime.min.time()
+         start = datetime.combine(start_date, midnight, BEIJING).timestamp()
+         end = datetime.combine(end_date + timedelta(days=1), midnight, BEIJING).timestamp()
+-        return service.visit_funnel(days, visit_range=(start, end), include_visibility=shared)
++        return service.visit_funnel(days, visit_range=(start, end), include_visibility=shared, exclude_test=exclude_test)
+ 
+     @router.get("/page-diagnostics")
+-    def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+-        return service.page_diagnostics(days)
++    def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin),window=Depends(calendar_range)):
++        return service.page_diagnostics(days, window)
+ 
+     def tarot_activity(days: int = Query(30, ge=0, le=365), page: int = Query(1, ge=1),
+                        current=Depends(only_admin)):
+         return service.tarot_activity(days, page)
+ 
+     @router.get("/ad-funnel")
+-    def ad_funnel(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+-        return service.visit_funnel(days, ad_summary=True, include_visibility=shared)
++    def ad_funnel(days: int = Query(30, ge=0, le=365), current=Depends(only_admin),
++                  window=Depends(calendar_range), exclude_test: bool = shared):
++        result = service.visit_funnel(days, ad_summary=True, include_visibility=shared,
++                                      visit_range=window, exclude_test=exclude_test)
++        if shared:
++            start, end = window or (service.cutoff(days), time.time())
++            first = datetime.fromtimestamp(start, BEIJING).date()
++            last = datetime.fromtimestamp(end-0.001, BEIJING).date()
++            with service.store.connect() as db:
++                result["media"] = db.execute("""
++                    SELECT sum(clicks) AS clicks,sum(impressions) AS impressions,sum(spend_minor) AS spend,
++                           count(*) AS rows FROM pay59_media_daily WHERE day BETWEEN %s AND %s
++                    AND (NOT %s OR NOT (source ~* %s OR campaign ~* %s))
++                """,(first,last,exclude_test,TEST_PATTERN,TEST_PATTERN)).fetchone()
++        return result
+ 
+     @router.get("/sources")
+     def sources(current=Depends(only_admin)):
+@@ -1085,9 +1141,9 @@
+                 category: str = Query("", max_length=20), case_status: str = Query("", max_length=20),
+                 time_basis: Literal["created", "verified", "clicked"] = "created",
+                 report_scope: Literal["all", "first"] = "all",
+-                page: int = Query(1, ge=1, le=10000), page_size: int = Query(25, ge=1, le=100), current=Depends(only_admin)):
++                page: int = Query(1, ge=1, le=10000), page_size: int = Query(25, ge=1, le=100), current=Depends(only_admin),window=Depends(calendar_range)):
+         return service.records(kind, days, q, status, source, page, page_size, category, case_status, time_basis,
+-                               report_scope, astrology_only=shared)
++                               report_scope, astrology_only=shared, window=window)
+ 
+     @router.get("/reports/{report_id}")
+     def detail(report_id: str, current=Depends(only_admin)):
+@@ -1111,13 +1167,13 @@
+                       page: int = Query(1, ge=1, le=10000),
+                       contact_start: int | None = Query(None, ge=0, le=253402300799),
+                       contact_end: int | None = Query(None, ge=0, le=253402300799),
+-                      current=Depends(auth.session)):
+-        report_range = None
++                      current=Depends(auth.session), window=Depends(calendar_range)):
++        report_range = window
+         if contact_start is not None or contact_end is not None:
+             if contact_start is None or contact_end is None or contact_start >= contact_end:
+                 raise HTTPException(422, "admin_line_range_invalid")
+             report_range = (contact_start, contact_end)
+-        return service.line_contacts(days, report_id, delivery, page, report_range)
++        return service.line_contacts(days, report_id, delivery, page, report_range, window)
+ 
+     @router.post("/line-contacts/{report_id}/actions")
+     async def line_delivery_action(report_id: str, body: LineDeliveryAction, current=Depends(auth.write_session)):
+@@ -1160,7 +1216,7 @@
+ 
+     @router.get("/admin/{asset}", include_in_schema=False)
+     def asset(asset: str):
+-        if asset not in {"admin.js", "admin.css"}:
++        if asset not in {"admin.js", "admin.css", "monitor.js", "monitor.css"}:
+             raise HTTPException(404)
+         return FileResponse(ASSETS / asset)
+ 
+diff --git a/TH/backend/tests/test_landing_features.py b/TH/backend/tests/test_landing_features.py
+--- a/TH/backend/tests/test_landing_features.py
++++ b/TH/backend/tests/test_landing_features.py
+@@ -156,7 +156,7 @@
+                 {"events": [{**initial, "failure_code": "phone:123456"}]}]:
+         assert http.post(url, json={"id": body["id"], **bad}, headers=HEADERS).status_code == 422
+     with app.state.store.connect() as db:
+-        db.execute("UPDATE landing_visits SET visited_at=%s WHERE id=%s", (time.time() - 31 * 86400, body["id"]))
++        db.execute("UPDATE landing_visits SET visited_at=%s WHERE id=%s", (time.time() - (landing_features.VISIT_RETENTION_SECONDS + 86400), body["id"]))
+     visit(http)
+     with app.state.store.connect() as db:
+         assert db.execute("SELECT COUNT(*) count FROM landing_visit_activity").fetchone()["count"] == 0
+@@ -254,7 +254,7 @@
+     visit_id = visit(http)
+     assert event(http, visit_id, report_id, "submitted").status_code == 200
+     with app.state.life_reports.store.connect() as db:
+-        db.execute("UPDATE landing_visits SET visited_at=%s", (time.time() - 31 * 86400,))
++        db.execute("UPDATE landing_visits SET visited_at=%s", (time.time() - (landing_features.VISIT_RETENTION_SECONDS + 86400),))
+     assert event(http, visit_id, report_id, "seen").status_code == 404
+     visit(http)
+     with app.state.life_reports.store.connect() as db:
+@@ -337,8 +337,9 @@
+     static.mkdir()
+     assets = {"initial.otf": "font/otf", "symbols.ttf": "font/ttf", "extra.woff2": "font/woff2",
+               "portrait.webp": "image/webp", "loading-animation.webp": "image/webp"}
++    (static / "fonts").mkdir()
+     for name in assets:
+-        (static / name).write_bytes(b"asset-content")
++        (static / "fonts" / name).write_bytes(b"asset-content")
+     # Reproduce the MIME database in the production slim image on every OS.
+     database = mimetypes.MimeTypes()
+     monkeypatch.setattr(mimetypes, "_db", database)
+@@ -348,7 +349,7 @@
+     settings = Settings(database_url=postgres_url, thai_landing_dir=str(static))
+     with TestClient(create_app(settings)) as http:
+         for name, expected in assets.items():
+-            response = http.get("/thai-landing/" + name)
++            response = http.get("/thai-landing/fonts/" + name)
+             assert response.status_code == 200
+             assert response.headers["content-type"] == expected
+             assert response.content == b"asset-content"
+diff --git a/TH/h5_admin/tests/test_h5_admin.py b/TH/h5_admin/tests/test_h5_admin.py
+--- a/TH/h5_admin/tests/test_h5_admin.py
++++ b/TH/h5_admin/tests/test_h5_admin.py
+@@ -197,7 +197,7 @@
+     expired = visit("f", [welcome, line_click])
+     with app.state.store.connect() as db:
+         db.cursor().executemany("UPDATE landing_visits SET visited_at=%s WHERE id=%s",
+-                                [(now - 8 * 86400, older), (now - 31 * 86400, expired)])
++                                [(now - 8 * 86400, older), (now - (admin_service.VISIT_RETENTION_SECONDS + 86400), expired)])
+ 
+     login(http)
+     path = "/api/admin/ad-funnel"
+@@ -216,7 +216,7 @@
+             "birth_form_people": 4, "birth_form_visits": 5, "birth_form_views": 6,
+             "generate_click_people": 2, "generate_click_visits": 3, "generate_clicks": 4,
+             "line_click_people": 3, "line_click_visits": 4, "line_clicks": 5,
+-            "report_flow": {"generation_page": {"people": 2, "visits": 3, "events": 3},
++            "report_flow": {"generation_page": {"people": 3, "visits": 4, "events": 4},
+                             "free_report": {"people": 1, "visits": 2, "events": 2}, "line_after_generate_visits": 2},
+             "devices": {"mobile": {"people": 2, "visits": 3, "events": 4},
+                         "desktop": {"people": 1, "visits": 1, "events": 1},
+@@ -706,7 +706,7 @@
+     assert http.post("/api/admin/login", json=body).status_code == 403
+     assert http.post("/api/admin/login", json=body, headers={"X-Admin-Request": "1", "Origin": "https://evil.invalid"}).status_code == 403
+     headers = login(http)
+-    cookie = http.cookies.get("fate_admin")
++    cookie = http.cookies.get(admin_service.COOKIE)
+     assert cookie and http.get("/api/admin/session").json()["username"] == "admin-test"
+     assert action(http, {}, "report-1", "note").status_code == 403
+     assert action(http, {**headers, "Origin": "https://evil.invalid"}, "report-1", "note").status_code == 403
+@@ -905,7 +905,7 @@
+     login(http)
+     with app.state.store.connect() as db:
+         db.execute("INSERT INTO landing_visits VALUES(%s,%s,%s,%s,%s,%s,%s)",
+-                   ("expired", "life:" + "a" * 64, "old-source", "old", time.time() - 31 * 86400, None, None))
++                   ("expired", "life:" + "a" * 64, "old-source", "old", time.time() - (admin_service.VISIT_RETENTION_SECONDS + 86400), None, None))
+         db.execute("INSERT INTO landing_visit_report_removals(visit_id,report_id) VALUES(%s,%s)", ("first", "deleted-report"))
+         for report_id in ("report-1", "deleted-report"):
+             db.execute("INSERT INTO admin_audit(id,report_id,created,actor,action,status,note) VALUES(%s,%s,%s,%s,%s,%s,%s)",
+@@ -931,8 +931,8 @@
+     detail = http.get("/api/admin/reports/report-1").json()
+     assert detail["report"]["visitor_number"] == visitor_number
+     with app.state.store.connect() as db:
+-        db.execute("UPDATE landing_visits SET visited_at=%s", (time.time() - 31 * 86400,))
+-        db.execute("UPDATE landing_visitors SET last_visited_at=%s", (time.time() - 31 * 86400,))
++        db.execute("UPDATE landing_visits SET visited_at=%s", (time.time() - (admin_service.VISIT_RETENTION_SECONDS + 86400),))
++        db.execute("UPDATE landing_visitors SET last_visited_at=%s", (time.time() - (admin_service.VISIT_RETENTION_SECONDS + 86400),))
+     archived = http.get("/api/admin/records/reports", params={"q": visitor_number}).json()
+     assert archived["total"] == 1
+     assert archived["items"][0]["source"] == "facebook" and archived["items"][0]["region_code"] == "TH"

@@ -1,0 +1,140 @@
+@reference "../index.css";
+
+.natal-step { padding: .65rem .15rem 1.4rem; text-align: center; }
+.natal-kicker { display: flex; justify-content: center; align-items: center; gap: .4rem; color: #c5b5dd; font-size: .64rem; letter-spacing: .03em; }
+.natal-kicker > span { font-family: var(--font-display); letter-spacing: .18em; }
+.natal-intro .step-title { margin: .6rem 0 .45rem; font-size: clamp(1.35rem, 5.6vw, 1.95rem); text-wrap: balance; }
+.natal-description { max-width: 26rem; margin-inline: auto; color: var(--color-mist); font-size: .875rem; line-height: 1.6; text-wrap: balance; }
+.natal-scene {
+  @apply relative isolate mx-auto;
+  perspective: 750px;
+  width: min(100%, clamp(12rem, calc(100svh - 29rem), 20rem));
+  aspect-ratio: 1;
+  margin-block: .65rem .4rem;
+}
+.natal-nebula {
+  @apply pointer-events-none absolute inset-0 rounded-full;
+  background: radial-gradient(ellipse at 75% 22%, #72dcff55, transparent 42%),
+    radial-gradient(ellipse at 20% 62%, #b143ed70, transparent 49%),
+    radial-gradient(ellipse at 70% 82%, #7566ff64, transparent 44%);
+  filter: blur(16px);
+}
+.natal-depth-ring {
+  @apply pointer-events-none absolute rounded-full;
+  inset: 6%;
+  border: 1px solid #aa94d95e;
+  box-shadow: 0 8px 23px #10051da6, 0 0 14px #9765ff36;
+  transform: translateY(6px) rotateX(24deg) rotateZ(-6deg);
+}
+.natal-disc {
+  @apply absolute inset-0 size-full overflow-visible;
+  transform: rotateX(24deg) rotateZ(-6deg);
+  filter: drop-shadow(0 9px 8px #09041488);
+}
+.natal-orbit-segments circle { stroke-width: 2; stroke-linecap: round; }
+.natal-orbit-segments circle:nth-child(2) { stroke-width: 1.35; opacity: .68; }
+.natal-axis-spokes { stroke: #d5beff69; stroke-width: .8; }
+.natal-orbit-line { fill: none; stroke: #b3c8ee; stroke-opacity: .3; stroke-width: .95; }
+.natal-ticks { stroke: #d5ccf7c2; stroke-width: 1.15; }
+.natal-zodiac-wheel text { font-size: 18px; fill: #e5cff8; font-family: "Segoe UI Symbol", sans-serif; }
+.natal-zodiac-wheel text[data-highlight="true"] { fill: #f0ffd0; filter: drop-shadow(0 0 5px #e3fb9dc9); }
+.natal-connection { fill: none; stroke-linecap: round; color: #e9a8ee; }
+.natal-connection[data-kind="soft"] { color: #96eaf1; }
+.natal-connection[data-kind="longitude"] { color: #d3bedf; }
+.natal-aspect-link { stroke: currentColor; stroke-width: 1.7; opacity: .8; }
+.natal-link-tip { stroke: #fff6e6; stroke-width: 2.8; opacity: 0; }
+.natal-planet-aura { fill: var(--planet-color); fill-opacity: .08; stroke: var(--planet-color); stroke-opacity: .16; stroke-width: .8; }
+.natal-planet-body { stroke: var(--planet-color); stroke-width: .7; filter: drop-shadow(0 0 4px var(--planet-color)); }
+.natal-planet-texture { opacity: .96; }
+.natal-planet[data-planet="saturn"] .natal-planet-texture { mix-blend-mode: screen; }
+.natal-planet-rim { fill: none; stroke: #fff7ec; stroke-opacity: .52; stroke-width: .7; }
+.natal-planet-glint { fill: #fff9eb; opacity: .8; filter: blur(.7px); }
+.natal-planet-symbol { font-family: "Segoe UI Symbol", sans-serif; font-size: 11px; fill: var(--planet-color); stroke: #100b24; stroke-width: 2.5; paint-order: stroke fill; }
+.natal-planet[data-focus="true"] .natal-planet-aura { fill-opacity: .22; stroke-opacity: .85; }
+.natal-planet[data-focus="true"] .natal-planet-rim { stroke: #fff; stroke-width: 1.5; stroke-opacity: .9; }
+.natal-planet[data-focus="true"] .natal-planet-symbol { fill: #f6ffd8; }
+.natal-ascendant { fill: #dab9ff; filter: drop-shadow(0 0 3px #bc8aff); }
+.natal-ascendant[data-focus="true"] { fill: #ecffc1; filter: drop-shadow(0 0 6px #ddedb9); }
+.natal-bubbles {
+  @apply relative mx-auto list-none p-0;
+  --bubble-step: clamp(1.52rem, 3.4svh, 1.9rem);
+  width: min(100%, 26rem);
+  height: calc(var(--bubble-count) * var(--bubble-step));
+}
+.natal-bubble-row {
+  @apply absolute inset-x-0 top-0 flex justify-center;
+  --bubble-accent: #dcc2ff;
+  transform: translateY(calc(var(--bubble-row) * var(--bubble-step)));
+  transition: transform .3s cubic-bezier(.2,.8,.3,1);
+}
+.natal-bubble-row:nth-child(3n + 1) { --bubble-accent: #f3d796; }
+.natal-bubble-row:nth-child(3n + 2) { --bubble-accent: #9fdee9; }
+.natal-bubble {
+  @apply inline-flex max-w-full items-center justify-center gap-2 rounded-full;
+  min-height: calc(var(--bubble-step) - .24rem);
+  padding: .05rem .8rem;
+  border: 1px solid #c5a6ed33;
+  background: linear-gradient(105deg, #362740ed, #272034e8);
+  font-size: clamp(.73rem, 2.9vw, .84rem);
+  line-height: 1.4;
+  color: #e4dcec;
+}
+.natal-bubble svg { @apply shrink-0; color: var(--bubble-accent); }
+.natal-bubble-row[data-current="true"] .natal-bubble {
+  border-color: #dbc1ff82;
+  background: linear-gradient(105deg, #48334c, #342840);
+  box-shadow: 0 0 10px #c397ee20;
+}
+.natal-result-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
+.natal-result { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 0; min-height: 6.35rem; padding: .65rem .2rem; border: 1px solid transparent; border-radius: .8rem; color: #cabddc; background: linear-gradient(180deg, #7860991c, #78609905); transition: background .25s, border-color .25s; animation: natal-result-in .65s var(--result-delay) both; }
+.natal-result[aria-pressed="true"] { background: linear-gradient(180deg, #d9efac1a, #d9efac03); border-color: #dff8a551; }
+.natal-result-symbol { display: grid; place-items: center; height: 2.3rem; font: 1.85rem "Segoe UI Symbol", sans-serif; color: #b7d8ed; text-shadow: 0 0 16px #b7d8ed47; }
+.natal-result[data-result="sun"] .natal-result-symbol { color: #e3fb9d; }
+.natal-result[data-result="ascendant"] .natal-result-symbol { color: #cfb2f0; }
+.natal-result-label { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .2rem; margin: .25rem 0 .15rem; font-size: .65rem; color: var(--color-mist); }
+.natal-result strong { font-size: clamp(.75rem, 3.3vw, .95rem); line-height: 1.4; font-weight: 650; color: #f1e8fa; overflow-wrap: anywhere; }
+.natal-edit { min-height: 44px; padding: .3rem .6rem; color: #d6e9ad; text-decoration: underline; text-underline-offset: .2rem; font-size: .78rem; }
+.natal-actions.journey-actions { justify-content: center; margin-top: .8rem; }
+.natal-actions .button { min-height: 3.2rem; }
+
+@media (max-width: 36rem) and (max-height: 54rem) {
+  .natal-scene {
+    width: min(100%, clamp(10.75rem, calc(100svh - 31rem), 18rem));
+    margin-block: .35rem .25rem;
+  }
+  .natal-bubbles { --bubble-step: clamp(1.4rem, 3.2svh, 1.8rem); }
+}
+@media (max-width: 36rem) and (max-height: 44rem) {
+  .natal-step { padding-top: .45rem; }
+  .natal-intro .step-title { margin-block: .4rem .3rem; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .natal-scene[data-ready="false"] .natal-aspect-link {
+    stroke-dasharray: 1 1;
+    animation: natal-draw-link var(--link-duration) var(--link-delay) linear both;
+  }
+  .natal-link-tip {
+    stroke-dasharray: .08 1.1;
+    animation: natal-trace-tip var(--link-duration) var(--link-delay) linear both;
+  }
+  .natal-bubble { animation: natal-bubble-in .3s cubic-bezier(.2,.8,.3,1) both; }
+}
+@keyframes natal-draw-link {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes natal-trace-tip {
+  from { stroke-dashoffset: .08; opacity: 0; }
+  12%, 84% { opacity: 1; }
+  to { stroke-dashoffset: -.92; opacity: 0; }
+}
+@keyframes natal-bubble-in {
+  from { opacity: 0; transform: translateY(calc(0px - var(--bubble-step))) scale(.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes natal-result-in { from { opacity: 0; transform: translateY(.45rem); } to { opacity: 1; transform: translateY(0); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .natal-step *, .natal-step *::before, .natal-step *::after { animation: none !important; transition: none !important; }
+}

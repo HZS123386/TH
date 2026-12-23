@@ -1,0 +1,306 @@
+@reference "./index.css";
+
+.astro-instrument .eyebrow { color: #b5dcff; }
+.astro-time-step { padding: .5rem .15rem .4rem; }
+.astro-time-step .step-title {
+  margin: 0 0 .35rem;
+  font-size: clamp(1.5rem, 6.5vw, 2.2rem);
+  text-align: center;
+}
+.astro-time-step .step-description {
+  font-size: clamp(.875rem, 4vw, 1rem);
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+}
+.astro-time-wheels {
+  --zodiac-tint: #b5dcff;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 24rem;
+  margin-top: .15rem;
+  margin-inline: auto;
+}
+.astro-time-wheels .date-wheel-value { font-family: var(--font-display); font-variant-numeric: tabular-nums; }
+.astro-time-step .journey-actions,
+.astro-origin-step .journey-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8rem minmax(0, 1fr);
+  width: min(100%, 18.25rem);
+  max-width: 100%;
+  margin-inline: auto;
+  gap: .375rem;
+  margin-top: .65rem;
+}
+.astro-time-step .journey-actions .button--quiet,
+.astro-origin-step .journey-actions .button--quiet {
+  min-width: 0;
+  min-height: 3.2rem;
+  padding: .5rem clamp(.5rem, 2.5vw, .9rem);
+  font-size: .875rem;
+  white-space: nowrap;
+}
+
+.astro-time-step .journey-actions .button--quiet { padding-inline: .25rem; }
+
+.astro-clock-figure {
+  position: relative;
+  isolation: isolate;
+  width: min(100%, clamp(10rem, calc(100svh - 32rem), 14rem));
+  aspect-ratio: 1;
+  margin-inline: auto;
+  background:
+    radial-gradient(circle at 18% 34%, #a8d9ff 1px, transparent 2px),
+    radial-gradient(circle at 80% 25%, #f1d9ff 1px, transparent 2px),
+    radial-gradient(circle at 76% 77%, #a8d9ff 1px, transparent 2px),
+    radial-gradient(circle at 21% 70%, #f1d0d4 1px, transparent 2px),
+    radial-gradient(ellipse at 50% 50%, #43366a 0%, #19203d5c 53%, transparent 71%);
+}
+.astro-clock-figure::before {
+  content: "";
+  position: absolute;
+  inset: 6%;
+  border-radius: 50%;
+  opacity: var(--clock-light);
+  background: radial-gradient(ellipse at 50% 67%, #d094704d, #5284b469 58%, transparent 72%);
+  transition: opacity .24s;
+}
+.astro-clock-ticks, .astro-clock-orbit {
+  position: absolute;
+  inset: 10%;
+  border-radius: 50%;
+}
+.astro-clock-ticks {
+  background: repeating-conic-gradient(from 0deg, #a2cfffaa 0deg 1deg, transparent 1deg 7.5deg);
+  mask-image: radial-gradient(circle closest-side, transparent 94%, #000 95% 99%, transparent 100%);
+}
+.astro-clock-orbit {
+  inset: 13%;
+  border: 1px solid #a2cfff55;
+  rotate: var(--clock-rotation);
+  transition: rotate .28s ease;
+}
+.astro-clock-orbit i {
+  position: absolute;
+  left: calc(50% - .3rem);
+  top: -.3rem;
+  width: .6rem;
+  height: .6rem;
+  border-radius: 50%;
+  background: #bdf1ff;
+  box-shadow: 0 0 1rem #9adaff;
+}
+.astro-clock-face {
+  @apply absolute inset-0 grid place-items-center;
+}
+.planet-orb {
+  position: relative;
+  width: 49%;
+  aspect-ratio: 1;
+  display: block;
+  mix-blend-mode: screen;
+  mask-image: radial-gradient(circle closest-side, #000 79%, transparent 92%);
+  filter: drop-shadow(0 0 .65rem color-mix(in srgb, #b3ccfc 44%, transparent));
+}
+.astro-clock-horizon {
+  position: absolute;
+  inset: 12%;
+  border-radius: 50%;
+  background: linear-gradient(transparent 51%, #c7ddff65 51.2% 51.6%, #1b1b4875 51.8%, transparent 93%);
+}
+.astro-clock-readout {
+  position: absolute;
+  left: 50%;
+  bottom: 9%;
+  translate: -50% 0;
+  padding: .3rem .75rem;
+  border-radius: .5rem;
+  background: #111328e8;
+  color: #c2e5ff;
+  box-shadow: 0 0 16px #98c9f336;
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.astro-clock-readout { font-size: clamp(1.1rem, 3.8vw, 1.65rem); letter-spacing: .12em; }
+.astro-clock-readout span { font-family: var(--font-sans); font-size: .72em; letter-spacing: 0; }
+
+.astro-origin-step { padding: .5rem .15rem calc(6rem + env(safe-area-inset-bottom, 0px) + var(--city-keyboard, 0px)); }
+.astro-origin-footer, .report-preview-footer {
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 30;
+  padding: 1rem max(.75rem, env(safe-area-inset-right, 0px)) calc(.75rem + env(safe-area-inset-bottom, 0px)) max(.75rem, env(safe-area-inset-left, 0px));
+  background: linear-gradient(180deg, #110d1d00, #110d1deb 30%, #110d1d);
+}
+.report-preview-footer {
+  position: sticky;
+  margin-inline: calc(50% - 50vw);
+}
+.astro-origin-footer .journey-actions { margin-top: 0; }
+.astro-origin-footer { position: fixed; }
+.astro-origin-step[data-city-keyboard] .astro-origin-footer { visibility: hidden; pointer-events: none; }
+@supports not (aspect-ratio: 1) {
+  .astro-clock-figure::after, .natal-scene::after, .folio-portrait::after,
+  .celestial-art[data-zodiac="true"]::after {
+    content: ""; display: block; width: 100%; padding-top: 100%; pointer-events: none;
+  }
+  .folio-guide-avatar { height: 2.8rem; }
+  .planet-orb { height: 49%; }
+}
+.astro-origin-step .step-title {
+  margin-top: 0;
+  font-size: clamp(1.5rem, 6.5vw, 2.2rem);
+  text-align: center;
+}
+.astro-origin-step .step-description {
+  text-align: center;
+  text-wrap: balance;
+}
+.astro-origin-step .astro-city-search { position: relative; }
+.astro-origin-step .astro-city-dropdown {
+  position: absolute;
+  top: calc(100% + .5rem);
+  inset-inline: 0;
+  z-index: 20;
+  padding: .35rem;
+  border: 1px solid #8e82b65c;
+  border-radius: .75rem;
+  background: rgb(36 32 53 / 96%);
+  box-shadow: 0 .8rem 2rem #08051280;
+}
+.astro-origin-step .astro-city-dropdown .astro-catalog-status { margin: .4rem .5rem; }
+.astro-origin-step .astro-city-figure {
+  width: min(100%, clamp(14rem, 45svh, 20rem));
+  margin: .5rem auto 0;
+}
+.astro-city-label { @apply grid gap-2; }
+.astro-city-field { position: relative; }
+.astro-city-field svg { position: absolute; inset: 50% auto auto .9rem; translate: 0 -50%; color: #a9c8f1; pointer-events: none; }
+.astro-city-field .input-control { width: 100%; padding-inline-start: 2.65rem; }
+.astro-catalog-status { @apply mt-3 flex flex-wrap items-center gap-2 text-sm; color: #bcb3d0; }
+.astro-city-options { @apply grid gap-1; max-height: min(12rem, var(--city-options-height, 12rem)); overflow-y: auto; overscroll-behavior-y: contain; padding: .21rem .35rem .21rem .21rem; scrollbar-width: thin; scrollbar-color: #9388bf70 transparent; }
+.astro-city-options button {
+  @apply flex min-h-11 w-full min-w-0 items-center gap-2.5 text-left;
+  touch-action: manipulation;
+  padding: .3rem .6rem;
+  line-height: 1.35;
+  background: #7776cb16;
+  border-radius: .45rem;
+}
+.astro-city-options button:hover, .astro-city-options [aria-pressed="true"] { color: #dcf3ff; background: #9182d849; }
+.astro-city-options svg { color: #aecfff; flex-shrink: 0; }
+.astro-region-name {
+  flex: 1;
+  min-width: 0;
+  padding-block: .15rem;
+  font-size: .85rem;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.astro-city-options .astro-region-more { justify-content: center; color: #c1e4f5; background: #516b9326; font-size: .84rem; }
+.astro-city-figure {
+  @apply relative isolate m-0 justify-self-center;
+  width: min(100%, 29rem);
+  aspect-ratio: 1;
+}
+.birth-globe-visual { display: block; width: 100%; height: auto; overflow: visible; }
+.birth-globe-stars { animation: birth-globe-starlight 6s ease-in-out infinite alternate; }
+.birth-globe-scan { animation: birth-globe-scan 9s linear infinite; }
+.birth-globe-satellite {
+  offset-path: ellipse(221px 72px at 240px 225px);
+  offset-rotate: 0deg;
+  animation: birth-globe-orbit 24s linear infinite;
+}
+.birth-globe-moon { animation: birth-globe-drift 8s ease-in-out infinite alternate; }
+.birth-globe-marker {
+  transform: translate(var(--marker-x), var(--marker-y));
+  transition: transform .8s cubic-bezier(.2,.7,.3,1), opacity .4s;
+}
+.birth-globe-marker[data-active="false"] { opacity: .55; }
+.birth-globe-pulse { transform-box: fill-box; transform-origin: center; animation: birth-globe-pulse 3.4s ease-out infinite; }
+.birth-globe-pulse--echo { animation-delay: 1.7s; }
+.birth-globe-caption {
+  @apply absolute flex items-center justify-center gap-3 text-left;
+  left: 50%;
+  bottom: 2.5%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: 93%;
+  padding: .5rem .9rem;
+  border-top: 1px solid #a0dcf54d;
+  background: linear-gradient(180deg, #18314b63, #15203700);
+  border-radius: .15rem .15rem .65rem .65rem;
+}
+.birth-globe-caption strong { display: block; color: #e1f6ff; font-size: clamp(.8rem, 2.1vw, 1.08rem); font-weight: 600; overflow-wrap: anywhere; }
+.birth-globe-caption-dot { @apply shrink-0 rounded-full; width: .3rem; height: .3rem; background: #a2f1f4; box-shadow: 0 0 .65rem #8ce9ed; }
+.astro-coordinates { display: block; margin-top: .1rem; color: #a4bcd7; font-family: var(--font-display); font-size: clamp(.64rem, 1.65vw, .78rem); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.astro-coordinates i { margin-inline: .35rem; color: #9ce0eb; font-style: normal; }
+.birth-globe-caption-hint { display: block; color: #b1aec9; font-size: .72rem; }
+@keyframes birth-globe-starlight { from { opacity: .55; } to { opacity: 1; } }
+@keyframes birth-globe-scan { from { transform: translateY(-140px); } to { transform: translateY(370px); } }
+@keyframes birth-globe-orbit { from { offset-distance: 0%; } to { offset-distance: 100%; } }
+@keyframes birth-globe-drift { from { transform: translateY(0); } to { transform: translateY(-6px); } }
+@keyframes birth-globe-pulse { 0% { transform: scale(.6); opacity: .8; } 85%, 100% { transform: scale(2.8); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .birth-globe-stars, .birth-globe-scan, .birth-globe-satellite, .birth-globe-moon, .birth-globe-pulse { animation: none; }
+  .birth-globe-marker { transition: none; }
+  .birth-globe-pulse--echo { display: none; }
+  .birth-globe-pulse { opacity: .45; }
+  .birth-globe-satellite { offset-distance: 14%; }
+}
+
+.relationship-step { padding-block: clamp(.85rem, 2.5svh, 1.65rem) 1rem; }
+.relationship-step .step-title {
+  margin: 0 0 clamp(.8rem, 2.2svh, 1.5rem);
+  font-size: clamp(1.3rem, 5.5vw, 1.95rem);
+  line-height: 1.38;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
+.relationship-options { gap: clamp(.3rem, .85svh, .55rem); }
+.relationship-option {
+  min-height: clamp(2.75rem, 6.45svh, 3.65rem);
+  padding: .3rem clamp(.8rem, 3vw, 1.1rem);
+  border: 1px solid #c4a6dd26;
+  background: linear-gradient(105deg, #382a46b8, #261d33ad);
+  color: #f2eaf4;
+  font-size: clamp(.94rem, 3.4vw, 1.03rem);
+  font-weight: 550;
+  line-height: 1.45;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.relationship-symbol { width: 2rem; height: 2rem; }
+.relationship-indicator { color: #ac9db8; }
+.relationship-option[aria-pressed="true"] { border-color: #cfdf9d9c; background-color: #3e3b36; }
+.relationship-option[aria-pressed="true"] .relationship-indicator { color: var(--color-acid); }
+.relationship-actions { margin-top: clamp(.65rem, 1.8svh, 1.1rem); }
+.relationship-actions .button { min-height: 2.75rem; padding-block: .4rem; }
+@media (hover: hover) {
+  .relationship-option:hover { background-color: #5c4769; border-color: #c7b2d06e; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .relationship-symbol { transition: transform .18s ease-out; }
+  .relationship-option:is(:active, :focus-visible) .relationship-symbol { transform: translateY(-1px) rotate(-5deg); }
+}
+
+.astro-readouts { @apply grid gap-2; margin-block: .7rem; }
+.astro-readouts div {
+  @apply flex min-w-0 flex-wrap items-baseline justify-between gap-x-2;
+  padding-block: .45rem;
+  border-bottom: 1px solid #8e82b644;
+}
+.astro-readouts dt { color: #b8abd0; font-size: .86rem; }
+.astro-readouts dd { color: #eef5ff; font-weight: 650; overflow-wrap: anywhere; }
+.astro-position { color: #bbd5f8; min-height: 2.85rem; font-size: .89rem; }
+.report-astronomy .astro-readouts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.report-astronomy .astro-readouts div { display: grid; gap: .15rem; }
+
+@media (max-width: 47.99rem) {
+  .astro-city-figure { width: min(88%, 22rem); }
+  .astro-position { min-height: 0; }
+  .report-astronomy .astro-readouts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+

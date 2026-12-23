@@ -1,0 +1,77 @@
+@import "tailwindcss/theme.css" layer(theme) prefix(lot);
+@import "tailwindcss/utilities.css" layer(utilities) prefix(lot) source(none);
+@source "./LotDashboard.tsx";
+@source "./Charts.tsx";
+@source "./AdminApp.tsx";
+@source "./ClaimLookup.tsx";
+
+.lot-dash { font-variant-numeric: tabular-nums; grid-template-columns:minmax(0,1fr); color:#303648; container-type:inline-size; }
+.lot-dash .lot-box { min-width:0; background:#fff; padding:20px; border:1px solid var(--line); border-radius:12px; box-shadow:0 2px 4px #27324c02 }
+.lot-dash .lot-head { margin-bottom:18px; min-height:33px }
+.lot-dash .lot-head h3 { font-size:15px; font-weight:650; color:#292e40 }
+.lot-dash .lot-hint,.lot-dash .lot-note { font-size:12px; color:#69748a }
+.lot-dash .lot-note { line-height:1.75; padding:0 3px }
+.lot-dash .lot-note svg { flex:none; margin-top:3px; color:#756ad2 }
+.lot-dash button { padding:0 13px; border:1px solid #dfe2eb; border-radius:7px; background:white; color:#4a5164; min-height:36px; font-size:13px; white-space:nowrap }
+.lot-dash button:hover:not(:disabled) { color:#584bca; background:#f7f6ff; border-color:#ada6ee }
+.lot-dash .lot-primary { margin-left:auto; padding:0 16px; color:white; background:#6557d9; border-color:#6557d9; font-weight:550 }
+.lot-dash .lot-primary:hover:not(:disabled) { background:#5445c5; border-color:#5445c5; color:white }
+.lot-dash .lot-unit { background:#f1f2f7; border-radius:8px; padding:3px }
+.lot-dash .lot-unit button, .lot-dash .lot-range button, .lot-dash .lot-reset { background:transparent; border-color:transparent; min-height:30px; padding:0 11px; color:#606a80 }
+.lot-dash .lot-unit button[aria-pressed=true] { color:#5949cf; background:white; font-weight:600; box-shadow:0 1px 4px #2924551a }
+.lot-dash .lot-range button[aria-pressed=true],.lot-dash .lot-apply { border-color:#d6d0fb; background:#f5f3ff; color:#5f50d1 }
+.lot-dash .lot-reset { min-height:36px; padding:0 4px }
+.lot-dash .lot-fields label { display:grid; gap:5px; margin:0; color:#596176; font-size:12px; flex:1 1 135px; min-width:0; max-width:215px }
+.lot-dash input, .lot-dash select { min-width:0; min-height:36px; padding:6px 9px; color:#343b52; font:inherit; font-size:13px }
+.lot-dash .lot-head select { min-height:30px; padding:4px 8px; font-size:12px }
+.lot-dash .lot-cards { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.lot-dash .lot-cards .lot-box { color:#5f687b; padding:17px 19px }
+@container (min-width:481px) {
+  .lot-dash .lot-card-label { padding-right:35px }
+}
+.lot-dash .lot-cards strong { font-size:clamp(21px,3cqw,29px); color:#212738; font-weight:650; line-height:1.5; letter-spacing:-.5px; overflow-wrap:anywhere }
+.lot-dash .lot-symbol { position:absolute; top:13px; right:15px; width:31px; height:31px; display:grid; place-items:center; border-radius:9px }
+.lot-dash .lot-charts { grid-template-columns:minmax(0,1.55fr) minmax(0,1fr) }
+.lot-dash .lot-pair { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.lot-dash .lot-readout { color:#677086; font-size:12px; margin-bottom:24px }
+.lot-dash .lot-readout b { color:#5c4bcb; font-weight:550 }
+.lot-dash .lot-plot { margin:0 10px 34px 75px; height:171px; position:relative; cursor:crosshair; touch-action:pan-y }
+.lot-dash .lot-plot svg { width:100%; height:100%; position:absolute; overflow:visible; inset:0 }
+.lot-dash .lot-rule { position:absolute; height:0; width:100%; border-top:1px dashed #e7e9f0 }
+.lot-dash .lot-rule span { position:absolute; right:calc(100% + 9px); transform:translateY(-55%); font-size:11px; color:#768196 }
+.lot-dash .lot-dot { position:absolute; width:7px; height:7px; background:#fff; transform:translate(-50%,-50%); border-radius:100%; border:2px solid #6759d9 }
+.lot-dash .lot-dot.is-current { width:10px; height:10px; box-shadow:0 0 0 4px #6759d921 }
+.lot-dash .lot-axis { position:absolute; left:-9px; right:-9px; top:calc(100% + 12px); font-size:11px; color:#738099 }
+.lot-dash .lot-quiet { position:absolute; inset:0; display:grid; place-items:center; color:#798397; font-size:12px }
+.lot-dash .lot-bars { font-size:13px; color:#485166; grid-template-columns:minmax(0,1fr) }
+.lot-dash .lot-bars .lot-hint { width:62px; text-align:right }
+.lot-dash .lot-track { width:100%; height:7px; background:#f0f2f7; margin-top:6px; border-radius:8px }
+.lot-dash .lot-track div { height:100%; border-radius:inherit }
+.lot-dash .lot-scroll { width:100%; max-height:485px; overflow:auto; scrollbar-width:thin; border-radius:7px }
+.lot-dash th,.lot-dash td { text-align:right; padding:12px 14px; color:#49556b; max-width:unset }
+.lot-dash th { position:sticky; top:0; z-index:1; color:#626d83; background:#f6f7fb }
+.lot-dash td:first-child,.lot-dash th:first-child { position:sticky; left:0; text-align:left }
+.lot-dash th:first-child { z-index:2 }
+.lot-dash td:first-child { color:#31394c; background:#fff; box-shadow:2px 0 4px #1c295406 }
+.lot-dash tbody tr:hover td { background:#f8f8fe }
+.lot-dash td b { color:#594cc5 }
+.lot-dash .lot-status { padding:3px 8px; background:#f2f3f7; border-radius:5px }
+.lot-dash [data-value="已支付"],.lot-dash [data-value="已完成"] { color:#127763; background:#e8f7f2 }
+.lot-dash [data-value="待支付"],.lot-dash [data-value="生成中"] { color:#a45d16; background:#fff6e2 }
+.lot-dash .lot-error,.lot-dash [data-value="生成失败"] { color:#bf424d }
+.lot-dash .lot-error button { margin-left:16px }
+.lot-dash .lot-empty { min-height:115px; color:#798398 }
+@container (max-width:790px) {
+  .lot-dash .lot-cards { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .lot-dash .lot-charts,.lot-dash .lot-pair { grid-template-columns:minmax(0,1fr) }
+  .lot-dash .lot-range { order:3; width:100% }
+  .lot-dash .lot-fields label { max-width:none }
+}
+@container (max-width:480px) {
+  .lot-dash .lot-box,.lot-dash .lot-cards .lot-box { padding:14px }
+  .lot-dash .lot-symbol { display:none }
+  .lot-dash .lot-fields label { flex:1 1 43% }
+  .lot-dash .lot-unit button,.lot-dash .lot-range button,.lot-dash .lot-export { padding:0 6px; font-size:12px }
+  .lot-dash .lot-head h3 { font-size:14px }
+  .lot-dash td:first-child,.lot-dash th:first-child { position:static }
+}

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#110d1d" />
+    <meta name="description" content="สำรวจราศี ข้างขึ้นข้างแรม และท้องฟ้าในวันเกิด พร้อมคำอ่านโหราศาสตร์เฉพาะคุณกับ LUNAMU" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="th_TH" />
+    <meta property="og:url" content="https://fateluma.top/" />
+    <meta property="og:image" content="https://fateluma.top/zx/lunamu-share.jpg" />
+    <meta property="og:title" content="LUNAMU · จักรวาลในตัวคุณ" />
+    <meta property="og:description" content="สำรวจราศี ข้างขึ้นข้างแรม และท้องฟ้าในวันเกิด พร้อมคำอ่านโหราศาสตร์เฉพาะคุณกับ LUNAMU" />
+    <link rel="icon" type="image/webp" href="./favicon.webp" />
+    <link rel="preload" as="image" href="/src/assets/moon.webp" fetchpriority="high" />
+    <title>LUNAMU · จักรวาลในตัวคุณ</title>
+    <!-- Meta Pixel Code -->
+    <script>
+      (function () {
+        // Let the app handle wallet transfers after removing the one-time code.
+        if (location.origin !== 'https://fateluma.top' ||
+            !/^\/(?:zx\/)?(?:index\.html)?$/.test(location.pathname) ||
+            location.hash.indexOf('#tm=') === 0 || navigator.doNotTrack === '1' ||
+            navigator.globalPrivacyControl || window.lunamuReportPixel) return;
+        !function(f,b,e,v,n,t,s)
+        {if(f.fbq)return;n=f.fbq=function(){n.callMethod?
+        n.callMethod.apply(n,arguments):n.queue.push(arguments)};
+        if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
+        n.queue=[];t=b.createElement(e);t.async=!0;
+        t.src=v;s=b.getElementsByTagName(e)[0];
+        s.parentNode.insertBefore(t,s)}(window, document,'script',
+        'https://connect.facebook.net/en_US/fbevents.js');
+        fbq.disablePushState = true;
+        fbq('set', 'autoConfig', false, '1847448064055242');
+        fbq('init', '1847448064055242');
+        fbq('track', 'PageView');
+        window.lunamuReportPixel = '1847448064055242';
+      })();
+    </script>
+    <!-- End Meta Pixel Code -->
+  </head>
+  <body>
+    <noscript><img height="1" width="1" style="display:none" alt="" referrerpolicy="no-referrer"
+      src="https://www.facebook.com/tr?id=1847448064055242&amp;ev=PageView&amp;noscript=1"
+    /></noscript>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

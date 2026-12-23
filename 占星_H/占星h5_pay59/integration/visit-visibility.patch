@@ -1,0 +1,281 @@
+diff --git a/TH/backend/app/landing_features.py b/TH/backend/app/landing_features.py
+--- a/TH/backend/app/landing_features.py
++++ b/TH/backend/app/landing_features.py
+@@ -1,5 +1,7 @@
+ """JY's first-party funnel and data-use confirmation on the existing backend."""
+ import hashlib
++import json
++from pathlib import Path
+ import time
+ from typing import Annotated, Literal
+ from uuid import NAMESPACE_URL, UUID, uuid5
+@@ -9,6 +11,7 @@
+ 
+ from .meta_conversions import meta_user_data, send_meta_event
+ from .schemas import Input
++from .lunamu_handoff import scoped_owner
+ 
+ NOTICE_VERSION = "h5-data-use-3"
+ VISIT_RETENTION_SECONDS = 30 * 86400
+@@ -40,9 +43,15 @@
+     return None
+ 
+ 
++# The UI and the event validator share a finite catalog. No text, answers or URLs.
++ZX_ACTIVITY = json.loads(Path(__file__).with_name("lunamu_activity.json").read_text(encoding="utf-8"))
++ZX_PAGE = Literal[tuple(ZX_ACTIVITY["pages"])]
++ZX_ACTION = Literal[tuple([*ZX_ACTIVITY["actions"], *ZX_ACTIVITY["buttons"]])]
++
++
+ class VisitActivity(Input):
+     page: Literal["welcome", "birth_form", "consent", "history", "privacy", "support", "unobserved",
+-                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "payment"]
++                  "generating_preview", "generating_full", "report_loading", "preview_report", "full_report", "payment"] | ZX_PAGE
+     action: Literal["view", "enter_form", "edit_form", "invalid_form", "consent_accept", "consent_cancel",
+                     "generate", "generation_failed", "retry_generation", "cancel_generation", "report_ready",
+                     "report_failed", "open_payment", "close_payment", "create_order", "order_created",
+@@ -51,18 +60,19 @@
+                     "select_birth_time", "select_birthplace", "form_progress_empty", "form_progress_date",
+                     "form_progress_time", "form_progress_place", "form_progress_complete",
+                     "open_line_contact", "line_qr_shown", "click_welcome_start", "click_generate_report", "click_line",
++                    "browser_prerender",
+                     "runtime_boot_html", "runtime_boot_timeout", "runtime_boot_entry", "runtime_boot_engine",
+                     "runtime_boot_app", "runtime_script_load", "runtime_js_type", "runtime_js_reference",
+                     "runtime_js_syntax", "runtime_js_range", "runtime_js_error", "runtime_rejection",
+-                    "runtime_flutter_widgets", "runtime_flutter_rendering", "runtime_flutter_framework"]
++                    "runtime_flutter_widgets", "runtime_flutter_rendering", "runtime_flutter_framework"] | ZX_ACTION
+     state: Literal["visible", "hidden", "pagehide"]
+     sequence: int = Field(strict=True, ge=1, le=9007199254740991)
+ 
+ 
+ class VisitInput(Input):
+     id: UUID
+-    source: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_.~-]*$")
+-    campaign: str = Field(default="", max_length=64, pattern=r"^[A-Za-z0-9_.~-]*$")
++    source: str = Field(default="", max_length=64, pattern=r"^[\p{L}\p{M}\p{N}_.~ -]*$")
++    campaign: str = Field(default="", max_length=64, pattern=r"^[\p{L}\p{M}\p{N}_.~ -]*$")
+     region: str | None = Field(default=None, pattern=r"^[A-Z]{2}$")
+     activity: VisitActivity | None = None
+     events: list["ActivityEvent"] = Field(default_factory=list, max_length=20)
+@@ -71,6 +81,7 @@
+ 
+ class ActivityEvent(VisitActivity):
+     page_view_id: UUID
++    payment_report_id: str | None = None
+     kind: Literal["action", "state", "dwell"] = "action"
+     occurred_at: float = Field(ge=0, le=4102444800, allow_inf_nan=False)
+     visible_ms: int = Field(strict=True, ge=0, le=30 * 86400 * 1000)
+@@ -144,6 +155,24 @@
+               activity.state, activity.kind, activity.occurred_at, now, activity.visible_ms))
+         if inserted.rowcount:
+             activities.append(activity)
++            if (activity.payment_report_id and activity.page == "full_report" and activity.action == "report_ready"
++                    and activity.state == "visible" and activity.kind in ("action", "state")):
++                db.execute("""
++                    UPDATE landing_visit_activity a SET report_id=r.id
++                    FROM life_reports r WHERE a.visit_id=%s AND a.sequence=%s
++                    AND r.id=%s AND r.owner=%s AND r.full_state='ready'
++                    AND jsonb_typeof(r.input::jsonb->'lunamu')='object'
++                """, (str(body.id), activity.sequence, activity.payment_report_id, owner))
++            if (activity.payment_report_id and activity.page == "preview_report"
++                    and activity.kind == "action" and activity.action == "open_payment"):
++                db.execute("""
++                    INSERT INTO lunamu_payment_clicks(report_id,visit_id,clicked_at)
++                    SELECT id,%s,%s FROM life_reports
++                    WHERE id=%s AND owner=%s AND jsonb_typeof(input::jsonb->'lunamu')='object'
++                    ON CONFLICT (report_id) DO UPDATE SET
++                        clicked_at=excluded.clicked_at,visit_id=excluded.visit_id
++                    WHERE excluded.clicked_at < lunamu_payment_clicks.clicked_at
++                """, (str(body.id), max(visited_at, min(activity.occurred_at, now)), activity.payment_report_id, owner))
+             if activity.failure_code:
+                 db.execute("""INSERT INTO h5_request_failures(created,method,path,http_status,code,duration_ms,report_id,owner,visit_id)
+                     VALUES(%s,%s,%s,0,%s,0,'',%s,%s)""",
+@@ -277,12 +306,19 @@
+ 
+     @router.post("/visits")
+     async def visit(body: VisitInput, key: Key, request: Request):
+-        service.visit(body, owner_for(key), device_type=device_from_headers(request.headers))
++        owner = owner_for(key)
++        report_id = request.headers.get("X-ZX-Report")
++        if report_id and all(not e.payment_report_id or e.payment_report_id == report_id for e in body.events):
++            owner = scoped_owner(service.store, request, owner, report_id, visit_id=body.id)
++        service.visit(body, owner, device_type=device_from_headers(request.headers))
+         return {"ok": True, "accepted_sequences": [event.sequence for event in body.events]}
+ 
+     @router.post("/visits/{visit_id}/events")
+-    async def event(visit_id: UUID, body: VisitEvent, key: Key):
+-        return {"ok": True, "recorded": service.event(visit_id, body, owner_for(key))}
++    async def event(visit_id: UUID, body: VisitEvent, request: Request, key: Key):
++        owner = owner_for(key)
++        if body.event in ("seen", "line_contact"):
++            owner = scoped_owner(service.store, request, owner, body.report_id, visit_id=visit_id)
++        return {"ok": True, "recorded": service.event(visit_id, body, owner)}
+ 
+     @router.post(ASTRO_META_CLICK_PATH, status_code=204, response_class=Response)
+     def add_to_cart(body: AstroMetaClick, key: Key, request: Request):
+diff --git a/TH/h5_admin/service.py b/TH/h5_admin/service.py
+--- a/TH/h5_admin/service.py
++++ b/TH/h5_admin/service.py
+@@ -48,6 +48,36 @@
+ LINE_PAGE_SIZE = 25
+ BEIJING = ZoneInfo("Asia/Shanghai")
+ VISIT_FUNNEL_START = datetime(2026, 11, 20, 17, 5, tzinfo=BEIJING)
++# Use the browser's sequence within a page. Keepalive batches can arrive out of order.
++VISIBILITY_MARKERS = """(
++ WITH events AS (
++   SELECT sequence,page_view_id,action,kind,state,occurred_at,received_at
++   FROM landing_visit_activity WHERE visit_id=v.id
++ ), first_view AS (
++   SELECT * FROM events WHERE kind='action' AND action='view' ORDER BY sequence LIMIT 1
++ ), prerenders AS (
++   SELECT page_view_id FROM events WHERE kind='action' AND action='browser_prerender'
++ ), observations AS (
++   SELECT *,lag(state) OVER (PARTITION BY page_view_id ORDER BY sequence) AS previous_state
++   FROM events WHERE action<>'browser_prerender'
++ ), transitions AS (
++   SELECT *,lead(state) OVER w AS next_state,lead(occurred_at) OVER w AS next_time
++   FROM observations WHERE state IS DISTINCT FROM previous_state
++   WINDOW w AS (PARTITION BY page_view_id ORDER BY sequence)
++ )
++ SELECT ARRAY(
++   SELECT 'prerendered' WHERE EXISTS (SELECT 1 FROM prerenders)
++   UNION ALL SELECT 'initial_hidden' FROM first_view f WHERE f.state='hidden'
++      AND NOT EXISTS (SELECT 1 FROM prerenders p WHERE p.page_view_id=f.page_view_id)
++   UNION ALL SELECT 'quick_exit' FROM first_view f WHERE EXISTS (
++      SELECT 1 FROM events e WHERE e.page_view_id=f.page_view_id AND e.sequence>f.sequence
++        AND e.kind='state' AND e.state='pagehide' AND e.occurred_at BETWEEN f.occurred_at AND f.occurred_at+2)
++   UNION ALL SELECT 'backgrounded' WHERE EXISTS (
++      SELECT 1 FROM transitions WHERE previous_state='visible' AND state='hidden'
++        AND (next_state='visible' OR next_time>occurred_at+2 OR
++             (next_state IS NULL AND received_at<=EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)-2)))
++ )
++)"""
+ # Report attribution comes from the snapshot stored at creation.
+ BASE = f"""WITH active_visits AS (
+  SELECT v.*,{VISIBLE_VISIT} AS observed FROM landing_visits v
+@@ -111,6 +141,7 @@
+  v.device_type,n.visitor_number,n.region_code,n.first_visit_date,
+  v.submitted_at,v.seen_at,links.reports,links.report_ids,form.action form_progress,
+  v.last_page,v.last_action,v.last_activity_at,v.last_state,v.dropped_events,dwell.visible_ms,
++ {VISIBILITY_MARKERS} AS visibility_markers,
+  CASE WHEN v.seen_at IS NOT NULL THEN 'seen' WHEN v.submitted_at IS NOT NULL THEN 'submitted' ELSE 'visited' END status
+  FROM active_visits v LEFT JOIN active_visitors n ON n.owner=v.owner
+  LEFT JOIN LATERAL (
+@@ -393,42 +424,52 @@
+             "visits": {"items": visits, "total": total, "page": page, "last_page": last_page},
+         }
+ 
+-    def visit_funnel(self, days, *, ad_summary=False, visit_range=None):
++    def visit_funnel(self, days, *, ad_summary=False, visit_range=None, include_visibility=False):
+         start, end = visit_range if visit_range else (self.cutoff(days), None)
+         if not ad_summary:
+             start = max(start, VISIT_FUNNEL_START.timestamp())
++        marker_counts = f""", (
++            SELECT COALESCE(jsonb_object_agg(marker,total),'{{}}'::jsonb) FROM (
++                SELECT marker,COUNT(*) total FROM tagged_visits v
++                CROSS JOIN LATERAL unnest({VISIBILITY_MARKERS}) AS flags(marker) GROUP BY marker
++            ) counts
++        ) AS visibility_markers""" if include_visibility else ""
+         metrics = self.rows("""
+-            , funnel_visits AS (
++            , tagged_visits AS (
++                SELECT * FROM active_visits v
++                WHERE v.visited_at>=%s AND (%s::double precision IS NULL OR v.visited_at<%s)
++                  AND v.source<>'' AND v.campaign<>''
++            ), funnel_visits AS (
+                 SELECT v.id, v.owner, v.device_type,
+                     BOOL_OR(a.page='welcome' AND a.action='view' AND a.state='visible') AS welcome,
+                     BOOL_OR(a.page='welcome' AND a.kind='action' AND a.action='click_welcome_start') AS welcome_click,
+                     COUNT(DISTINCT a.page_view_id) FILTER (
+-                        WHERE a.page='birth_form' AND a.state='visible'
++                        WHERE a.page IN ('birth_form','birth') AND a.state='visible'
+                           AND (a.action='view' OR (a.kind='state' AND a.action<>'leave_page'))
+                     ) AS birth_form_views,
+                     COUNT(*) FILTER (
+-                        WHERE a.page='birth_form' AND a.kind='action' AND a.action='click_generate_report'
++                        WHERE a.page IN ('futureGoals','sky','birth_form') AND a.kind='action' AND a.action='click_generate_report'
+                     ) AS generate_clicks,
+-                    COUNT(*) FILTER (WHERE a.page='preview_report' AND a.kind='action' AND a.action='click_line') AS line_clicks,
++                    COUNT(*) FILTER (WHERE a.page IN ('preview_report','generating_full','full_report') AND a.kind='action' AND a.action='click_line') AS line_clicks,
+                     COUNT(DISTINCT a.page_view_id) FILTER (
+                         WHERE a.page='generating_preview' AND a.state='visible'
+-                          AND (a.action='view' OR (a.kind='state' AND a.action<>'leave_page'))
++                          AND (a.action IN ('view','generate','retry_generation')
++                               OR (a.kind='state' AND a.action<>'leave_page'))
+                     ) AS generation_page_views,
+                     COUNT(DISTINCT a.page_view_id) FILTER (
+                         WHERE a.page='preview_report' AND a.state='visible' AND a.action='report_ready'
+                     ) AS free_report_views,
+                     MIN(a.sequence) FILTER (
+-                        WHERE a.page='birth_form' AND a.kind='action' AND a.action='click_generate_report'
++                        WHERE a.page IN ('futureGoals','sky','birth_form') AND a.kind='action' AND a.action='click_generate_report'
+                     ) AS first_generate_click,
+                     MAX(a.sequence) FILTER (
+-                        WHERE a.page='preview_report' AND a.kind='action' AND a.action='click_line'
++                        WHERE a.page IN ('preview_report','generating_full','full_report') AND a.kind='action' AND a.action='click_line'
+                     ) AS last_line_click
+-                FROM active_visits v JOIN landing_visit_activity a ON a.visit_id=v.id
+-                WHERE v.visited_at>=%s AND (%s::double precision IS NULL OR v.visited_at<%s)
+-                  AND v.source<>'' AND v.campaign<>''
+-                  AND a.kind IN ('action','state')
++                FROM tagged_visits v JOIN landing_visit_activity a ON a.visit_id=v.id
++                WHERE a.kind IN ('action','state')
+                   AND (a.action IN ('view','click_welcome_start','click_generate_report','report_ready','click_line')
+-                       OR (a.page IN ('birth_form','generating_preview') AND a.kind='state'
++                       OR (a.page='generating_preview' AND a.action IN ('generate','retry_generation'))
++                       OR (a.page IN ('birth_form','birth','generating_preview') AND a.kind='state'
+                            AND a.state='visible' AND a.action<>'leave_page'))
+                 GROUP BY v.id,v.owner,v.device_type
+             ), device_counts AS (
+@@ -465,7 +506,7 @@
+                 ) AS report_flow,
+                 (SELECT COALESCE(jsonb_object_agg(device, to_jsonb(device_counts) - 'device'), '{}'::jsonb)
+                  FROM device_counts) AS devices
+-            FROM funnel_visits WHERE welcome OR birth_form_views > 0
++            """ + marker_counts + """ FROM funnel_visits WHERE welcome OR birth_form_views > 0
+         """, (start, end, end, ad_summary))[0]
+         if ad_summary:
+             del metrics["birth_form_views"], metrics["generate_clicks"], metrics["line_clicks"]
+@@ -802,6 +843,8 @@
+                 "facets": facets, "source_options": [row["source"] for row in sources]}
+ 
+     def visit_detail(self, visit_id, page):
++        from backend.app.landing_features import ZX_ACTIVITY
++
+         visits = self.rows("SELECT * FROM visits WHERE id=%s", (visit_id,))
+         if not visits:
+             raise HTTPException(404, "landing_visit_not_found")
+@@ -821,7 +864,7 @@
+                 JOIN life_reports r ON r.id=l.report_id AND r.owner=v.owner
+                 WHERE v.id=%s ORDER BY r.created DESC,r.id LIMIT 50
+             """, (visit_id,)).fetchall()
+-        return {"visit": visits[0], "events": [dict(row) for row in events], "pages": [dict(row) for row in pages],
++        return {"activity_labels": ZX_ACTIVITY, "visit": visits[0], "events": [dict(row) for row in events], "pages": [dict(row) for row in pages],
+                 "total": total, "page": page, "page_size": 50,
+                 "submitted_profiles": [dict(row) for row in profiles],
+                 "failures": self.rows("SELECT * FROM issues WHERE category IN ('runtime','request') AND visit_id=%s ORDER BY created DESC,id DESC LIMIT 100", (visit_id,))}
+@@ -1001,13 +1044,13 @@
+     def visit_funnel(days: int = Query(30, ge=0, le=365), start_date: date | None = None,
+                      end_date: date | None = None, current=Depends(only_admin)):
+         if start_date is None and end_date is None:
+-            return service.visit_funnel(days)
++            return service.visit_funnel(days, include_visibility=shared)
+         if start_date is None or end_date is None or not start_date <= end_date <= datetime.now(BEIJING).date():
+             raise HTTPException(422, "admin_visit_range_invalid")
+         midnight = datetime.min.time()
+         start = datetime.combine(start_date, midnight, BEIJING).timestamp()
+         end = datetime.combine(end_date + timedelta(days=1), midnight, BEIJING).timestamp()
+-        return service.visit_funnel(days, visit_range=(start, end))
++        return service.visit_funnel(days, visit_range=(start, end), include_visibility=shared)
+ 
+     @router.get("/page-diagnostics")
+     def page_diagnostics(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+@@ -1019,7 +1062,7 @@
+ 
+     @router.get("/ad-funnel")
+     def ad_funnel(days: int = Query(30, ge=0, le=365), current=Depends(only_admin)):
+-        return service.visit_funnel(days, ad_summary=True)
++        return service.visit_funnel(days, ad_summary=True, include_visibility=shared)
+ 
+     @router.get("/sources")
+     def sources(current=Depends(only_admin)):

@@ -1,0 +1,28 @@
+diff --git a/TH/backend/tests/test_landing_features.py b/TH/backend/tests/test_landing_features.py
+--- a/TH/backend/tests/test_landing_features.py
++++ b/TH/backend/tests/test_landing_features.py
+@@ -337,7 +337,10 @@
+     static.mkdir()
+     assets = {"initial.otf": "font/otf", "symbols.ttf": "font/ttf", "extra.woff2": "font/woff2",
+               "portrait.webp": "image/webp", "loading-animation.webp": "image/webp"}
++    # The paid build exposes these two directories under the existing Thai asset prefix.
++    assets = {("runtime/" if name.endswith(".webp") else "fonts/") + name: mime for name, mime in assets.items()}
+     for name in assets:
++        (static / name).parent.mkdir(exist_ok=True)
+         (static / name).write_bytes(b"asset-content")
+     # Reproduce the MIME database in the production slim image on every OS.
+     database = mimetypes.MimeTypes()
+diff --git a/TH/backend/tests/test_life_reports.py b/TH/backend/tests/test_life_reports.py
+--- a/TH/backend/tests/test_life_reports.py
++++ b/TH/backend/tests/test_life_reports.py
+@@ -855,7 +855,9 @@
+     monkeypatch.setattr(thai, "natal", lambda profile: deepcopy(chart))
+     upstream_calls = Counter()
+ 
+-    async def gateway(self, path, body, content_type):
++    async def gateway(self, path, body, content_type, *, retry_read=False):
++        # Retrying reads belongs to the LINE checkout only, never this legacy batch.
++        assert not retry_read
+         upstream_calls[path] += 1
+         if path == SUNLANDS_CREATE_ORDER:
+             payload = json.loads(sunlands_phone_response)

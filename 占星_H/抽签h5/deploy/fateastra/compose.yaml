@@ -1,0 +1,97 @@
+name: fateastra
+services:
+  web:
+    image: caddy:2-alpine
+    container_name: fateastra-h5
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./Sitefile:/etc/caddy/Caddyfile:ro
+      - ./dist:/srv/lingqian:ro
+      - ./dist-admin:/srv/lot-admin:ro
+      - /opt/fateastra/shared/admin-run:/run/fateastra:ro
+    networks: [ingress]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      start_period: 5s
+      start_interval: 1s
+      interval: 25s
+      timeout: 5s
+      retries: 3
+  admin:
+    image: python:3.12-slim-bookworm
+    container_name: fateastra-admin
+    command: ["python", "-B", "-u", "/app/worker.py"]
+    working_dir: /app
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 0.65
+    mem_limit: 384m
+    pids_limit: 48
+    tmpfs:
+      - /tmp:size=96m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - ./reader:/app:ro
+      - /opt/fateastra/shared/orders:/orders:ro
+      - /opt/fateastra/shared/admin-run:/run/fateastra
+      - /opt/fateastra/shared/admin.json:/run/secrets/admin.json:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -B
+        - -c
+        - |
+          import socket
+          s = socket.socket(socket.AF_UNIX)
+          s.settimeout(3)
+          s.connect('/run/fateastra/admin.sock')
+          s.sendall(b'GET /api/admin/session HTTP/1.0\r\nHost: fateastra.top\r\n\r\n')
+          assert b' 401 ' in s.makefile('rb').readline()
+      start_period: 5s
+      start_interval: 1s
+      interval: 25s
+      timeout: 5s
+      retries: 3
+  api:
+    image: node:24-bookworm-slim
+    container_name: fateastra-api
+    command: ["node", "dist-server/main.js", "--production"]
+    working_dir: /srv/lingqian
+    restart: unless-stopped
+    init: true
+    user: node
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [web]
+    network_mode: service:web
+    env_file:
+      - path: /opt/fateastra/shared/runtime.env
+        format: raw
+    environment:
+      PORT: "8787"
+    volumes:
+      - ./dist-server:/srv/lingqian/dist-server:ro
+      - ./scripts:/srv/lingqian/scripts:ro
+      - ./package.json:/srv/lingqian/package.json:ro
+      - /opt/fateastra/shared/orders:/home/node/.huangdaxian-h5
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1))"]
+      start_period: 5s
+      start_interval: 1s
+      interval: 25s
+      timeout: 5s
+      retries: 3
+    stop_grace_period: 110s
+networks:
+  ingress:
+    external: true
+    name: ipplay_default

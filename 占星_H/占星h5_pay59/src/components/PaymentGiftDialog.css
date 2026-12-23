@@ -1,0 +1,135 @@
+@reference "../index.css";
+
+.gift-backdrop {
+  padding: max(.85rem, env(safe-area-inset-top)) .92rem max(.85rem, env(safe-area-inset-bottom));
+  background: rgb(9 5 17 / .7);
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.gift-dialog {
+  --gap: clamp(1rem, 5.35vw, 1.55rem);
+  --edge: #dfb6ee2b;
+  max-width: 26rem;
+  border: 1px solid transparent;
+  border-radius: 1.65rem;
+  background:
+    radial-gradient(ellipse 88% 15rem at 50% 1%, #4425508c, transparent 87%) padding-box,
+    linear-gradient(175deg, #191127, var(--color-ink) 78%) padding-box,
+    linear-gradient(160deg, #b78fd0ad, #463752 36%, #32283e 72%, #766286) border-box;
+  box-shadow: 0 22px 80px #06010f99;
+}
+.gift-sky {
+  height: clamp(8.1rem, 38vw, 10rem);
+  margin-top: .35rem;
+  background: radial-gradient(ellipse closest-side, #bc737a28, transparent);
+}
+.gift-sky .celestial-image {
+  height: 112%;
+  width: auto;
+  aspect-ratio: 1;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  mask-image: radial-gradient(ellipse, #000 52%, #000b 60%, transparent 71%);
+}
+.gift-body { position: relative; padding: .66rem var(--gap) 1.4rem; }
+.gift-dialog[data-paid="true"] .gift-body { padding-bottom: .8rem; }
+.gift-title {
+  font-size: clamp(1.45rem, 6.8vw, 1.85rem);
+  font-weight: 780;
+  line-height: 1.3;
+  letter-spacing: -.025em;
+  color: var(--color-cream);
+  text-shadow: 0 2px 14px var(--color-ink);
+}
+.gift-check { width: .93em; height: .93em; box-shadow: 0 0 20px #e3fb9d28; }
+.gift-intro {
+  color: #d3c6dd;
+  margin-top: .45rem;
+  font-size: clamp(.875rem, 3.9vw, 1rem);
+  line-height: 1.48;
+}
+.gift-readings {
+  margin-top: 1.12rem;
+  padding-inline: clamp(.75rem, 3.7vw, 1.05rem);
+  border: 1px solid var(--edge);
+  border-radius: 1rem;
+  background: linear-gradient(115deg, #302140ba, #21182f99);
+}
+.gift-row {
+  gap: clamp(.5rem, 2.8vw, .8rem);
+  min-height: clamp(3.6rem, 16vw, 4.25rem);
+  padding-block: .58rem;
+  font-weight: 620;
+  font-size: clamp(.91rem, 4.1vw, 1.075rem);
+  line-height: 1.38;
+}
+.gift-row + .gift-row { border-top: 1px solid var(--edge); }
+.gift-emblem {
+  width: clamp(2rem, 9.6vw, 2.55rem);
+  color: #d1b5ff;
+  filter: drop-shadow(0 0 .55rem #ba83ff45);
+}
+.gift-row:last-child .gift-emblem {
+  color: var(--color-gold);
+  filter: drop-shadow(0 0 .55rem #f0c99838);
+}
+.gift-count {
+  font-size: .85em;
+  font-weight: 500;
+  color: #d7cbe2;
+}
+.gift-count b { font-size: 1.25rem; font-weight: 650; color: var(--color-acid); }
+.gift-claim { color: #d9cbe3; margin: .9rem auto 0; }
+.gift-claim p { color: var(--color-mist); font-size: .86rem; line-height: 1.55; }
+.gift-claim strong { color: var(--color-cream); font-weight: 700; }
+.gift-claim button { color: var(--color-gold); }
+.gift-line {
+  --tap: 3.35rem;
+  margin-top: 1.18rem;
+}
+.gift-line a.button {
+  min-height: var(--tap);
+  padding: .5rem .6rem;
+  font-size: clamp(.93rem, 4.15vw, 1.1rem);
+  line-height: 1.36;
+}
+.gift-line button.button {
+  height: var(--tap);
+  width: var(--tap);
+  min-height: var(--tap);
+  padding: 0;
+  color: var(--color-cream);
+  border-color: #dfb6ee47;
+  background: #251a34;
+}
+.gift-line button:is(:hover,[aria-expanded="true"]) {
+  border-color: #e3fb9d88;
+  color: var(--color-acid);
+}
+.gift-dialog .gift-pay { margin-top: .75rem; padding-inline: .75rem; min-height: 3.35rem; font-size: 1rem; }
+.gift-view { color: var(--color-gold); margin-top: .55rem; }
+.gift-view:hover { color: var(--color-cream); }
+.gift-dialog :focus-visible { outline: 2px solid var(--color-acid); outline-offset: 2px; }
+
+@media (width < 360px) {
+  .gift-dialog { --gap: .8rem; }
+  .gift-line { --tap: 3rem; gap: .45rem; }
+  .gift-line a.button { font-size: .86rem; gap: .35rem; padding-inline: .45rem; }
+  .gift-line a img { width: 1.75rem; height: 1.75rem; }
+  .gift-dialog .gift-pay { font-size: .94rem; }
+  .gift-claim > div { column-gap: .5rem; }
+}
+@media (height < 670px) {
+  .gift-sky { height: clamp(5.6rem, 17svh, 7rem); }
+  .gift-readings, .gift-line { margin-top: .82rem; }
+  .gift-claim { margin-top: .48rem; }
+  .gift-row { min-height: 3.38rem; padding-block: .45rem; }
+  .gift-dialog[data-paid="true"] .gift-body { padding-bottom: .55rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .gift-dialog { animation: gift-arrival .26s cubic-bezier(.18,.74,.3,1) both; }
+  @keyframes gift-arrival {
+    from { opacity: 0; transform: translateY(10px); }
+  }
+}

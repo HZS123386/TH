@@ -1,0 +1,37 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	route {
+		redir /admin /admin/ 308
+		handle_path /admin/* {
+			header {
+				Cache-Control "no-store"
+				X-Robots-Tag "noindex, nofollow"
+				X-Frame-Options DENY
+				Content-Security-Policy "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+			}
+			root * /srv/lot-admin
+			file_server
+		}
+		reverse_proxy /api/admin/* unix//run/fateastra/admin.sock {
+			header_up Host {http.request.host}
+		}
+		@api path /api/health /api/landing/visits /api/orders/prepare /api/orders/start /api/orders/check /api/report /api/life-reports/payment/sunlands/notify
+		reverse_proxy @api 127.0.0.1:8787 {
+			flush_interval -1
+		}
+		respond /api/* 404
+		root * /srv/lingqian
+		@assets path_regexp bundle ^/assets/(index|lots-(zh|th|en)|noto-(sans|serif)-thai-[a-z-]+)-[a-zA-Z0-9_-]{8,}\.(js|css|woff2)$
+		header @assets Cache-Control "public, max-age=31536000, immutable" {
+			match status 200 206 304
+		}
+		header / Cache-Control "no-cache"
+		header /index.html Cache-Control "no-cache"
+		file_server
+	}
+}

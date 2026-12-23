@@ -1,0 +1,101 @@
+地区数据来源 / China region data attribution
+整理日期：2026-11-27
+
+覆盖范围
+本地目录共有 3,633 条：34 个省级入口、355 个地市/县市级入口、3,244 个区县/乡镇市区级入口。
+大陆提供省、市、区县三级，另保留加格达奇区与大柴旦行政委员会两个常用行政管理区。
+香港覆盖 18 区；澳门覆盖 9 个堂区/片区入口；台湾覆盖 22 县市、368 乡镇市区。
+不包含大陆村委会、街道或乡镇级目录。分类、名称和分组用于地区检索，不代表行政边界地图。
+名称为固定来源快照，后续行政区划变化需要重新导入；不能解释为实时官方名录。
+
+来源与处理
+1. mumuy/data_location：名称与六位区域标识。
+https://github.com/mumuy/data_location/tree/a240ac54322fcd65a9c01b306f9c2d886a910199
+MIT License; Copyright (c) 2024 Haole Zheng.
+
+2. xiangyuecn/AreaCity-JsSpider-StatsGov：区域代表坐标、拼音及两个行政管理区。
+https://github.com/xiangyuecn/AreaCity-JsSpider-StatsGov/releases/tag/2025.251231.260403
+发布版本 2025.251231.260403，发布日期 2026-04-03。
+MIT License; Copyright (c) 2019 xiangyuecn.
+大陆 GCJ-02 坐标经近似逆变换转为 WGS84；香港、澳门、台湾整体代表坐标保留来源经纬度。
+
+3. 中華郵政股份有限公司，2016，3碼郵遞區號與行政區中心點經緯度對照表（1050812 XML）。
+https://data.gov.tw/dataset/25489
+此開放資料依政府資料開放授權條款 (Open Government Data License) 進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。
+政府資料開放授權條款第 1 版：https://data.gov.tw/license
+中心点数据来自 2016-08-12 文件，资料集元数据更新于 2023-06-27。
+保留全部 368 个标准乡镇市区；排除原邮政表中的 3 个特殊岛屿邮区。
+显示名称转换为简体，同时保存原始繁体完整地名供检索。
+22 个县市级入口的坐标取其下辖乡镇市区中心点的算术平均值，标识为 district-centers-mean。
+
+4. © OpenStreetMap contributors, ODbL 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+2026-11-27 查询并固定 31 个代表点：香港 18 区、澳门 9 个片区，以及岑岭县、和康县、和安县、草湖市。
+OSM 补充数据库及其修改按 ODbL 1.0 提供；可在本网站 /china-osm-centers.json 下载其可读 JSON，含逐条 OSM 实体链接。
+处理方式为提取经纬度、附加区域标识、应用程序内经纬度保留五位小数。其余独立来源保留上述各自许可。
+澳门新城使用新城 A 区代表点，并标识为 representative-area；该点不是所有新城填海片区的精确中心。
+
+精度与语言
+所有位置均为地区代表点，不是用户的具体出生地址或测量点。
+IANA 时区使用 Asia/Shanghai、Asia/Hong_Kong、Asia/Macau、Asia/Taipei。
+未提供可靠泰语译名的地区保留中文本名；拼音只用于检索，不虚构泰语译名。
+这份静态目录在浏览器本地检索，不向地理编码服务发送用户输入。
+
+重建说明
+1. 版本、下载地址、源文件 SHA-256 在 src/data/china-regions.sources.json 中。
+2. 下载 mumuy-list.json、taiwan-post.xml 以及两个 AreaCity 7z 包到同一个目录。
+3. 解压获取 ok_data_level3.csv、ok_geo.csv；不会把庞大的边界多边形加入网页。
+4. 构建依赖：opencc-python-reimplemented==0.1.7、pypinyin==0.55.0；7z 可使用 py7zr==1.1.4 解压。
+5. 运行 python scripts/import-china-regions.py SOURCE_DIRECTORY。
+6. 导入脚本校验固定源文件 SHA-256、唯一标识、父子关系、坐标范围及省级数量，并输出结果哈希。
+脚本与 Python 依赖只用于更新数据，不是网页运行时依赖。
+
+MIT licenses reproduced below
+
+mumuy/data_location
+MIT License
+
+Copyright (c) 2024 Haole Zheng
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+xiangyuecn/AreaCity-JsSpider-StatsGov
+MIT License
+
+Copyright (c) 2019 xiangyuecn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
